@@ -20,6 +20,7 @@ from m3_core import (
     validate_assets, validate_crop, valid_document_id, write_custom_properties,
 )
 from m3_transaction import FileTransaction
+from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path
 
 from pptx import Presentation
 
@@ -317,11 +318,15 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
         shutil.copy2(pptx_path, staged_pptx)
         prs.save(str(staged_pptx))
         write_custom_properties(staged_pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(new_qmd)})
-        tx.stage(pptx_path, staged_pptx.read_bytes())
+        new_pptx = staged_pptx.read_bytes()
+    tx.stage(pptx_path, new_pptx)
     tx.stage(qmd_path, new_qmd)
-    tx.stage(assets_path, (json.dumps(new_assets, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    new_assets_bytes = (json.dumps(new_assets, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tx.stage(assets_path, new_assets_bytes)
     for target, blob in extracted_writes.items():
         tx.stage(target, blob)
+    tx.stage(checkpoint_path(qmd_path.parent, document_id), checkpoint_bytes(
+        document_id, "import", fingerprint_bytes(new_qmd, new_pptx, new_assets_bytes)))
     return len(rebuilt), len(layout_entries)
 
 

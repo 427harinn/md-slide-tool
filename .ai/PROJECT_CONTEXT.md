@@ -265,7 +265,7 @@ Detailed design: `docs/M4_SYNC_ENGINE.md`.
 - Arbitrary external programs writing managed files during the short freeze/commit interval are outside M4's formal guarantee. M4 still performs final hash validation and uses M3 transaction/recovery.
 - QMD/PPTX events in the same debounce window are evaluated together.
 - Repeated saves while busy coalesce into one PENDING re-evaluation.
-- Durable checkpoint includes full-QMD hash including front matter and PPTX fingerprint, but not duplicated canonical text.
+  - T-415 implements `.md-slide-tool/checkpoints/<document-id>.json`: SHA-256 fingerprints for the complete QMD file, PPTX, and same-stem assets.json, plus schema version, update time, and last operation. Render/import stage it in the existing FileTransaction; `slidegen status` compares without writing. No canonical text is duplicated.
 - Conflict UX remains **Cancel / Compare**.
 - Compare uses SaveCopyAs for unsaved PowerPoint and VS Code in-memory text for unsaved QMD.
 - M4 prepares conflict snapshots; M5 owns Semantic Diff and winner selection.
