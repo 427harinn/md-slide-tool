@@ -93,7 +93,9 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 
 **T-413 で確認済み（2026-12-05、PowerPoint 16.0＋Dev Container）**：PowerPoint に未保存編集がある状態で render を実行しても、transaction の commit が Permission denied で失敗し、正式 PPTX は置き換わらず、未保存編集も失われなかった。その後の PowerPoint での保存は正常に完了した。詳細は `docs/M4_T413_UNSAVED_EDIT_PRESERVATION.md`。
 
-**未検証**：チェックポイント比較、片側変更の判定、置換時の rollback、QMD が VS Code 上で open-dirty の場合の PPTX → QMD 同期。上の観測はいずれも1環境でのものであり、一般的な保全の保証を示すものではない。
+**T-414 で確認済み（2026-12-05、PowerPoint 16.0＋Dev Container）**：PPTX 側だけの変更（画像の移動・拡縮）は、実際の PowerPoint 保存を経ても import が成立し、assets.json に正確に取り込まれた。import 後の再ビルドでも配置は保持され、続く QMD 側のテキスト編集＋render でもテキスト反映と配置保持が両立した。詳細は `docs/M4_T414_ROUNDTRIP.md`。チェックポイント比較そのものは未実装（T-415）であり、確認したのはその前提となる手動往復である。
+
+**未検証**：チェックポイント比較（機構として）、置換時の rollback、QMD が VS Code 上で open-dirty の場合の PPTX → QMD 同期。上の観測はいずれも1環境でのものであり、一般的な保全の保証を示すものではない。
 
 ## 未確定事項
 
