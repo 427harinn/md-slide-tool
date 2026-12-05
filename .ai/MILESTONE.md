@@ -2,108 +2,70 @@
 
 ## マイルストーン名
 
-M4: Docker Sync Engine
+M4: Docker Sync Engine（v3）
 
 ## 背景
 
-M0〜M3で、QMD -> PPTX、stable ID、assets、managed PPTX -> QMD import、recoverable transactionまで完了した。
+M0〜M3 で QMD → PPTX、stable IDs、画像 layout、managed PPTX → QMD import、recoverable transaction が完了した。M4 v1 の destination freeze 設計は PR #20 で main にマージ済みだが、実装しない。v1 は履歴として保持し、M4 を v3 方針で組み直す。T-401 の実機検証（PR #21）と v2（PR #22）は Close 済み・未マージであり、実験コードは採用しない。
 
-M4では、この手動往復を保存ベースの自動同期へ進める。
-
-詳細仕様は `docs/M4_SYNC_ENGINE.md`。
+詳細設計は `docs/M4_SYNC_ENGINE.md` を参照する。
 
 ## 目的
 
-```text
-QMD save  -> automatic render -> PPTX
-PPTX save -> automatic import -> QMD/assets
-```
-
-通常は自動同期し、相手側に未保存/独立変更がある場合だけ自動処理を止める。
+QMD を Git で管理しつつ、PowerPoint で加えた手動編集を QMD 側へ戻せる保存ベースの往復を成立させる。QMD で文章・構成を作り、ビルドした PPTX に PowerPoint でデザインを加え、その結果を再び QMD / assets に取り込めるようにする。
 
 ```text
-possible conflict
-  -> [Cancel] [Compare]
+QMD 保存 → PPTX ビルド
+PPTX 保存 → QMD / assets へ import → PPTX 再ビルド
 ```
 
-## M4の簡略化方針
+## v3 方針
 
-M4は、PowerPoint/VS Codeを編集可能なまま複数leaseで同時保護する方式を採用しない。
-
-正式サポートする編集経路は:
-
-```text
-QMD  -> VS Code
-PPTX -> Microsoft PowerPoint desktop
-```
-
-同期中は書き込み先を短時間だけfreezeする。
-
-- QMD -> PPTX: PowerPointがopen-dirtyならCONFLICT。open-cleanなら対象presentationを一時closeしてからpublishし、完了後reopen。
-- PPTX -> QMD: QMDがdirtyならCONFLICT。open-cleanならVS Code側でeditorを一時close/hideしてからpublishし、完了後restore。
-- automatic pathは journal check -> 必要ならpair freeze+recovery -> checkpoint/fingerprint再読込 -> pair evaluation -> direction選択 -> freeze/prepare -> transaction -> restore の順。
-- arbitrary external processとの同時書き込みをM4の保証範囲にしない。
-- ただしcommit直前のexpected hash確認とM3 recoverable transactionは維持する。
+- QMD 保存を起点に PPTX をビルドする。
+- 対象 PPTX が PowerPoint で開かれている場合、同期を止め、利用者に保存して閉じるよう案内する。自動で閉じたり上書きしたりしない。
+- 前回同期チェックポイントと現在を比較し、PPTX 側の未取込変更があれば保護する。
+- PPTX 側だけの変更は import 後に再ビルドする。
+- 両側変更は競合として停止し、自動上書きしない。M4 は検出まで、Semantic Diff と勝者選択は M5。
+- M2 stable IDs、M3 import / transaction / recovery を再利用する。
+- v2 の versioned disposable preview は必須経路に含めない。
 
 ## 設計原則
 
-- 自動同期オーケストレーターはDev Container側のVS Code Workspace extension。Coreはrecovery/render/import/transaction primitiveを担当。
-- Workspace extensionはCore起動前にQMD/PowerPoint pairをfreezeするため、M3 recoveryもfreeze後に実行される。
-- watcher/debounce/state machineはDev Container側。
-- VS Codeはdirty-state、QMD freeze、status、Conflict/Compare UI。
-- Windows Local UIはPowerPoint state、close/reopen、SaveCopyAs。
-- running中の複数saveは1件のPENDINGにcoalesce。
-- freezeSessionIdはDev Container内のephemeral session directoryでCoreと共有する。
-- Workspaceのinvalidating renameとCoreのcommitting renameは同じ `frozen` tokenをsourceにするため、exactly oneだけ成功する。
-- claim前のQMD/PPTX reopen/editはinvalidatedが勝てばdestructive write 0件。
-- claim後の通常reopenはpending-reopen markerとして記録。
-- QMD/PPTX actual mutationはfreeze所有側brokerがfreeze確認/再確立と同じcritical section内で実行し、完了後resultを返す。ACK後にCoreが後からreplaceする方式は禁止。
-- QMD brokerはWorkspace、PPTX brokerはWindows Local UI。
-- broker timeout/failure/UNKNOWN、Workspace/Local UI control lossはTransactionSuspendedとなり、journalを残して即時rollbackしない。
-- TransactionSuspendedはFileTransactionのgeneric BaseException rollback経路を明示的に迂回。
-- crash/suspend後は新しいpair freeze/session後にrecovery。
-- startupはcheckpointで方向判定する前にpending journalをfreeze+recoveryし、安定化後にcheckpoint/fingerprintを再読込。
-- self-generated writesはhash/fingerprintで抑制。
-- sync checkpointはfront matter込みQMD hashとPPTX fingerprintを持つが、本文を複製しない。
-- checkpointは同期outputsと同じrecoverable transactionでcommit。
-- M4はConflict検出/Compare snapshotまで。Semantic Diffとwinner selectionはM5。
-- incremental buildはM4初期要件にしない。
+- Docker / Dev Container を監視・変更判定・変換・transaction の中心にする。VS Code / PowerPoint 側は UI と最小限の状態通知を担う。
+- QMD と PPTX の内容をフィールド単位で差分同期せず、保存された側から相手側を再生成する。
+- 文字情報の中間 JSON は永続化しない。同期チェックポイントは本文を複製しない。
+- 現行のテキストモデル（QMD の構造からプレースホルダへ生成）を維持する。
+- DOCX 等の既存機能を壊さない。
+- 不確かな open / dirty 状態や変更は安全と推測せず、未確定事項と検証課題として扱う。
 
 ## 対象外
 
-- keystroke-level live sync
-- automatic semantic merge
-- final M5 diff/resolution UI
-- arbitrary external editors/processesとの完全な同時書き込み保証
-- Windows-wide filesystem lease
-- long-lived QMD/PowerPoint publish lease
-- incremental render optimization
-- arbitrary PowerPoint shapes beyond M3
-- Marketplace publication
-- PPTX -> Word
+- destination freeze、同期目的の自動 close / reopen、lease 方式（v1 で検討したが採用しない。履歴は PR #20 と Issue #23）。
+- テキストボックスを第一級の対象にする方式や QMD 拡張。同期成立後の後続マイルストーンで検討する。
+- Semantic Diff、勝者選択、競合解決 UI（M5）。
+- M3 が扱えない PPTX 要素の同期保証。
+- v2 versioned disposable preview を必須経路にすること。
+- DOCX など既存機能の変更。
 
 ## 完了条件
 
-- QMD saveでautomatic render。
-- PPTX saveでautomatic import。
-- duplicate event debounce / pending coalescing。
-- self-write loop防止。
-- PowerPoint dirty/clean/closed判定。
-- QMD dirty/clean判定。
-- QMD -> PPTX時にclean presentationを安全にclose/reopen。
-- commit ownership前のPowerPoint reopen/editは安全にinvalidateして0 write、ownership後はLocal UI mutation brokerでfreeze+actual mutationを同一critical sectionにできる。
-- PPTX -> QMD時にclean QMD editorを安全にfreeze/restore。
-- commit ownership前のQMD reopen/editはbufferを保持してinvalidate、ownership後はWorkspace mutation brokerでfreeze+actual mutationを同一critical sectionにできる。
-- transaction recoveryはpair freeze成立後にのみautomatic pathで実行される。
-- dirty destinationは自動で閉じずCONFLICT。
-- conflictはCancel / Compare。
-- Compareはunsaved PowerPoint/QMDの最新状態を壊さずsnapshot化。
-- checkpoint / crash recoveryがM3 transactionと整合。
-- DOCUMENT_BUSYはbounded pending re-evaluation。
-- status bar / pause-resume。
-- M1/M2/M3/docx regressionを維持。
+- QMD 保存で自動 render が走る。
+- 対象 PPTX が開かれている場合は自動で閉じず、同期が停止して利用者への案内が出る。
+- PPTX 保存で import → 再ビルドされる。
+- チェックポイント比較により、PPTX 側の未取込編集を QMD 起点の同期で上書きしない。
+- 両側変更では競合として停止し、自動上書きしない。
+- 自己生成書き込みによる同期ループが起きない。
+- crash 後の recovery が M3 transaction と整合する。
+- M1〜M3 と DOCX の regression が維持される。
+
+## 未確定事項
+
+1. PowerPoint の open / dirty 検出の保証方法（手段と保証範囲）。
+2. 置換（publish）時のロールバックの方法と範囲。
+3. 同期チェックポイントの保持項目、保存場所、形式（本文を複製しない原則は維持）。
+4. Diff の範囲（M3 が扱える要素の具体的な線引き）。
+5. QMD が VS Code 上で open-dirty のときの PPTX → QMD 同期の扱い。
 
 ## 状態
 
-設計中。destination freeze方式へ再整理済み。
-T-401でPowerPoint close/reopen、QMD editor freeze/restore、cross-host controlを実機検証してからproduction implementationへ進む。
+設計中：v3 設計整理中。

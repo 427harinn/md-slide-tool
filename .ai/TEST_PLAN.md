@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Current milestone: M3 PPTX -> QMD Import.
+Current milestone: M4 Docker Sync Engine (v3).
 
-Verify safe manual import from an M3-managed PPTX into its paired QMD/assets while preserving M1/M2 behavior and preventing accidental overwrite/data loss.
+Verify M4 v3 save-driven QMD/PPTX synchronization and preservation, while retaining the M1-M3 test evidence and preventing regressions or accidental overwrite/data loss.
 
 ## Verification layers
 
@@ -153,210 +153,44 @@ Any unavailable verification must be reported as UNVERIFIED or HUMAN_REQUIRED, n
 - Review Gate: PASS. Architecture Gate: PASS. Independent agents inspected the final change set; the Architecture review records a non-blocking visual risk that a caption regenerated below an image moved to the slide edge may clip or overlap nearby content.
 - `git diff --check`: PASS. An earlier smoke-test run passed; a later repeat was interrupted during extension `npm ci` and is not counted as a final rerun.
 
-## M4 Test Plan
+## M4 Test Plan — v3
 
-### T-401 pair-freeze feasibility
+M4 v3 のテストは保存を起点に、チェックポイントと現在状態から同期方向を判定する。本文を複製する中間 JSON は前提にしない。未確定事項に依存するテストは、該当設計の確定後に具体化する。
 
-Run before production sync-engine implementation.
+### 自動テスト観点
 
-#### PowerPoint
-- commit ownership前にpaired PPTXを再open -> invalidated、destructive write 0件;
-- commit ownership後のPPTX reopenはLocal UI mutation brokerのcritical section/suspend ruleで扱い、pre-ownership invalidationとして扱わない;
+- QMD のみ変更：PowerPoint が閉じており、PPTX 側に未取込変更がない場合に render する。
+- PPTX のみ変更：PPTX が閉じており、QMD 側に保護対象の変更がない場合に import → 再ビルドする。
+- 両側変更：競合として停止し、自動上書きや勝者選択をしない。
+- 変更なし：同期を行わない。
+- PowerPoint open：自動 close / 上書きをせず停止し、保存して閉じるよう案内する。
+- チェックポイント比較：PPTX 側の未取込編集を QMD → PPTX 同期で上書きしない。
+- watcher / debounce：重複保存イベントを coalesce する。
+- 自己生成書き込み：同期出力が再同期を起動せず、ループしない。
+- crash / recovery：M3 transaction journal、import / render 出力、チェックポイントの確定状態が整合し、異常終了後に誤った同期方向を選ばない。
+- 状態表示と pause / resume：停止理由を示し、再開時に両側を再評価する。
+- regression：M1〜M3、`slidegen render`、DOCX を含む既存機能を維持する。
 
-1. Closed target -> report closed.
-2. Exact paired target open and saved -> report open-saved.
-3. Modify without save -> report open-dirty.
-4. Open-saved target can be closed without save prompt or data loss.
-5. Open-dirty target is never automatically closed.
-6. After canonical PPTX update, reopen the exact same path and show the updated presentation.
-7. Multiple presentations open -> only the paired target is closed/reopened.
-8. SaveCopyAs/equivalent contains current unsaved edits while original stays dirty.
-9. PowerPoint close/reopen/exit failure returns a typed failure and does not become "safe".
-10. For PPTX -> QMD, verify the M3 PPTX metadata writeback path: either close/reopen the clean presentation around commit, or prove a separately reviewed no-writeback implementation.
+### 実機実験
 
-#### VS Code QMD
-- Workspace extension owns automatic sync orchestration;
-- paired QMD/PPTX freeze completes before Core process starts;
-- commit ownership前のQMD reopen/edit -> invalidated、destructive write 0件;
-- commit ownership後のQMD reopen/editはWorkspace mutation brokerのcritical section/suspend ruleで扱い、dirty bufferは保持;
+以下は自動テストだけでは保証しない実機確認項目である。
 
-11. Exact paired QMD dirty/clean state is reported.
-12. Dirty QMD is never automatically closed.
-13. Open-clean QMD can be closed/hidden for the publication window.
-14. After commit, QMD can be restored/reopened without content loss or false dirty state.
-15. If the user reopens/edits during Syncing, current buffer is preserved and later pair-level evaluation can surface conflict rather than silently discard it.
+- PowerPoint open / dirty 検出の実現手段と保証範囲。
+- PowerPoint の未保存編集を保持した状態で同期要求を発生させ、上書き・消失が起きないこと。
+- チェックポイント後の QMD のみ変更、PPTX のみ変更を用いた比較と片側 import → 再ビルドの挙動。
 
-#### Shared freeze guard / transaction boundary
-- runtime session is ephemeral: `/tmp/md-slide-tool/freeze/<workspace-key>/<document-id>/<freezeSessionId>/`;
-- one primary state token exists: frozen / invalidated / committing / restoring;
-- Workspace invalidation uses atomic same-directory rename `frozen -> invalidated`;
-- Core ownership claim uses atomic same-directory rename `frozen -> committing`;
-- race them repeatedly; exactly one rename succeeds and the loser observes missing source;
-- no JSON read-modify-write is used for the frozen/invalidated/committing decision;
-- post-ownership reopen uses create-if-absent `pending-reopen`, which cannot replace the primary state token;
-- Workspace creates the ephemeral freeze session directory and initial `frozen` token for the exact freezeSessionId;
-- Core receives expected session ID and rejects missing/mismatched/invalidated guard;
-- reopen immediately before frozen -> committing CAS -> invalidated, zero destructive writes;
-- Core atomically changes frozen -> committing before first FileTransaction/recovery mutation;
-- reopen immediately after committing transition but before first QMD/PPTX replace -> pending-reopen; owner mutation broker must perform freeze+mutation atomically as one critical section or return NOT_MUTATED;
-- reopen immediately after first replace -> no ad-hoc rollback caused by freeze invalidation; existing transaction semantics finish commit/rollback;
-- token rename race is injected repeatedly to prove invalidated and committing can never both win;
-- stale runtime session after process death cannot be reused.
+実機で確認済みの事実は、2026-11-06 に対象 PPTX を PowerPoint で開いたまま render した際、正式 PPTX の commit で Permission denied となり置換されず、PowerPoint を閉じて再実行すると成功したことに限る。未保存編集の保全、チェックポイント／差分、open / dirty 検出は未検証である。
 
-#### Per-target mutation broker
-- reopen after committing -> pending-reopen recorded;
-- Core does not later mutate QMD/PPTX after receiving a pre-write ACK;
-- QMD operation is sent to Workspace mutation broker;
-- PPTX operation is sent to Windows Local UI mutation broker;
-- broker validates exact freezeSessionId/transaction/op index;
-- broker re-establishes/holds supported-app freeze and performs expected-old check + actual create/replace/delete before returning;
-- inject reopen after broker freeze validation but before actual file operation;
-- expected result: broker keeps/re-establishes freeze through mutation OR returns NOT_MUTATED without overwriting user work;
-- broker timeout/disconnect/UNKNOWN -> TransactionSuspended and journal retained;
-- stale response from earlier operation/session is rejected;
-- broker crash after atomic replace but before reply -> next recovery determines old/new state from hashes;
-- repeat for QMD and PowerPoint.
+### 未確定事項とテストの具体化
 
-#### Control-loss / suspend
-- Workspace spawns Core with a dedicated control pipe/channel bound to freezeSessionId;
-- Core checks control health immediately before every destructive file mutation;
-- Workspace shutdown/restart -> pipe EOF;
-- Local UI disconnect/restart while committing -> Workspace signals suspend/closes control channel;
-- inject control loss before first mutation -> zero destructive writes;
-- inject control loss after operation 1 of N -> Core raises TransactionSuspended before operation 2;
-- TransactionSuspended leaves journal phase=committing and does not enter normal immediate rollback;
-- instrument FileTransaction.commit() so TransactionSuspended is excluded from generic BaseException rollback;
-- suspend while recover_transactions() is executing rolling_back -> journal remains rolling_back and resumes under next valid freeze;
-- checkpoint remains old unless phase already reached committed;
-- suspend after final target replacement but before phase=committed -> journal remains incomplete; next frozen recovery resolves it;
-- next automatic attempt creates a new freeze session before recovery.
+以下に依存するテストは、設計確定後に具体化する。
 
-#### Recovery / ordering
-- pending M3 transaction fixture + automatic sync -> pair freeze happens before recover_transactions();
-- recovery destructive step checks valid freezeSessionId;
-- QMD/PPTX reopen before recovery owns committing -> invalidation and zero destructive writes;
-- after recovery owns committing, QMD/PPTX target mutations use Workspace/Local UI mutation broker respectively;
-- reopen injected inside recovery broker critical section -> safe mutation or NOT_MUTATED/TransactionSuspended, never silent overwrite;
-
-#### Cross-host
-- freeze/restore request and reopen invalidation event share freezeSessionId;
-
-16. Workspace -> Local UI state request works with typed correlated response.
-17. Workspace -> Local UI close/reopen request targets the exact presentation.
-18. SaveCopyAs request returns the correct temporary result.
-19. Timeout, Remote disconnect, Local UI restart, PowerPoint exit, malformed response and stale response fail safely.
-19a. If disconnect occurs before commit ownership, the session invalidates and Core performs zero destructive writes.
-19b. If disconnect occurs after commit ownership, Core suspends before the next mutation and leaves the transaction journal for recovery under a new freeze session.
-20. No Windows-wide filesystem lease is required for M4 completion.
-
-If the destination-freeze operations cannot be made reliable with supported APIs, feasibility FAILS and production implementation stops.
-
-### Watch / debounce / pending
-
-- one QMD logical save -> one effective render;
-- one PPTX logical save -> one effective import;
-- duplicate events coalesce;
-- same-window QMD + PPTX events -> one pair-level evaluation;
-- repeated events during active sync -> one PENDING intent;
-- no unbounded FIFO queue;
-- assets/imported-image generated events do not become independent user triggers.
-
-### QMD -> PPTX
-- before direction selection, run JOURNAL_CHECK; if journal exists, freeze + recover first, then re-read checkpoint/fingerprints;
-- pair-level evaluation happens only after that recovery gate;
-
-- PowerPoint closed -> render/commit succeeds;
-- PowerPoint open-saved -> close, render/commit, reopen;
-- PowerPoint open-dirty -> CONFLICT, no automatic close;
-- final saved PPTX hash differs from expected before commit -> abort/re-evaluate;
-- close failure -> no unsafe publication;
-- commit succeeds but reopen fails -> file result remains authoritative and host/UI error is reported;
-- M4-generated PPTX event does not trigger import loop.
-
-### PPTX -> QMD
-- before direction selection, run JOURNAL_CHECK; if journal exists, freeze + recover first, then re-read checkpoint/fingerprints;
-- pair-level evaluation happens only after that recovery gate;
-
-- QMD closed -> import/commit succeeds;
-- QMD open-clean -> freeze, import/commit, restore;
-- QMD dirty -> CONFLICT, no automatic close;
-- final saved QMD hash differs from expected before commit -> abort/re-evaluate;
-- restore failure -> committed file remains authoritative and UI error is reported;
-- M3 PPTX metadata writeback path is safe when PowerPoint was open;
-- M4-generated QMD/PPTX metadata events do not trigger render/import loop.
-
-### Checkpoint / recovery
-- startup detects pending journal before reading checkpoint for sync-direction/conflict decisions;
-- if journal exists, freeze + recover first;
-- only after stable recovery re-read checkpoint + QMD/PPTX fingerprints;
-- fixture: checkpoint target already contains new bytes but journal phase=committing -> checkpoint must not be trusted before recovery;
-
-- full-QMD hash detects front-matter-only changes;
-- checkpoint commits in the same transaction as synchronized outputs;
-- crash after partial commit follows M3 recovery;
-- automatic recovery is entered only after pair freeze is established;
-- invalidation rename wins before recovery claim -> recovery performs zero destructive writes;
-- Core committing rename wins -> recovery owns transaction window while control remains healthy;
-- control loss during recovery after one mutation -> TransactionSuspended, no immediate rollback, journal retained;
-- crash after first recovery replace -> journal retained; new pair freeze/session required before next recovery;
-- checkpoint verified for committed, rolled-back, and ManualRecoveryRequired outcomes;
-- committed transaction recovery completes matching checkpoint;
-- rolled-back transaction retains old checkpoint;
-- unknown hash state stops instead of guessing;
-- restart re-evaluates both sides against durable checkpoint.
-
-### DOCUMENT_BUSY
-
-- manual render/import holds document lock -> automatic sync records PENDING;
-- bounded timer/backoff detects lock release even if no watched file changed;
-- no spin retry;
-- after release, both sides are re-evaluated from checkpoint.
-
-### Conflict / Compare
-
-- saved independent changes on both sides -> CONFLICT;
-- Cancel is non-destructive;
-- unsaved PowerPoint Compare uses latest SaveCopyAs snapshot;
-- unsaved QMD Compare uses current editor buffer;
-- comparison reconstruction never commits canonical files;
-- internal IDs/hashes are not required in normal comparison presentation.
-
-### Status / controls / diagnostics
-
-- auto-start;
-- pause/resume;
-- Syncing state visible while destination is frozen;
-- Building/Importing/Pending/Conflict/Error transitions;
-- render/import failure distinct from Remote/host/PowerPoint close-reopen failure;
-- no infinite retry.
-
-### Unsupported external-writer scope
-
-- documentation states arbitrary external concurrent writers during freeze/commit are outside M4 guarantee;
-- unexpected saved-file hash detected before commit causes safe stop;
-- tests do not claim Windows-wide writer exclusion.
-
-### Regression
-
-- root Python/npm tests;
-- M2 render regression;
-- M3 PPTX -> QMD -> PPTX roundtrip;
-- M3 transaction/crash recovery;
-- VS Code extension bridge tests;
-- smoke;
-- DOCX regression;
-- latest PR head CI.
+1. PowerPoint の open / dirty 検出の保証方法と保証範囲。
+2. 置換（publish）時のロールバック方法と範囲。
+3. チェックポイントの保持項目・保存場所・形式（本文を複製しない）。
+4. Diff 対象とする M3 対応要素の具体的な線引き。
+5. VS Code 上で QMD が open-dirty の場合の PPTX → QMD 同期動作。
 
 ### HUMAN_REQUIRED
 
-After all agent-executable gates pass:
-- Windows + Docker Desktop + VS Code Dev Container;
-- PowerPoint closed QMD save auto-render;
-- PowerPoint open-clean QMD save -> brief close/reopen with updated content;
-- PowerPoint open-dirty QMD save -> Cancel/Compare, no close;
-- QMD open-clean PowerPoint save -> brief freeze/reload with imported content;
-- QMD dirty PowerPoint save -> Cancel/Compare, no close;
-- Compare both unsaved sides correctly;
-- repeated saves/pending;
-- pause/resume;
-- no reconnect/OOM regression.
+自動テストと設計レビューの後、T-412〜T-414 の実機実験を Windows + Docker Desktop + VS Code Dev Container + PowerPoint で行う。実施時は状態ごとの手順、期待結果、観測結果を記録し、未検証項目を PASS と扱わない。
