@@ -290,7 +290,7 @@ M4 turns the M3 manual roundtrip into safe save-driven synchronization. AC IDs a
 
 ### Superseded publication-lease criteria
 
-AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-lease/filesystem-lease model. That model was intentionally replaced by the simpler destination-freeze design. These IDs are retained only as design history and are not M4 completion gates.
+AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-lease/filesystem-lease model. Neither that model nor the later destination-freeze/editor-close proposal is implemented by the current T-415–T-420 CLI/Core engine. These IDs are retained as design history and are not claims about current behavior.
 
 - **AC-M4-26 — DEFERRED (superseded):** commit-barrier publication lease.
 - **AC-M4-27 — DEFERRED (superseded):** QMD version-bound publication lease.
@@ -302,7 +302,9 @@ AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-
 - **AC-M4-33 — DEFERRED (superseded):** filesystem-lease expected-absence/CAS requirement.
 - **AC-M4-34 — DEFERRED (superseded):** Windows-wide writer exclusion requirement.
 
-### Destination-freeze criteria
+### Deferred editor-integration design criteria (not implemented in T-415–T-420)
+
+AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. They are not capabilities of the current CLI/Core sync engine and must not be reported as implemented. The current automated scope and remaining QMD open-dirty gate are recorded under T-417–T-421 below. Keep these criteria UNVERIFIED until a separately approved implementation and its human checks address them.
 
 - **AC-M4-35:** An open-saved paired PowerPoint presentation is temporarily closed without saving before QMD -> PPTX publication and the exact updated presentation is reopened after commit; an open-dirty presentation is never automatically closed.
   - Verification: T-401 + HUMAN_REQUIRED
@@ -432,4 +434,11 @@ AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-
   - Verification: HUMAN_REQUIRED Windows + VS Code integration.
   - Status: HUMAN_REQUIRED (UNVERIFIED; this task does not implement or verify QMD open-dirty detection).
   - Evidence: Existing QMD open-dirty requirement remains unresolved. Desktop PowerPoint dirty-state detection / host-side COM is explicitly out of scope per the T-418 instruction; this implementation uses only the specified adjacent PPTX lock-file gate.
+
+### T-421 regression acceptance criteria
+
+- **AC-T421-01:** One Dev Container real-render watch scenario covers initial `in_sync`, QMD edit → automatic render → `in_sync`, PPTX edit → automatic import and render → QMD/assets update → `in_sync`, both-side conflict with no automatic writes, and pause → pending change held → resume → `in_sync`.
+  - Verification: `npm test` runs the scenario in `tests/test_sync_watch.py`; it is not a substitute for the separate QMD open-dirty HUMAN_REQUIRED gate.
+- **AC-T421-02:** The complete npm suite and `tests/m2-render-regression.sh` preserve M1–M3 and DOCX render behavior.
+  - Verification: Dev Container test output and regression script output are recorded in the T-421 completion report.
 

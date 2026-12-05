@@ -24,6 +24,9 @@ md-slide-tool は、Quarto ベースの QMD から PowerPoint / Word などの�
 - `slidegen list-templates`
 - `slidegen render`
 - `slidegen import`
+- `slidegen status`
+- `slidegen watch`
+- `slidegen pause` / `slidegen resume`
 
 ### PPTX
 
@@ -74,7 +77,7 @@ PowerPoint 系が安定した後、完成した PPTX/QMD の内容から Word �
 4. 文字情報を中間 JSON に永続化しない
 5. 永続 JSON は主にvisual elementのlayout情報を持ち、文字情報の正本にはしない
 6. slide / element に stable id を導入する。現在のM3でもimport対象はsupported placeholder textとimageに限定する
-7. 競合時は自動マージせず conflict QMD を生成して diff を表示する
+7. 競合時は自動マージせず同期を停止し、両側のファイルを保持する。競合解決 UI は未実装。
 
 ## 今後のマイルストーン
 
@@ -102,7 +105,7 @@ Human -> merge
 
 ## 現在のテスト / CI
 
-- `npm test` runs M2/M3 unit tests
+- `npm test` runs M2/M3 and M4 checkpoint/watch tests; real-render watch tests require Quarto and Bash and run in the Dev Container
 - `python3 -m unittest discover -s tests` runs the full Python suite
 - `bash tests/m3-pptx-qmd-roundtrip.sh` verifies representative PPTX -> QMD -> PPTX roundtrip
 - `bash tests/m2-render-regression.sh` verifies render/assets and DOCX behavior
@@ -234,50 +237,16 @@ Dev Containersでは `${localWorkspaceFolder}` を `remoteEnv` 等でcontainer�
 - In the rendered body, ordinary paragraph uses explicit `a:buNone`, bullets inherit the body-placeholder list style, and numbered paragraphs carry `a:buAutoNum`.
 - `tests/test_m3_feasibility_fixture.py` verifies custom properties in `docProps/custom.xml`, title/caption markers, stable IDs, picture bytes/format, and raw positive/negative crop values across python-pptx save/reopen. Microsoft PowerPoint desktop preservation of these newly introduced M3 fields is not claimed by this fixture.
 
-## M4 design direction
+## M4 current implementation (T-415–T-420)
 
-Detailed design: `docs/M4_SYNC_ENGINE.md`.
+Detailed behavior: `docs/M4_SYNC_ENGINE.md`.
 
-- Normal workflow is save-driven:
-  - QMD save -> automatic render -> PPTX.
-  - PPTX save -> automatic import -> QMD/assets.
-- M4 uses a **destination freeze** model instead of layered PowerPoint/QMD/filesystem publication leases.
-- The VS Code Workspace extension (running in the Dev Container extension host) is the automatic M4 orchestrator. It freezes the pair before invoking Core; Core does not initiate editor freeze.
-- Every automatic operation gets a freezeSessionId shared with the Windows Local UI for PowerPoint freeze/restore/invalidation.
-- Freeze coordination is ephemeral inside the Dev Container: `/tmp/md-slide-tool/freeze/<workspace-key>/<document-id>/<freezeSessionId>/`.
-- The primary state is one token filename. Workspace invalidation and Core commit claim race by atomic same-directory rename of the same `frozen` token to `invalidated` or `committing`; exactly one wins.
-- Post-ownership reopen uses an append-only `pending-reopen` marker and cannot overwrite the committing state.
-- Workspace spawns Core with a dedicated freezeSessionId-bound control channel. Core checks it before every destructive mutation.
-- Workspace/Local UI control loss after commit ownership causes TransactionSuspended before the next mutation; the journal remains in committing and immediate rollback is skipped.
-- A stale runtime session never authorizes recovery; next recovery requires a new pair freeze/session.
-- Pair freeze is established before Core startup because Core may run M3 transaction recovery before render/import.
-- Reopening/editing before commit ownership invalidates the freeze and yields zero destructive writes. After commit ownership, QMD/PPTX mutation is handled by the owning mutation broker; broker failure/unknown outcome suspends the transaction for later recovery.
-- Supported interactive editors are VS Code for QMD and Microsoft PowerPoint desktop for PPTX.
-- QMD -> PPTX:
-  - PowerPoint open-dirty -> CONFLICT.
-  - open-clean -> temporarily close the paired presentation, commit, reopen.
-  - closed -> commit directly.
-- PPTX -> QMD:
-  - QMD dirty -> CONFLICT.
-  - open-clean -> temporarily close/hide/freeze the QMD editor, commit, restore.
-- If M3 import still writes PPTX metadata, a clean open PowerPoint presentation must also be closed/reopened around that commit, unless a separately tested no-writeback design replaces it.
-- Automatic M4 startup is journal-first: identify pair -> detect journal -> if present pair freeze + recovery -> re-read checkpoint/fingerprints -> pair evaluation -> choose direction -> freeze/prepare/transaction -> restore -> pending re-evaluation.
-- Arbitrary external programs writing managed files during the short freeze/commit interval are outside M4's formal guarantee. M4 still performs final hash validation and uses M3 transaction/recovery.
-- QMD/PPTX events in the same debounce window are evaluated together.
-- Repeated saves while busy coalesce into one PENDING re-evaluation.
-  - T-415 implements `.md-slide-tool/checkpoints/<document-id>.json`: SHA-256 fingerprints for the complete QMD file, PPTX, and same-stem assets.json, plus schema version, update time, and last operation. Render/import stage it in the existing FileTransaction; `slidegen status` compares without writing. No canonical text is duplicated.
-- Conflict UX remains **Cancel / Compare**.
-- Compare uses SaveCopyAs for unsaved PowerPoint and VS Code in-memory text for unsaved QMD.
-- M4 prepares conflict snapshots; M5 owns Semantic Diff and winner selection.
-- Internal stable IDs/hashes remain implementation details and are hidden from normal diff UX.
-- Incremental/selective rendering is deferred until save-driven synchronization is stable.
-- T-401 must prove PowerPoint close/reopen, QMD freeze/restore, M3 PPTX writeback behavior, and cross-host requests before production implementation.
+- `slidegen status` compares saved QMD, PPTX, and assets fingerprints with the last successful checkpoint without creating a checkpoint.
+- `slidegen watch <file> --sync` debounces saved-file changes and automatically renders QMD-only changes or imports PPTX-only changes then renders. Both-side changes emit `sync_conflict` and do not modify either side. Failed changes are not retried until a new stable fingerprint is observed.
+- A neighboring PowerPoint `~$<filename>` lock file blocks automatic sync. The CLI does not close or freeze PowerPoint or VS Code, and does not provide editor dirty-state detection.
+- `slidegen pause` / `resume` use a project-level marker. Watch continues reporting state while paused and reevaluates pending changes after resume.
+- The checkpoint and generated files use the existing M3 transaction boundary. Text is not duplicated into an intermediate JSON file.
+- M1–M3 and DOCX remain existing supported paths. `tests/m2-render-regression.sh` covers PPTX and DOCX rendering.
+- **Open gate:** PPTX-to-QMD synchronization does not detect unsaved VS Code editor text. QMD open-dirty protection remains HUMAN_REQUIRED and is not claimed as implemented or verified.
 
-- TransactionSuspended is a dedicated M3 transaction outcome that bypasses FileTransaction.commit()'s generic immediate rollback path; committing/rolling_back journals remain for later recovery under a new pair freeze.
-- Startup ordering is journal-first: detect pending journal -> pair freeze -> recover to stable state -> re-read checkpoint/fingerprints -> only then choose IDLE/render/import/CONFLICT. A checkpoint from an incomplete transaction is never used to choose direction before recovery.
-
-- For actual QMD/PPTX mutation, the freeze-owning component performs the file mutation before returning a post-mutation result; Core never receives a pre-write permission and then replaces the file later.
-- QMD automatic create/replace/delete is brokered by the Workspace extension; PPTX mutation is brokered by the Windows Local UI. Core remains M3 journal/transaction authority.
-- A broker critical section includes exact session/op correlation, re-freeze/close, expected-old verification, actual mutation, and resulting-hash verification. This removes the ACK-to-Core-replace race.
-- Startup/direction ordering is journal-first everywhere: pending journal -> pair freeze -> recovery -> checkpoint/fingerprint re-read -> pair evaluation -> choose render/import/conflict.
-- Pre-ownership reopen invalidates with zero writes. Post-ownership reopen uses broker/suspend semantics instead of the old invalidation-stop rule.
+M4 v3 here means the implemented CLI/Core save-driven sync engine. Destination freeze, forced close/reopen, editor orchestration, and conflict comparison UI are not part of T-415–T-420.

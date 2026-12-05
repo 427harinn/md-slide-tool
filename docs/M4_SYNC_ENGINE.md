@@ -20,7 +20,7 @@ M4 v3 は、QMD と正式な PPTX を保存起点で往復させ、QMD を Git �
 ### QMD 保存 → ビルド
 
 1. QMD の保存を検出し、debounce 後に QMD / PPTX の状態を評価する。
-2. 対象 PPTX が PowerPoint で開かれている場合は同期を止め、利用者に保存して閉じるよう案内する。自動で閉じない。
+2. 対象 PPTX の隣に `~$<PPTXファイル名>` があれば同期を止め、保存して閉じるよう案内する。自動では閉じない。
 3. 前回同期チェックポイントと現在の変更を比較する。PPTX 側に未取込変更があれば、QMD 起点の上書きをしない。
 4. QMD 側のみの変更と判定できた場合に `slidegen render` 相当のビルドを行う。
 5. 成功した同期結果と新しいチェックポイントを整合する transaction 境界で確定する。
@@ -28,18 +28,16 @@ M4 v3 は、QMD と正式な PPTX を保存起点で往復させ、QMD を Git �
 ### PPTX 保存 → import → 再ビルド
 
 1. PPTX の保存を検出し、debounce 後に QMD / PPTX の状態を評価する。
-2. PPTX が PowerPoint で開かれている場合は、保存済みかどうかにかかわらず同期を止め、利用者に保存して閉じるよう案内する。自動で閉じない。
+2. 対象 PPTX の隣に `~$<PPTXファイル名>` があれば同期を止め、保存して閉じるよう案内する。自動では閉じない。
 3. チェックポイントと現在の変更を比較する。PPTX 側のみの変更であれば M3 の `slidegen import` 相当で QMD / assets へ取り込む。
 4. import が成功した後、更新された QMD から PPTX を再ビルドする。
 5. import / 再ビルドが途中で失敗または中断した場合は M3 transaction / recovery の境界と整合させ、チェックポイントだけが先行しないようにする。
 
 ## 状態判定と保護
 
-状態判定は、QMD と PPTX の保存済み状態を前回チェックポイントと比較して行う。PowerPoint の open / dirty の検出手段は T-412 の実機実験で確認した（`docs/M4_T412_OPEN_DIRTY_DETECTION.md`）。open はロックファイルと排他オープンで判定でき、dirty は同一セッションの PowerPoint への COM 照会（`Presentation.Saved`）でのみ判定できる。検出できない状態を安全とみなして進めてはならず、dirty が不明な場合は同期を停止する側に倒す。
+状態判定は、QMD と PPTX の保存済み状態を前回チェックポイントと比較して行う。実装済みの `watch --sync` は、隣接する `~$<PPTXファイル名>` の有無で PowerPoint の open を簡易判定し、存在する間は同期しない。同期停止中もアプリや文書を自動で閉じない。dirty の検出や VS Code 上の QMD open-dirty 検出は実装していない。
 
-対象 PPTX が PowerPoint で開かれていることを検出した場合、同期は停止する。アプリや文書を自動で閉じず、必要なら利用者が保存したうえで閉じてから再試行するよう案内する。同期が止まった間に PowerPoint 側に変更があれば、次回判定でチェックポイントとの差を保護し、QMD から上書きしない。
-
-M4 は保存済みファイルを基準とする。未保存の PowerPoint 編集を読み出す、複製する、比較に使う具体的な経路は未確定であり、未保存編集の保全も未検証である。実機確認が終わるまで未保存編集が失われないと主張しない。
+PowerPoint の open / dirty をロックファイル、排他オープン、COM で調べた T-412 の結果と、未保存編集時に transaction が置換を拒否した T-413 の実験結果は、CLI の自動同期が dirty 状態を識別・保護する保証を意味しない。未保存 PowerPoint 編集の比較経路も実装していない。QMD open-dirty 保護は未完了の HUMAN_REQUIRED gate として残す。
 
 ## チェックポイントと比較
 
@@ -93,8 +91,7 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 
 ## 対象外
 
-- destination freeze や lease を用いた同期方式。v1 で検討されたが採用しない。履歴は PR #20 と Issue #23 を参照。
-- 同期のための自動 close / reopen。
+- エディタ統合による destination freeze、QMD / PowerPoint の close / reopen、dirty-state 検出。現行 T-415–T-420 は CLI/Core の saved-file 同期であり、v1/v2 の close / freeze 案を実装していない。
 - QMD と PPTX の内容をフィールド単位で自動マージすること。
 - Semantic Diff と勝者選択、競合解決 UI（M5）。
 - keystroke-level の live sync、差分ビルド最適化。
@@ -113,7 +110,9 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 
 **T-414 で確認済み（2026-12-05、PowerPoint 16.0＋Dev Container）**：PPTX 側だけの変更（画像の移動・拡縮）は、実際の PowerPoint 保存を経ても import が成立し、assets.json に正確に取り込まれた。import 後の再ビルドでも配置は保持され、続く QMD 側のテキスト編集＋render でもテキスト反映と配置保持が両立した。詳細は `docs/M4_T414_ROUNDTRIP.md`。チェックポイント比較そのものは未実装（T-415）であり、確認したのはその前提となる手動往復である。
 
-**未検証**：チェックポイント比較（機構として）、置換時の rollback、QMD が VS Code 上で open-dirty の場合の PPTX → QMD 同期。上の観測はいずれも1環境でのものであり、一般的な保全の保証を示すものではない。
+**T-415–T-420 の自動検証**：チェックポイント比較、render/import transaction との更新、watch の QMD → PPTX / PPTX → QMD、競合停止、pause / resume は `npm test` の実レンダー統合テストで確認する。M1–M3 / DOCX 回帰は `tests/m2-render-regression.sh` で確認する。個別実行結果は `.ai/TASKS.md` とタスク完了報告を参照する。
+
+**未検証 gate**：QMD が VS Code 上で open-dirty の場合の PPTX → QMD 同期は保護されると確認されていない。HUMAN_REQUIRED のまま維持し、T-421 では閉じない。T-412 / T-413 の実機実験結果は実装済み dirty detection や一般保証として扱わない。
 
 ## 未確定事項
 

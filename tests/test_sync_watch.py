@@ -584,6 +584,90 @@ prs.save(path)
         self.assertEqual(after_assets["elements"][0]["x"], before_assets["elements"][0]["x"] + 457200)
         self._assert_status("in_sync")
 
+    def test_watch_sync_end_to_end_qmd_pptx_conflict_and_pause_resume(self):
+        # Initial render and watcher readiness are established by setUp.
+        self._assert_status("in_sync")
+
+        # QMD-only change automatically renders and returns the pair to sync.
+        before_qmd_render = self.pptx.read_bytes()
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n"
+            "## QMD stage\n\nRendered from QMD.\n\n![Original caption](picture.png)\n",
+            encoding="utf-8",
+        )
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self.assertNotEqual(self.pptx.read_bytes(), before_qmd_render)
+
+        # PPTX-only change imports into QMD/assets, then render closes the loop.
+        before_assets = json.loads(self.assets.read_text(encoding="utf-8"))
+        self._edit_pptx()
+        self._next("pptx_changed")
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self.assertIn(r"Edited in PowerPoint\.", self.qmd.read_text(encoding="utf-8"))
+        after_assets = json.loads(self.assets.read_text(encoding="utf-8"))
+        self.assertNotEqual(after_assets["elements"], before_assets["elements"])
+        synced_pptx = self.pptx.read_bytes()
+
+        # Concurrent saved changes stop at conflict without mutating either side.
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = (
+            self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        )
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(
+                self.qmd.read_text(encoding="utf-8") + "\nConcurrent QMD edit.\n",
+                encoding="utf-8",
+            )
+            self._edit_pptx()
+        conflicted = {
+            "qmd": self.qmd.read_bytes(),
+            "pptx": self.pptx.read_bytes(),
+            "assets": self.assets.read_bytes(),
+            "checkpoint": self.checkpoint.read_bytes(),
+        }
+        conflict = self._next_type("sync_conflict")
+        self.assertEqual(conflict["judgment"], "conflict")
+        self.assertEqual(conflict["changed_sides"], ["qmd", "pptx"])
+        self.assertEqual(self.qmd.read_bytes(), conflicted["qmd"])
+        self.assertEqual(self.pptx.read_bytes(), conflicted["pptx"])
+        self.assertEqual(self.assets.read_bytes(), conflicted["assets"])
+        self.assertEqual(self.checkpoint.read_bytes(), conflicted["checkpoint"])
+        self._assert_no_type("sync_started", 0.2)
+
+        # Pause, resolve the PPTX side back to its checkpoint, and keep the
+        # remaining QMD change untouched until resume triggers the render.
+        self._run_pause_command("pause")
+        self.pptx.write_bytes(synced_pptx)
+        self.qmd.write_text(
+            self.qmd.read_text(encoding="utf-8") + "\nEdit while paused.\n",
+            encoding="utf-8",
+        )
+        self._next("qmd_changed")
+        paused = self._next_type("sync_paused")
+        self.assertEqual(paused["judgment"], "qmd_changed")
+        held = {
+            "qmd": self.qmd.read_bytes(),
+            "pptx": self.pptx.read_bytes(),
+            "assets": self.assets.read_bytes(),
+            "checkpoint": self.checkpoint.read_bytes(),
+        }
+        self._assert_no_type("sync_started", 0.25)
+        self.assertEqual(self.qmd.read_bytes(), held["qmd"])
+        self.assertEqual(self.pptx.read_bytes(), held["pptx"])
+        self.assertEqual(self.assets.read_bytes(), held["assets"])
+        self.assertEqual(self.checkpoint.read_bytes(), held["checkpoint"])
+
+        self._run_pause_command("resume")
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self._assert_status("in_sync")
+
     def test_pptx_lock_blocks_import_once_then_imports_after_unlock(self):
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")
