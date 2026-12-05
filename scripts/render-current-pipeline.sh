@@ -36,6 +36,11 @@ python3 "$REPO_ROOT/scripts/prepare-qmd-for-pptx.py" \
   --output "$RENDER_QMD" \
   --images-json "$IMAGES_JSON"
 
+# prepare-qmd-for-pptx may append stable IDs outside FileTransaction. Use its
+# resulting source as the render baseline, then reject edits made while Quarto
+# and postprocessing build the candidate.
+QMD_SHA256="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$FILE")"
+
 if grep -q "pptx" "$RENDER_QMD"; then
   TEMPLATE=$(grep -E "reference-doc:" "$RENDER_QMD" | head -1 | sed 's/.*reference-doc:[[:space:]]*//')
   if [ -n "$TEMPLATE" ]; then
@@ -67,7 +72,8 @@ python3 "$REPO_ROOT/scripts/postprocess-pptx.py" \
   --qmd "$FILE"
 
 python3 "$REPO_ROOT/scripts/m3_render_commit.py" \
-  --qmd "$FILE" --pptx "$CANDIDATE_PPTX" --assets "$CANDIDATE_ASSETS"
+  --qmd "$FILE" --pptx "$CANDIDATE_PPTX" --assets "$CANDIDATE_ASSETS" \
+  --qmd-sha256 "$QMD_SHA256"
 
 echo "cleanup..."
 echo "完了: $FINAL_PPTX"

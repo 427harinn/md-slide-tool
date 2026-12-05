@@ -39,8 +39,10 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 
 ### T-415: 同期チェックポイント／変更検出の実装
 
-- **やること**：合意済みの保持項目・保存場所・形式でチェックポイントと片側／両側変更検出を実装する。本文は複製しない。
-- **完了の目安**：変更パターンを自動判定し、M3 transaction / recovery と整合する。チェックポイント仕様の確定に依存する。
+- **状態**：実装済み（2026-12-05）。`.md-slide-tool/checkpoints/<document-id>.json` に全QMD/PPTX/assets fingerprintを保存し、render/import transactionと`slidegen status`の比較へ接続した。単体分類、checkpoint置換後のtransaction rollback、render → status → QMD編集 → render → PPTX編集 → importの結合シナリオをDev Containerで確認。
+
+- **やったこと**：QMD全体（front matterを含む）/PPTX/assetsのSHA-256を保存し、statusで片側・両側変更を表示。本文は複製しない。
+- **完了確認**：render/import transactionと同じcommit/recovery境界でチェックポイントを更新する。render中にQMDが変わった場合はstale候補をcommitしない。
 
 ### T-416: watcher / debounce と自己生成書き込み抑制の実装
 

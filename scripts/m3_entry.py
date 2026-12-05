@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m3_core import new_document_id, valid_document_id, read_custom_properties
 from m3_transaction import _atomic_lock, bootstrap_key, recover_transactions, recover_bootstrap_transactions
+from m3_checkpoint import compare_checkpoint, fingerprint_paths, load_checkpoint
 
 
 def assets_path(qmd: Path) -> Path:
@@ -72,6 +73,37 @@ def bootstrap_document_id(qmd: Path) -> str:
     return doc_id
 
 
+def status_pair(target: Path) -> int:
+    """Print a read-only comparison for a managed same-stem QMD/PPTX pair."""
+    target = target.resolve(strict=True)
+    if not target.is_file() or target.suffix.lower() not in (".qmd", ".pptx"):
+        raise ValueError("status target must be a QMD or PPTX file")
+    qmd = target if target.suffix.lower() == ".qmd" else target.with_suffix(".qmd")
+    pptx = target if target.suffix.lower() == ".pptx" else target.with_suffix(".pptx")
+    assets = assets_path(qmd)
+    if not qmd.is_file():
+        raise ValueError("same-stem QMD is required")
+    if assets.is_file():
+        document_id = current_document_id(qmd)
+    else:
+        document_id = None
+    if document_id is None and pptx.is_file():
+        props = read_custom_properties(pptx)
+        if props.get("md-slide-tool.managed") == "1" and props.get("md-slide-tool.format-version") == "1":
+            document_id = props.get("md-slide-tool.document-id")
+    if not valid_document_id(document_id):
+        raise ValueError("target is not an M3-managed PPTX/QMD pair")
+
+    current = fingerprint_paths(qmd, pptx, assets)
+    record = load_checkpoint(qmd.parent, document_id)
+    result = compare_checkpoint(record, current)
+    print(f"Status: {result['status']}")
+    print(f"QMD: {'MATCH' if result['matches']['qmd'] else ('NO_CHECKPOINT' if record is None else 'CHANGED')}")
+    print(f"PPTX: {'MATCH' if result['matches']['pptx'] else ('NO_CHECKPOINT' if record is None else 'CHANGED')}")
+    print(f"assets.json: {'MATCH' if result['matches']['assets'] else ('NO_CHECKPOINT' if record is None else 'CHANGED')}")
+    return 0
+
+
 def run_locked(qmd: Path, operation: list[str]) -> int:
     qmd = qmd.resolve(strict=True)
     if not qmd.is_file() or qmd.suffix.lower() != ".qmd":
@@ -123,7 +155,11 @@ def main() -> int:
     render.add_argument("qmd")
     imp = sub.add_parser("import")
     imp.add_argument("pptx")
+    status = sub.add_parser("status")
+    status.add_argument("file")
     args = parser.parse_args()
+    if args.command == "status":
+        return status_pair(Path(args.file))
     if args.command == "render":
         qmd = Path(args.qmd)
         return run_locked(qmd, ["render"])

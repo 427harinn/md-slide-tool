@@ -30,6 +30,25 @@ QMD
 
 node "$ROOT/cli/slidegen.js" render "$WORK/deck.qmd"
 
+STATUS="$(node "$ROOT/cli/slidegen.js" status "$WORK/deck.qmd")"
+echo "$STATUS"
+grep -q '^Status: in_sync$' <<<"$STATUS"
+
+python3 - "$WORK/deck.qmd" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+path.write_text(path.read_text(encoding="utf-8").replace("Original body.", "Edited QMD body."), encoding="utf-8")
+PY
+STATUS="$(node "$ROOT/cli/slidegen.js" status "$WORK/deck.pptx")"
+echo "$STATUS"
+grep -q '^Status: qmd_changed$' <<<"$STATUS"
+
+node "$ROOT/cli/slidegen.js" render "$WORK/deck.qmd"
+STATUS="$(node "$ROOT/cli/slidegen.js" status "$WORK/deck.pptx")"
+echo "$STATUS"
+grep -q '^Status: in_sync$' <<<"$STATUS"
+
 python3 - "$WORK/deck.pptx" <<'PY'
 from pptx import Presentation
 import sys
@@ -49,7 +68,14 @@ caption.text = "Caption ] plus *mark*"
 prs.save(pptx)
 PY
 
+STATUS="$(node "$ROOT/cli/slidegen.js" status "$WORK/deck.qmd")"
+echo "$STATUS"
+grep -q '^Status: pptx_changed$' <<<"$STATUS"
+
 node "$ROOT/cli/slidegen.js" import "$WORK/deck.pptx"
+STATUS="$(node "$ROOT/cli/slidegen.js" status "$WORK/deck.qmd")"
+echo "$STATUS"
+grep -q '^Status: in_sync$' <<<"$STATUS"
 python3 - "$WORK/deck.qmd" <<'PY'
 from pathlib import Path
 import sys
@@ -60,6 +86,9 @@ assert r"![Caption \] plus \*mark\*]" in text
 PY
 
 node "$ROOT/cli/slidegen.js" render "$WORK/deck.qmd"
+STATUS="$(node "$ROOT/cli/slidegen.js" status "$WORK/deck.qmd")"
+echo "$STATUS"
+grep -q '^Status: in_sync$' <<<"$STATUS"
 python3 - "$WORK/deck.pptx" "$WORK/deck.assets.json" <<'PY'
 import json
 from pathlib import Path

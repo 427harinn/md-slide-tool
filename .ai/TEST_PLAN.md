@@ -164,7 +164,7 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 - 両側変更：競合として停止し、自動上書きや勝者選択をしない。
 - 変更なし：同期を行わない。
 - PowerPoint open：自動 close / 上書きをせず停止し、保存して閉じるよう案内する。
-- チェックポイント比較：PPTX 側の未取込編集を QMD → PPTX 同期で上書きしない。
+- チェックポイント比較（T-415）：QMD本文/front matter、assets、PPTXの片側・両側変更を分類し、status表示がファイルを書き換えず初回チェックポイントを作らない。
 - watcher / debounce：重複保存イベントを coalesce する。
 - 自己生成書き込み：同期出力が再同期を起動せず、ループしない。
 - crash / recovery：M3 transaction journal、import / render 出力、チェックポイントの確定状態が整合し、異常終了後に誤った同期方向を選ばない。
@@ -177,9 +177,9 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 
 - PowerPoint open / dirty 検出の実現手段と保証範囲。（T-412 で実施済み。open はロックファイル＋排他オープン、dirty は同一セッションの COM 照会でのみ検出可能。結果は `docs/M4_T412_OPEN_DIRTY_DETECTION.md`）
 - PowerPoint の未保存編集を保持した状態で同期要求を発生させ、上書き・消失が起きないこと。（T-413 で実施済み。render は commit 時に Permission denied で失敗し、正式 PPTX と未保存編集の両方が保全された。結果は `docs/M4_T413_UNSAVED_EDIT_PRESERVATION.md`）
-- チェックポイント後の QMD のみ変更、PPTX のみ変更を用いた比較と片側 import → 再ビルドの挙動。（前提となる手動往復は T-414 で実施済み。結果は `docs/M4_T414_ROUNDTRIP.md`。チェックポイント機構としての比較は T-415 の設計確定後に具体化する）
+- チェックポイント後の比較ロジックは T-415 で自動テスト済み。M3 managed fixture を使うrender/status/importの実行確認はT-415の結合検証で行う。前提となる実機手動往復は T-414 済み（`docs/M4_T414_ROUNDTRIP.md`）。
 
-実機で確認済みの事実は、2026-11-06 に対象 PPTX を PowerPoint で開いたまま render した際、正式 PPTX の commit で Permission denied となり置換されず、PowerPoint を閉じて再実行すると成功したことに限る。未保存編集の保全、チェックポイント／差分、open / dirty 検出は未検証である。
+チェックポイント比較の分類と transaction rollback は自動テストで確認する。実機でのPowerPoint open/dirty統合確認は別のM4 gateで扱い、status/チェックポイントのみで実機保全を主張しない。
 
 ### 未確定事項とテストの具体化
 

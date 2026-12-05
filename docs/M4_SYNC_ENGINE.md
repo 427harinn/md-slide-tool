@@ -52,7 +52,9 @@ M4 は保存済みファイルを基準とする。未保存の PowerPoint 編�
 | 変更あり | 変更あり | 競合として停止し、自動上書きしない。M5 へ引き渡す |
 | 変更なし | 変更なし | 同期不要 |
 
-チェックポイントの保持項目、保存場所、形式、および M3 transaction / recovery との具体的な commit 境界は未確定事項とする。本文を複製しない原則は維持する。比較対象となる要素の具体的な線引きも未確定であり、M3 が扱える要素に限定する方針のもとで設計を確定する。
+T-415 で同期チェックポイントを次の通り決定・実装した。プロジェクトの `.md-slide-tool/checkpoints/<document-id>.json` に、documentId、schemaVersion、QMD 全ファイル・PPTX・同 stem `assets.json` の SHA-256、更新時刻、最後の操作（`render` / `import`）を保存する。本文は保存しない。`slidegen status <file.qmd|file.pptx>` は三つの fingerprint とチェックポイントを読み取り専用で比較し、`in_sync` / `qmd_changed` / `pptx_changed` / `conflict` / `no_checkpoint` と各ファイルの一致状況を表示する。assets は QMD 側の変更として分類する。status は render/import やチェックポイント作成を行わない。
+
+render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTransaction` にチェックポイントを最後の操作としてstageする。出力とチェックポイントは同じcommit/recovery境界で確定し、commit失敗時は同じtransactionでrollbackされる。初回チェックポイントはrenderまたはimport成功時にのみ作成する。本文を複製しない原則は維持する。比較対象となる要素の具体的な線引きは未確定であり、M3 が扱える要素に限定する方針のもとで後続設計に委ねる。
 
 ## 両側変更時の扱い
 
@@ -103,6 +105,6 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 
 1. PowerPoint の open / dirty 検出の保証範囲の境界。検出手段自体は T-412 で確定した（open はロックファイル＋排他オープン、dirty は同一セッションの COM 照会）。残る未確定は、COM に届かない環境での扱いと、ホスト側の状態通知コンポーネントの具体設計。
 2. 置換（publish）時のロールバックの方法と範囲。
-3. 同期チェックポイントの保持項目、保存場所、形式（本文を複製しない原則は維持する）。
+3. **T-415 で決定・実装済み**：同期チェックポイントの保持項目、保存場所、形式、M3 transaction 内のcommit境界。詳細は「チェックポイントと比較」を参照。
 4. Diff の範囲（M3 が扱える要素の具体的な線引き）。
 5. QMD が VS Code 上で open-dirty のときに PPTX → QMD 同期をどう扱うか。

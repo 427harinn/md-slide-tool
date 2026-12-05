@@ -388,3 +388,7 @@ AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-
   - Verification: AUTOMATED integration + T-401
   - Status: UNVERIFIED
 
+- **AC-M4-61:** `slidegen status <QMD|PPTX>` reports the checkpoint classification and per-file fingerprint matches without invoking render/import or creating a checkpoint.
+  - Verification: AUTOMATED CLI integration
+  - Status: PASS — `tests/test_sync_checkpoint.py` verifies initial `no_checkpoint`, per-file output, and no implicit checkpoint creation; `tests/m3-pptx-qmd-roundtrip.sh` verifies status across render/QMD edit/PPTX edit/import.
+
