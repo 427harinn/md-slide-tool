@@ -71,6 +71,7 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 
 ### T-420: 状態表示と pause / resume の実装
 
+- **状態**：実装・検証済み（2026-12-06）。`.md-slide-tool/sync-paused` によるプロジェクト単位の停止、`slidegen pause/resume`、`status` の Sync 表示、停止中の `sync_paused` 通知と再開後の通常同期を追加。Dev Container の `npm test`（86件）と PPTX/DOCX render regression が PASS し、pause → QMD 編集 → 1回通知・無書き込み → resume/render → `in_sync` の実動も確認済み。
 - **やること**：同期状態、停止理由、利用者に必要な案内を表示し、自動同期の pause / resume を提供する。
 - **完了の目安**：停止・再開後に状態を再評価し、誤った方向への同期を行わない。open / dirty の失敗状態表示は検出設計に依存する。
 

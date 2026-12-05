@@ -392,6 +392,21 @@ AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-
   - Verification: AUTOMATED CLI integration
   - Status: PASS — `tests/test_sync_checkpoint.py` verifies initial `no_checkpoint`, per-file output, and no implicit checkpoint creation; `tests/m3-pptx-qmd-roundtrip.sh` verifies status across render/QMD edit/PPTX edit/import.
 
+### T-420 scoped acceptance criteria
+
+- **AC-T420-01:** `slidegen pause <QMD|PPTX>` creates `.md-slide-tool/sync-paused`; repeated pause succeeds. `slidegen resume <QMD|PPTX>` removes it; repeated resume succeeds. `slidegen status` adds `Sync: paused|active` while preserving existing status lines.
+  - Verification: AUTOMATED CLI integration tests.
+  - Status: PASS — `tests/test_sync_watch.py::test_pause_resume_commands_update_project_marker_and_status` covers QMD and PPTX targets, idempotent messages, marker state, and status output.
+- **AC-T420-02:** While paused, `watch --sync` continues stable judgments but performs neither render nor import; each distinct stable pending judgment/fingerprint emits one `sync_paused` JSON Lines event including `judgment` and `matches`. This applies when paused before watcher startup and when pause begins during watching.
+  - Verification: AUTOMATED watcher integration tests.
+  - Status: PASS — Dev Container real-render tests cover live QMD pause, PPTX pause, and startup-paused watch; each asserts one `sync_paused` event and no sync writes before resume.
+- **AC-T420-03:** Removing the marker allows the existing synchronization flow to re-evaluate and process the pending change; conflict behavior remains unchanged during pause.
+  - Verification: Dev Container real-render integration test and conflict regression test.
+  - Status: PASS — QMD resume/render and PPTX resume/import/render reached `in_sync`; paused conflict regression emitted `sync_conflict`, no `sync_paused`, and no automatic writes.
+- **AC-T420-04:** Existing `slidegen render`, M1–M3 paths, DOCX generation, and `watch` without `--sync` remain functional; scheduling, VS Code integration, and QMD open-dirty detection are not introduced.
+  - Verification: `npm test`, regression checks, and independent Review/Architecture.
+  - Status: PASS — Dev Container `npm test` ran 86 tests with no skips/failures; `bash tests/m2-render-regression.sh` passed PPTX and DOCX render; independent Review and Architecture passed; changes remain in CLI/Core sync orchestration.
+
 ### T-417 scoped acceptance criteria
 
 - **AC-T417-01:** `slidegen watch <file> --sync` runs the existing render path once for each new stable `qmd_changed` fingerprint episode, then the pair returns to `in_sync` through the existing checkpoint transaction.

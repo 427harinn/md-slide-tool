@@ -86,10 +86,15 @@ class SyncWatchIntegrationTests(unittest.TestCase):
     def tearDown(self):
         if self.process.poll() is None:
             if os.name == "nt":
-                self.process.terminate()
+                kill = subprocess.run(
+                    ["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
+                    capture_output=True, check=False, text=True,
+                )
+                if self.process.poll() is None:
+                    self.process.kill()
             else:
                 self.process.send_signal(getattr(__import__("signal"), "SIGINT"))
-            self.process.wait(timeout=3)
+            self.process.wait(timeout=5)
         if self.process.stdout:
             self.process.stdout.close()
         self.temp.cleanup()
@@ -150,6 +155,51 @@ class SyncWatchIntegrationTests(unittest.TestCase):
         self._next("conflict")
         self._assert_silent()
 
+    def test_pause_resume_commands_update_project_marker_and_status(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+
+        paused = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "pause", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(paused.returncode, 0, paused.stderr)
+        self.assertTrue(marker.is_file())
+        status = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("Sync: paused", status.stdout)
+
+        # Both operations are idempotent and accept the paired QMD path.
+        again = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "pause", str(self.pptx)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already paused", again.stdout)
+        self.assertTrue(marker.is_file())
+
+        resumed = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "resume", str(self.pptx)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertFalse(marker.exists())
+        status = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("Sync: active", status.stdout)
+        again = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "resume", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already active", again.stdout)
+        self.assertFalse(marker.exists())
+
 
 RENDER_INTEGRATION_AVAILABLE = shutil.which("quarto") and shutil.which("bash")
 
@@ -207,10 +257,13 @@ class SyncRenderIntegrationTests(unittest.TestCase):
     def tearDown(self):
         if self.process.poll() is None:
             if os.name == "nt":
-                self.process.terminate()
+                subprocess.run(
+                    ["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
+                    capture_output=True, check=False,
+                )
             else:
                 self.process.send_signal(getattr(__import__("signal"), "SIGINT"))
-            self.process.wait(timeout=3)
+            self.process.wait(timeout=5)
         if self.process.stdout:
             self.process.stdout.close()
         self.temp.cleanup()
@@ -279,6 +332,124 @@ prs.save(path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Status: {expected}", result.stdout)
 
+    def _run_pause_command(self, command):
+        result = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), command, str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def _assert_sync_state(self, expected):
+        result = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Sync: {expected}", result.stdout)
+
+    def test_pause_holds_qmd_sync_once_then_resume_renders(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        before_pptx = self.pptx.read_bytes()
+        before_checkpoint = self.checkpoint.read_bytes()
+
+        self._run_pause_command("pause")
+        self.assertTrue(marker.is_file())
+        self._assert_sync_state("paused")
+        # Creating an already-present marker is an idempotent success.
+        self._run_pause_command("pause")
+        self.assertTrue(marker.is_file())
+
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Paused slide\n\nThis must wait for resume.\n",
+            encoding="utf-8",
+        )
+        changed = self._next("qmd_changed")
+        self.assertEqual(changed["judgment"], "qmd_changed")
+        paused = self._next_type("sync_paused")
+        self.assertEqual(paused["judgment"], "qmd_changed")
+        self.assertEqual(set(paused["matches"]), {"qmd", "pptx", "assets"})
+        self._assert_no_type("sync_paused", 0.35)
+        self.assertEqual(self.pptx.read_bytes(), before_pptx)
+        self.assertEqual(self.checkpoint.read_bytes(), before_checkpoint)
+        self._assert_sync_state("paused")
+
+        self._run_pause_command("resume")
+        self.assertFalse(marker.exists())
+        self._assert_sync_state("active")
+        # Removing a missing marker is also an idempotent success.
+        self._run_pause_command("resume")
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self.assertNotEqual(self.pptx.read_bytes(), before_pptx)
+        self._assert_status("in_sync")
+
+    def test_pause_holds_pptx_import_once_then_resume_imports_and_renders(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        before_qmd = self.qmd.read_bytes()
+        before_assets = self.assets.read_bytes()
+        before_checkpoint = self.checkpoint.read_bytes()
+
+        self._run_pause_command("pause")
+        self._edit_pptx()
+        changed = self._next("pptx_changed")
+        self.assertEqual(changed["judgment"], "pptx_changed")
+        paused = self._next_type("sync_paused")
+        self.assertEqual(paused["judgment"], "pptx_changed")
+        self.assertEqual(set(paused["matches"]), {"qmd", "pptx", "assets"})
+        self._assert_no_type("sync_paused", 0.35)
+        self.assertEqual(self.qmd.read_bytes(), before_qmd)
+        self.assertEqual(self.assets.read_bytes(), before_assets)
+        self.assertEqual(self.checkpoint.read_bytes(), before_checkpoint)
+
+        self._run_pause_command("resume")
+        self.assertFalse(marker.exists())
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        succeeded = self._next_type("sync_succeeded")
+        self.assertEqual(succeeded["phase"], "render")
+        self._next("in_sync")
+        self.assertNotEqual(self.qmd.read_bytes(), before_qmd)
+        self._assert_status("in_sync")
+
+    def test_watch_starting_with_pause_marker_emits_paused_for_pending_change(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
+
+        # Restart the watcher so the marker is present before its first poll.
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
+                capture_output=True, check=False,
+            )
+        else:
+            self.process.send_signal(getattr(__import__("signal"), "SIGINT"))
+        self.process.wait(timeout=3)
+        if self.process.stdout:
+            self.process.stdout.close()
+        self.events = queue.Queue()
+        self.process = subprocess.Popen(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "watch", str(self.qmd),
+             "--interval-ms", "50", "--emit-initial", "--sync"],
+            cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
+        self.reader = threading.Thread(target=self._read_events, daemon=True)
+        self.reader.start()
+        self.assertEqual(self.events.get(timeout=10)["judgment"], "in_sync")
+
+        before_pptx = self.pptx.read_bytes()
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Startup paused slide\n",
+            encoding="utf-8",
+        )
+        self._next("qmd_changed")
+        paused = self._next_type("sync_paused")
+        self.assertEqual(paused["judgment"], "qmd_changed")
+        self._assert_no_type("sync_paused", 0.3)
+        self.assertEqual(self.pptx.read_bytes(), before_pptx)
+
     def test_watch_sync_renders_qmd_change_and_returns_to_in_sync(self):
         before = self.pptx.read_bytes()
         self.qmd.write_text(
@@ -328,6 +499,8 @@ prs.save(path)
         self._assert_no_type("sync_started", 0.2)
 
     def test_watch_sync_reports_conflict_once_without_mutating_then_resumes_and_rearms(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
         pptx_at_start = self.pptx.read_bytes()
         qmd_at_start = self.qmd.read_bytes()
         lock_path = (
@@ -352,6 +525,7 @@ prs.save(path)
         self.assertEqual(conflict["changed_sides"], ["qmd", "pptx"])
         self.assertEqual(conflict["matches"], {"qmd": False, "pptx": False, "assets": True})
         self.assertIn("手動で解決してください", conflict["message"])
+        self._assert_no_type("sync_paused", 0.2)
         self.assertNotEqual(conflict_files["qmd"], qmd_at_start)
         self.assertNotEqual(conflict_files["pptx"], pptx_at_start)
         self.assertEqual(self.qmd.read_bytes(), conflict_files["qmd"])
@@ -363,6 +537,7 @@ prs.save(path)
 
         # Revert PPTX to its checkpoint version. The remaining QMD-only change
         # should return to the normal render path and establish a new checkpoint.
+        marker.unlink()
         self.pptx.write_bytes(pptx_at_start)
         self._next_type("sync_started")
         self._next_type("sync_succeeded")

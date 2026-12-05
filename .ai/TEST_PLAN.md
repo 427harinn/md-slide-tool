@@ -188,6 +188,15 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 - VS Code の open-dirty QMD 検出および PowerPoint dirty 検出は本タスクでは導入・保証しない。後者はロックファイルがある間だけ停止する。
 - Dev Container の Quarto / Bash で上記を `tests/test_sync_watch.py` の実レンダー統合テストとして実行する。環境不足で skip された場合は実動作確認を UNVERIFIED とする。
 
+### T-420 同期の pause / resume
+
+- QMD と PPTX のどちらを渡しても `slidegen pause` がプロジェクトの `.md-slide-tool/sync-paused` を作り、`status` が `Sync: paused` を表示することを確認する。pause の重複実行も成功する。
+- `slidegen resume` がマーカーを削除し、`status` が `Sync: active` に戻ることを確認する。resume の重複実行も成功する。
+- watch 起動前に停止済みの場合と watch 中に pause した場合の両方で、安定した `qmd_changed` / `pptx_changed` に `sync_paused` が一度出て、同じ停止中に重複しないこと、PPTX/QMD/checkpoint の同期書き込みが発生しないことを確認する。
+- 停止中に conflict が発生した場合は従来通り `sync_conflict` を一度出し、自動同期しないことを確認する。
+- resume 後は保留中の変更が再評価され、既存経路で render または import → render され、status が `in_sync` となることを Dev Container の実レンダー統合テストおよび実際の `watch --sync` 操作で確認する。
+- `npm test` と既存 M1〜M3 / DOCX regression を実行する。Quarto / Bash 不在で real-render test が skip された場合は Dev Container での実動結果を別に記録し、skip を実動確認の PASS と扱わない。
+
 ### 実機実験
 
 以下は自動テストだけでは保証しない実機確認項目である。
