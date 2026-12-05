@@ -176,7 +176,7 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 以下は自動テストだけでは保証しない実機確認項目である。
 
 - PowerPoint open / dirty 検出の実現手段と保証範囲。（T-412 で実施済み。open はロックファイル＋排他オープン、dirty は同一セッションの COM 照会でのみ検出可能。結果は `docs/M4_T412_OPEN_DIRTY_DETECTION.md`）
-- PowerPoint の未保存編集を保持した状態で同期要求を発生させ、上書き・消失が起きないこと。
+- PowerPoint の未保存編集を保持した状態で同期要求を発生させ、上書き・消失が起きないこと。（T-413 で実施済み。render は commit 時に Permission denied で失敗し、正式 PPTX と未保存編集の両方が保全された。結果は `docs/M4_T413_UNSAVED_EDIT_PRESERVATION.md`）
 - チェックポイント後の QMD のみ変更、PPTX のみ変更を用いた比較と片側 import → 再ビルドの挙動。
 
 実機で確認済みの事実は、2026-11-06 に対象 PPTX を PowerPoint で開いたまま render した際、正式 PPTX の commit で Permission denied となり置換されず、PowerPoint を閉じて再実行すると成功したことに限る。未保存編集の保全、チェックポイント／差分、open / dirty 検出は未検証である。
