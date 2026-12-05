@@ -239,6 +239,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     sync_state = StableSyncState()
     lock_was_seen = False
     sync_block_episode = None
+    conflict_episode_active = False
     attempted_sync_qmd = None
     attempted_sync_pptx = None
 
@@ -284,6 +285,20 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     sync_is_stable = sync and sync_state.last_state == (
                         status, tuple(sorted(fingerprints.items()))
                     )
+                    if sync_is_stable and status == "conflict" and not conflict_episode_active:
+                        changed_sides = []
+                        if not result["matches"]["qmd"] or not result["matches"]["assets"]:
+                            changed_sides.append("qmd")
+                        if not result["matches"]["pptx"]:
+                            changed_sides.append("pptx")
+                        emit_sync_event(
+                            "sync_conflict", status, result,
+                            changed_sides=changed_sides,
+                            message="両側の変更が競合したため同期を停止しました。手動で解決してください。",
+                        )
+                        conflict_episode_active = True
+                    elif sync_is_stable and status != "conflict":
+                        conflict_episode_active = False
                     if sync_is_stable and status not in ("qmd_changed", "pptx_changed"):
                         sync_block_episode = None
 
