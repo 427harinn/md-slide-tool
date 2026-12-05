@@ -392,3 +392,14 @@ AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-
   - Verification: AUTOMATED CLI integration
   - Status: PASS — `tests/test_sync_checkpoint.py` verifies initial `no_checkpoint`, per-file output, and no implicit checkpoint creation; `tests/m3-pptx-qmd-roundtrip.sh` verifies status across render/QMD edit/PPTX edit/import.
 
+### T-417 scoped acceptance criteria
+
+- **AC-T417-01:** `slidegen watch <file> --sync` runs the existing render path once for each new stable `qmd_changed` fingerprint episode, then the pair returns to `in_sync` through the existing checkpoint transaction.
+  - Verification: real-render integration test checks events, PPTX change, and `slidegen status`.
+- **AC-T417-02:** Before render, an adjacent `~$<PPTX filename>` blocks synchronization and produces one `sync_blocked` JSON Lines event with `reason: "pptx_open"` per blocked episode. Removing the lock retries if the pair remains `qmd_changed`.
+  - Verification: real-render integration test checks one block event and resume after lock removal.
+- **AC-T417-03:** A failed render produces `sync_failed` with a reason and is not retried for the same stable QMD fingerprint; a later distinct stable QMD fingerprint can start a new attempt.
+  - Verification: real-render integration test checks failure and silence for the same episode.
+- **AC-T417-04:** Without `--sync`, watch behavior is unchanged. With `--sync`, `pptx_changed` and `conflict` never invoke render.
+  - Verification: existing watcher integration test plus source-path review; no render path is called except in the stable `qmd_changed` branch.
+

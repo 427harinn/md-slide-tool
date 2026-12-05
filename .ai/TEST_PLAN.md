@@ -171,6 +171,14 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 - 状態表示と pause / resume：停止理由を示し、再開時に両側を再評価する。
 - regression：M1〜M3、`slidegen render`、DOCX を含む既存機能を維持する。
 
+### T-417 自動同期（`slidegen watch --sync`）
+
+- 有効な一時 managed project で watcher 起動後に QMD を変更し、`sync_started` → `sync_succeeded` → `in_sync`、PPTX 更新、および `slidegen status` の `in_sync` を実 render で確認する。
+- 同じフォルダに `~$<PPTXファイル名>` を置いて QMD を変更し、render が始まらず `sync_blocked` / `pptx_open` が同一ブロック中1回だけ出ることを確認する。ロックファイルを消すと、まだ `qmd_changed` の場合に render が実行されることを確認する。
+- render に失敗する QMD で `sync_failed` と理由が出て、同じ fingerprint で再試行しないことを確認する。次の別 QMD fingerprint は新しい同期 episode として扱う。
+- `pptx_changed` / `conflict` は `--sync` でも render しない。`--sync` なしの従来 watcher の出力・debounce 挙動を維持する。
+- Dev Container に Quarto と Bash がある場合は、`tests/test_sync_watch.py` 内の実レンダー統合テストを実行する。依存がない環境では当該テストは skip されるため、Dev Container 実行結果を別に記録する。
+
 ### 実機実験
 
 以下は自動テストだけでは保証しない実機確認項目である。

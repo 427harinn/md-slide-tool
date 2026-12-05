@@ -147,6 +147,37 @@ class StableJudgment:
         return False
 
 
+class StableSyncState:
+    """Detect each new stable fingerprint episode without changing watch events."""
+
+    def __init__(self):
+        self.last_state = None
+        self.candidate_state = None
+        self.candidate_count = 0
+
+    def observe(self, status, fingerprints):
+        state = (status, tuple(sorted(fingerprints.items())))
+        if state == self.last_state:
+            self.candidate_state = None
+            self.candidate_count = 0
+            return False
+        if state == self.candidate_state:
+            self.candidate_count += 1
+        else:
+            self.candidate_state = state
+            self.candidate_count = 1
+        if self.candidate_count < 2:
+            return False
+        self.last_state = state
+        self.candidate_state = None
+        self.candidate_count = 0
+        return True
+
+
+class PptxOpenForSyncError(RuntimeError):
+    pass
+
+
 def document_lock_held(lock_path: Path) -> bool:
     """Probe the existing advisory lock without changing its owner metadata."""
     if not lock_path.is_file():
@@ -180,7 +211,8 @@ def document_lock_held(lock_path: Path) -> bool:
         stream.close()
 
 
-def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False) -> int:
+def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False,
+               sync: bool = False) -> int:
     """Poll a managed pair and emit stable checkpoint-classification transitions."""
     target = target.resolve(strict=True)
     if not target.is_file() or target.suffix.lower() not in (".qmd", ".pptx"):
@@ -204,7 +236,10 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
 
     previous_handler = signal.signal(signal.SIGINT, stop)
     debounce = StableJudgment()
+    sync_state = StableSyncState()
     lock_was_seen = False
+    sync_block_active = False
+    attempted_sync_qmd = None
 
     def emit_event(status, result):
         print(json.dumps({
@@ -213,6 +248,17 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
             "judgment": status,
             "matches": result["matches"],
         }, ensure_ascii=False), flush=True)
+
+    def emit_sync_event(event_type, status, result, **details):
+        event = {
+            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "target": str(target),
+            "type": event_type,
+            "judgment": status,
+            "matches": result["matches"],
+        }
+        event.update(details)
+        print(json.dumps(event, ensure_ascii=False), flush=True)
 
     try:
         while not stopping:
@@ -232,6 +278,14 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     status = result["status"]
                     fingerprints = current
 
+                    if sync:
+                        sync_state.observe(status, fingerprints)
+                    sync_is_stable = sync and sync_state.last_state == (
+                        status, tuple(sorted(fingerprints.items()))
+                    )
+                    if sync_is_stable and status != "qmd_changed":
+                        sync_block_active = False
+
                     if lock_was_seen and debounce.settled_status is None:
                         # If a transaction overlaps startup, use its first unlocked
                         # state as the baseline rather than emitting an initial event.
@@ -247,13 +301,74 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         transitioned = debounce.observe(status, fingerprints)
                         if transitioned or (is_initial and emit_initial):
                             emit_event(status, result)
+
+                    if sync_is_stable and status == "qmd_changed":
+                        if fingerprints["qmd"] != attempted_sync_qmd:
+                            # The Excel/PowerPoint lock file is adjacent to the paired PPTX.
+                            pptx_lock = pptx.with_name("~$" + pptx.name)
+                            if pptx_lock.exists():
+                                if not sync_block_active:
+                                    emit_sync_event(
+                                        "sync_blocked", status, result,
+                                        reason="pptx_open",
+                                        message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
+                                    )
+                                sync_block_active = True
+                            else:
+                                sync_block_active = False
+                                try:
+                                    # Keep stdout machine-readable JSON Lines; existing
+                                    # renderer progress remains visible on stderr.
+                                    render_code = run_locked(
+                                        qmd, ["render"], render_stdout=sys.stderr,
+                                        require_pptx_closed=True,
+                                        render_started=lambda: emit_sync_event(
+                                            "sync_started", status, result
+                                        ),
+                                    )
+                                except PptxOpenForSyncError:
+                                    if not sync_block_active:
+                                        emit_sync_event(
+                                            "sync_blocked", status, result,
+                                            reason="pptx_open",
+                                            message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
+                                        )
+                                    sync_block_active = True
+                                except Exception as exc:
+                                    attempted_sync_qmd = fingerprints["qmd"]
+                                    render_code = 1
+                                    failure_reason = str(exc)
+                                else:
+                                    attempted_sync_qmd = fingerprints["qmd"]
+                                    failure_reason = f"render exited with status {render_code}"
+                                if not sync_block_active:
+                                    if render_code == 0:
+                                        emit_sync_event("sync_succeeded", status, result)
+                                    else:
+                                        # The render preprocessor can add stable IDs to the
+                                        # source QMD before Quarto fails. Suppress that
+                                        # render-produced fingerprint too; retry only after a
+                                        # later stable edit is observed.
+                                        try:
+                                            after_render = fingerprint_paths(qmd, pptx, assets)
+                                            after_record = load_checkpoint(project_dir, document_id)
+                                            after_status = compare_checkpoint(after_record, after_render)["status"]
+                                            if after_status == "qmd_changed":
+                                                attempted_sync_qmd = after_render["qmd"]
+                                        except (OSError, ValueError):
+                                            pass
+                                        emit_sync_event(
+                                            "sync_failed", status, result,
+                                            reason=failure_reason,
+                                        )
             time.sleep(interval_ms / 1000)
     finally:
         signal.signal(signal.SIGINT, previous_handler)
     return 0
 
 
-def run_locked(qmd: Path, operation: list[str]) -> int:
+def run_locked(qmd: Path, operation: list[str], render_stdout=None,
+               require_pptx_closed: bool = False, render_started=None) -> int:
     qmd = qmd.resolve(strict=True)
     if not qmd.is_file() or qmd.suffix.lower() != ".qmd":
         raise ValueError("paired input must be a QMD file")
@@ -264,11 +379,18 @@ def run_locked(qmd: Path, operation: list[str]) -> int:
         raise ValueError("unmanaged legacy presentation; render with an M3-capable version first")
 
     def invoke(active_id: str) -> int:
+        pptx_lock = qmd.with_suffix(".pptx").with_name("~$" + qmd.with_suffix(".pptx").name)
+        if require_pptx_closed and pptx_lock.exists():
+            raise PptxOpenForSyncError("paired PPTX is open")
         recover_transactions(project_dir, active_id, qmd)
         if operation[0] == "render":
+            if require_pptx_closed and pptx_lock.exists():
+                raise PptxOpenForSyncError("paired PPTX is open")
+            if render_started is not None:
+                render_started()
             shell = Path(__file__).resolve().parent / "render-current-pipeline.sh"
             command = ["bash", str(shell), str(qmd), active_id]
-            return subprocess.call(command)
+            return subprocess.call(command, stdout=render_stdout)
         importer = Path(__file__).resolve().parent / "import-pptx.py"
         return subprocess.call([sys.executable, str(importer), "--pptx", operation[1], "--locked"])
 
@@ -310,13 +432,14 @@ def main() -> int:
     watch.add_argument("file")
     watch.add_argument("--interval-ms", type=int, default=1000)
     watch.add_argument("--emit-initial", action="store_true")
+    watch.add_argument("--sync", action="store_true")
     args = parser.parse_args()
     if args.command == "status":
         return status_pair(Path(args.file))
     if args.command == "watch":
         if args.interval_ms < 10:
             raise ValueError("watch interval must be at least 10 ms")
-        return watch_pair(Path(args.file), args.interval_ms, args.emit_initial)
+        return watch_pair(Path(args.file), args.interval_ms, args.emit_initial, args.sync)
     if args.command == "render":
         qmd = Path(args.qmd)
         return run_locked(qmd, ["render"])
