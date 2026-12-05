@@ -162,26 +162,35 @@ class SyncRenderIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.project = Path(self.temp.name)
+        self.image = self.project / "picture.png"
+        self.reference = self.project / "reference.pptx"
         self.qmd = self.project / "deck.qmd"
         self.pptx = self.project / "deck.pptx"
         self.assets = self.project / "deck.assets.json"
+        from PIL import Image
+        Image.new("RGB", (320, 180), "navy").save(self.image)
         self.qmd.write_text(
-            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Slide\n",
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: reference.pptx\n---\n\n## Slide\n",
             encoding="utf-8",
         )
-        shutil.copyfile(ROOT / "templates" / "pptx" / "template" / "template.pptx", self.pptx)
-        write_custom_properties(self.pptx, {
-            "md-slide-tool.managed": "1",
-            "md-slide-tool.format-version": "1",
-            "md-slide-tool.document-id": DOCUMENT_ID,
-            "md-slide-tool.qmd-body-sha256": qmd_body_sha256(self.qmd.read_bytes()),
-        })
-        self.assets.write_text(json.dumps({
-            "schemaVersion": 2, "documentId": DOCUMENT_ID, "elements": [],
-        }), encoding="utf-8")
-        self.checkpoint = self.project / ".md-slide-tool" / "checkpoints" / f"{DOCUMENT_ID}.json"
-        self.checkpoint.parent.mkdir(parents=True)
-        self._save_checkpoint("render")
+        self.qmd.write_text(
+            self.qmd.read_text(encoding="utf-8")
+            + "\nOriginal body.\n\n![Original caption](picture.png)\n",
+            encoding="utf-8",
+        )
+        shutil.copyfile(ROOT / "templates" / "pptx" / "template" / "template.pptx", self.reference)
+        rendered = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "render", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=60,
+        )
+        if rendered.returncode:
+            self.fail(f"initial fixture render failed: {rendered.stderr}")
+        status = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("Status: in_sync", status.stdout)
         self.events = queue.Queue()
         self.process = subprocess.Popen(
             ["node", str(ROOT / "cli" / "slidegen.js"), "watch", str(self.qmd),
@@ -208,11 +217,6 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         assert self.process.stdout is not None
         for line in self.process.stdout:
             self.events.put(json.loads(line))
-
-    def _save_checkpoint(self, operation):
-        self.checkpoint.write_bytes(checkpoint_bytes(
-            DOCUMENT_ID, operation, fingerprint_paths(self.qmd, self.pptx, self.assets),
-        ))
 
     def _assert_silent(self, seconds=0.18):
         with self.assertRaises(queue.Empty):
@@ -241,6 +245,29 @@ class SyncRenderIntegrationTests(unittest.TestCase):
             if event.get("type") in ("sync_succeeded", "sync_failed"):
                 self.fail(f"expected {event_type}, received {event}")
         self.fail(f"timed out waiting for {event_type}")
+
+    def _edit_pptx(self, unsupported=False):
+        script = """
+from pptx import Presentation
+from pptx.util import Inches
+import sys
+path = sys.argv[1]
+prs = Presentation(path)
+body = next(shape for slide in prs.slides for shape in slide.shapes
+            if shape.is_placeholder and int(shape.placeholder_format.type) == 7)
+body.text = "Edited in PowerPoint."
+picture = next(shape for slide in prs.slides for shape in slide.shapes if shape.shape_type == 13)
+picture.left += Inches(0.5)
+if sys.argv[2] == "unsupported":
+    slide = next(slide for slide in prs.slides if any(shape.shape_type == 13 for shape in slide.shapes))
+    slide.shapes.add_textbox(Inches(1), Inches(5), Inches(2), Inches(.3)).text = "Unsupported"
+prs.save(path)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(self.pptx), "unsupported" if unsupported else ""],
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def _assert_status(self, expected):
         result = subprocess.run(
@@ -289,16 +316,66 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         self._next_type("sync_started")
         self._next_type("sync_failed")
 
-    def test_pptx_changed_and_conflict_do_not_start_render(self):
-        self.pptx.write_bytes(self.pptx.read_bytes() + b"external PPTX edit")
-        self._next("pptx_changed")
-        self._assert_no_type("sync_started", 0.2)
+    def test_conflict_does_not_start_sync(self):
         self.qmd.write_text(
             "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Concurrent QMD edit\n",
             encoding="utf-8",
         )
+        self.pptx.write_bytes(self.pptx.read_bytes() + b"external PPTX edit")
         self._next("conflict")
         self._assert_no_type("sync_started", 0.2)
+
+    def test_watch_sync_imports_pptx_edits_then_renders_and_returns_to_in_sync(self):
+        before_assets = json.loads(self.assets.read_text(encoding="utf-8"))
+        self._edit_pptx()
+        changed = self._next("pptx_changed")
+        self.assertEqual(changed["judgment"], "pptx_changed")
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        qmd_text = self.qmd.read_text(encoding="utf-8")
+        self.assertIn(r"Edited in PowerPoint\.", qmd_text)
+        after_assets = json.loads(self.assets.read_text(encoding="utf-8"))
+        self.assertNotEqual(after_assets["elements"], before_assets["elements"])
+        self.assertEqual(after_assets["elements"][0]["x"], before_assets["elements"][0]["x"] + 457200)
+        self._assert_status("in_sync")
+
+    def test_pptx_lock_blocks_import_once_then_imports_after_unlock(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._edit_pptx()
+        blocked = self._next_type("sync_blocked")
+        self.assertEqual(blocked["judgment"], "pptx_changed")
+        self.assertEqual(blocked["reason"], "pptx_open")
+        self.assertIn("保存して閉じて", blocked["message"])
+        self._assert_no_type("sync_blocked", 0.25)
+        lock.unlink()
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self.assertIn(r"Edited in PowerPoint\.", self.qmd.read_text(encoding="utf-8"))
+        self._assert_status("in_sync")
+
+    def test_failed_pptx_import_is_not_retried_for_same_change_episode(self):
+        self._edit_pptx(unsupported=True)
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        failed = self._next_type("sync_failed")
+        self.assertEqual(failed["phase"], "import")
+        self.assertIn("import exited with status", failed["reason"])
+        self._assert_no_type("sync_started", 0.4)
+
+    def test_failed_pptx_render_reports_render_phase_without_retry(self):
+        self.reference.unlink()
+        self._edit_pptx()
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        failed = self._next_type("sync_failed")
+        self.assertEqual(failed["phase"], "render")
+        self.assertIn("render exited with status", failed["reason"])
+        self._assert_no_type("sync_started", 0.4)
 
 
 if __name__ == "__main__":

@@ -179,6 +179,15 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 - `pptx_changed` / `conflict` は `--sync` でも render しない。`--sync` なしの従来 watcher の出力・debounce 挙動を維持する。
 - Dev Container に Quarto と Bash がある場合は、`tests/test_sync_watch.py` 内の実レンダー統合テストを実行する。依存がない環境では当該テストは skip されるため、Dev Container 実行結果を別に記録する。
 
+### T-418 PPTX → QMD 自動同期（`slidegen watch --sync`）
+
+- 有効な managed project で PPTX の本文と画像配置を編集し、安定した `pptx_changed` 後に既存 import → render が動作することを確認する。QMD の本文、`assets.json` の画像 geometry が更新され、最終 `slidegen status` が `in_sync` となる。
+- PPTX を編集する前から `~$<PPTXファイル名>` を置き、`sync_blocked` / `pptx_open` が同じ変更 episode で1回だけ出て、import が実行されないことを確認する。lock を外した後も `pptx_changed` なら import → render が実行される。
+- import を未対応 shape で失敗させ、`sync_failed` に `phase: import` と理由が含まれ、同じ fingerprint で再試行しないことを確認する。render failure も `phase: render` を示し、同一 episode で再試行しないことを確認する。
+- `conflict` は同期しない。`--sync` なしの watcher、T-417 の QMD → PPTX 同期を維持する。
+- VS Code の open-dirty QMD 検出および PowerPoint dirty 検出は本タスクでは導入・保証しない。後者はロックファイルがある間だけ停止する。
+- Dev Container の Quarto / Bash で上記を `tests/test_sync_watch.py` の実レンダー統合テストとして実行する。環境不足で skip された場合は実動作確認を UNVERIFIED とする。
+
 ### 実機実験
 
 以下は自動テストだけでは保証しない実機確認項目である。
