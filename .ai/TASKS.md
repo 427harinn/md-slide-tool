@@ -52,8 +52,9 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 
 ### T-417: QMD → PPTX 自動同期の実装
 
-- **やること**：QMD 保存時に判定を行い、QMD のみ変更の場合に render する。PowerPoint open 時は停止して保存・終了を案内し、PPTX 側の未取込変更を保護する。
-- **完了の目安**：QMD 変更が安全に PPTX へ反映され、保護条件では同期が停止する。open 検出と checkpoint の設計確定に依存する。
+- **状態**：実装済み。`slidegen watch <file> --sync`、PPTX open lock-file 停止、同期イベント、episode 単位の失敗抑止を追加。Dev Container で実レンダー統合テスト4件と `npm test`（77件）を実行し、すべて PASS。
+- **やること**：QMD 保存時に判定を行い、安定した QMD のみ変更の場合に既存 render 経路を実行する。PPTX open 時は停止して保存・終了を案内し、PPTX 側の未取込変更を保護する。
+- **完了の目安**：QMD 変更が安全に PPTX へ反映され、保護条件では同期が停止し、render 失敗を無限再試行しない。T-417 の結合テストと `npm test` が通る。
 
 ### T-418: PPTX → QMD 自動同期の実装
 

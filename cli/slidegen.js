@@ -281,6 +281,7 @@ program
     .argument("<file>", "M3-managed PPTXまたは対応するQMDファイル")
     .option("--interval-ms <milliseconds>", "polling間隔（ミリ秒）", "1000")
     .option("--emit-initial", "初回判定もJSON Linesイベントとして出力する")
+    .option("--sync", "安定したQMD変更を既存render経路でPPTXへ同期する")
     .action(async (file, options) => {
         const absolutePath = path.resolve(file);
         if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
@@ -303,6 +304,7 @@ program
         process.exitCode = await new Promise((resolve) => {
             const args = [entryPath, "watch", absolutePath, "--interval-ms", String(intervalMs)];
             if (options.emitInitial) args.push("--emit-initial");
+            if (options.sync) args.push("--sync");
             const child = spawn(pythonCommand, args, {
                 stdio: "inherit",
                 shell: false,

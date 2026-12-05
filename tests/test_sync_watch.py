@@ -1,6 +1,7 @@
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -148,6 +149,156 @@ class SyncWatchIntegrationTests(unittest.TestCase):
         self.pptx.write_bytes(self.pptx.read_bytes() + b"second pptx edit")
         self._next("conflict")
         self._assert_silent()
+
+
+RENDER_INTEGRATION_AVAILABLE = shutil.which("quarto") and shutil.which("bash")
+
+
+@unittest.skipUnless(RENDER_INTEGRATION_AVAILABLE,
+                     "real render integration requires Quarto and Bash (run in Dev Container)")
+class SyncRenderIntegrationTests(unittest.TestCase):
+    """End-to-end watch --sync checks using the real slidegen render pipeline."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.project = Path(self.temp.name)
+        self.qmd = self.project / "deck.qmd"
+        self.pptx = self.project / "deck.pptx"
+        self.assets = self.project / "deck.assets.json"
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Slide\n",
+            encoding="utf-8",
+        )
+        shutil.copyfile(ROOT / "templates" / "pptx" / "template" / "template.pptx", self.pptx)
+        write_custom_properties(self.pptx, {
+            "md-slide-tool.managed": "1",
+            "md-slide-tool.format-version": "1",
+            "md-slide-tool.document-id": DOCUMENT_ID,
+            "md-slide-tool.qmd-body-sha256": qmd_body_sha256(self.qmd.read_bytes()),
+        })
+        self.assets.write_text(json.dumps({
+            "schemaVersion": 2, "documentId": DOCUMENT_ID, "elements": [],
+        }), encoding="utf-8")
+        self.checkpoint = self.project / ".md-slide-tool" / "checkpoints" / f"{DOCUMENT_ID}.json"
+        self.checkpoint.parent.mkdir(parents=True)
+        self._save_checkpoint("render")
+        self.events = queue.Queue()
+        self.process = subprocess.Popen(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "watch", str(self.qmd),
+             "--interval-ms", "50", "--emit-initial", "--sync"],
+            cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
+        self.reader = threading.Thread(target=self._read_events, daemon=True)
+        self.reader.start()
+        self.assertEqual(self.events.get(timeout=10)["judgment"], "in_sync")
+
+    def tearDown(self):
+        if self.process.poll() is None:
+            if os.name == "nt":
+                self.process.terminate()
+            else:
+                self.process.send_signal(getattr(__import__("signal"), "SIGINT"))
+            self.process.wait(timeout=3)
+        if self.process.stdout:
+            self.process.stdout.close()
+        self.temp.cleanup()
+
+    def _read_events(self):
+        assert self.process.stdout is not None
+        for line in self.process.stdout:
+            self.events.put(json.loads(line))
+
+    def _save_checkpoint(self, operation):
+        self.checkpoint.write_bytes(checkpoint_bytes(
+            DOCUMENT_ID, operation, fingerprint_paths(self.qmd, self.pptx, self.assets),
+        ))
+
+    def _assert_silent(self, seconds=0.18):
+        with self.assertRaises(queue.Empty):
+            self.events.get(timeout=seconds)
+
+    def _assert_no_type(self, event_type, seconds=0.18):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                event = self.events.get(timeout=max(0.01, deadline - time.monotonic()))
+            except queue.Empty:
+                return
+            self.assertNotEqual(event.get("type"), event_type, event)
+
+    def _next(self, judgment, timeout=8):
+        event = self.events.get(timeout=timeout)
+        self.assertEqual(event.get("judgment"), judgment, event)
+        return event
+
+    def _next_type(self, event_type, timeout=30):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            event = self.events.get(timeout=max(0.1, deadline - time.monotonic()))
+            if event.get("type") == event_type:
+                return event
+            if event.get("type") in ("sync_succeeded", "sync_failed"):
+                self.fail(f"expected {event_type}, received {event}")
+        self.fail(f"timed out waiting for {event_type}")
+
+    def _assert_status(self, expected):
+        result = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Status: {expected}", result.stdout)
+
+    def test_watch_sync_renders_qmd_change_and_returns_to_in_sync(self):
+        before = self.pptx.read_bytes()
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Updated slide\n\nRendered by watch sync.\n",
+                            encoding="utf-8")
+        started = self._next_type("sync_started")
+        self.assertEqual(started["judgment"], "qmd_changed")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self.assertNotEqual(self.pptx.read_bytes(), before)
+        self._assert_status("in_sync")
+        self._assert_no_type("sync_started", 0.2)
+
+    def test_open_pptx_lock_blocks_once_then_syncs_when_removed(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Locked change\n", encoding="utf-8")
+        blocked = self._next_type("sync_blocked")
+        self.assertEqual(blocked["reason"], "pptx_open")
+        self.assertIn("保存して閉じて", blocked["message"])
+        self._assert_no_type("sync_blocked", 0.25)
+        lock.unlink()
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self._assert_status("in_sync")
+
+    def test_failed_render_is_not_retried_for_same_change_episode(self):
+        self.qmd.write_text("---\ntitle: [broken\n---\n\n## Broken\n", encoding="utf-8")
+        self._next_type("sync_started")
+        failed = self._next_type("sync_failed")
+        self.assertIn("status", failed["reason"])
+        self._assert_no_type("sync_started", 0.4)
+        self.qmd.write_text("---\ntitle: [still broken\n---\n\n## New failure episode\n",
+                            encoding="utf-8")
+        self._next_type("sync_started")
+        self._next_type("sync_failed")
+
+    def test_pptx_changed_and_conflict_do_not_start_render(self):
+        self.pptx.write_bytes(self.pptx.read_bytes() + b"external PPTX edit")
+        self._next("pptx_changed")
+        self._assert_no_type("sync_started", 0.2)
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Concurrent QMD edit\n",
+            encoding="utf-8",
+        )
+        self._next("conflict")
+        self._assert_no_type("sync_started", 0.2)
 
 
 if __name__ == "__main__":
