@@ -130,6 +130,14 @@ class SyncWatchIntegrationTests(unittest.TestCase):
             self.pptx.write_bytes(self.pptx.read_bytes() + b"rendered")
             self._save_checkpoint("render")
             time.sleep(0.12)
+        self._next("in_sync")
+        self._assert_silent()
+
+        # A render that leaves the pair in_sync must not emit a duplicate event.
+        with _atomic_lock(lock_path):
+            self.pptx.write_bytes(self.pptx.read_bytes() + b"no-op render")
+            self._save_checkpoint("render")
+            time.sleep(0.12)
         self._assert_silent()
 
         self.pptx.write_bytes(self.pptx.read_bytes() + b"manual pptx edit")

@@ -121,6 +121,9 @@ class StableJudgment:
     def establish(self, status, fingerprints):
         self.settled_status = status
         self.settled_fingerprints = fingerprints
+        self.discard_candidate()
+
+    def discard_candidate(self):
         self.candidate_status = None
         self.candidate_fingerprints = None
         self.candidate_count = 0
@@ -202,10 +205,20 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     previous_handler = signal.signal(signal.SIGINT, stop)
     debounce = StableJudgment()
     lock_was_seen = False
+
+    def emit_event(status, result):
+        print(json.dumps({
+            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "target": str(target),
+            "judgment": status,
+            "matches": result["matches"],
+        }, ensure_ascii=False), flush=True)
+
     try:
         while not stopping:
             if document_lock_held(lock_path):
                 lock_was_seen = True
+                debounce.discard_candidate()
             else:
                 current = fingerprint_paths(qmd, pptx, assets)
                 record = load_checkpoint(project_dir, document_id)
@@ -213,26 +226,27 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     # The operation may have started after the first probe.
                     # Discard this snapshot rather than classify transaction writes.
                     lock_was_seen = True
+                    debounce.discard_candidate()
                 else:
                     result = compare_checkpoint(record, current)
                     status = result["status"]
                     fingerprints = current
 
-                    if lock_was_seen:
-                        # A lock during startup or a write means the first unlocked
-                        # state is a fresh baseline and must not emit an event.
+                    if lock_was_seen and debounce.settled_status is None:
+                        # If a transaction overlaps startup, use its first unlocked
+                        # state as the baseline rather than emitting an initial event.
                         debounce.establish(status, fingerprints)
                         lock_was_seen = False
+                        if emit_initial:
+                            emit_event(status, result)
                     else:
+                        # After startup, resume debounce against the last settled
+                        # judgment so completed transactions can emit transitions.
+                        lock_was_seen = False
                         is_initial = debounce.settled_status is None
                         transitioned = debounce.observe(status, fingerprints)
                         if transitioned or (is_initial and emit_initial):
-                            print(json.dumps({
-                                "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                                "target": str(target),
-                                "judgment": status,
-                                "matches": result["matches"],
-                            }, ensure_ascii=False), flush=True)
+                            emit_event(status, result)
             time.sleep(interval_ms / 1000)
     finally:
         signal.signal(signal.SIGINT, previous_handler)
