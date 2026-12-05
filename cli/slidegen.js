@@ -9,6 +9,7 @@ import { spawn } from "child_process";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
+const pythonCommand = process.platform === "win32" ? "python" : "python3";
 
 const program = new Command();
 
@@ -262,7 +263,7 @@ program
         }
         const entryPath = path.join(rootDir, "scripts", "m3_entry.py");
         process.exitCode = await new Promise((resolve) => {
-            const child = spawn("python3", [entryPath, "status", absolutePath], {
+            const child = spawn(pythonCommand, [entryPath, "status", absolutePath], {
                 stdio: "inherit",
                 shell: false,
             });
@@ -271,6 +272,52 @@ program
                 resolve(1);
             });
             child.once("close", (code, signal) => resolve(signal ? 1 : (code ?? 1)));
+        });
+    });
+
+program
+    .command("watch")
+    .description("managed PPTX/QMD pairをpollingで監視し、安定した状態遷移をJSON Linesで出力する")
+    .argument("<file>", "M3-managed PPTXまたは対応するQMDファイル")
+    .option("--interval-ms <milliseconds>", "polling間隔（ミリ秒）", "1000")
+    .option("--emit-initial", "初回判定もJSON Linesイベントとして出力する")
+    .action(async (file, options) => {
+        const absolutePath = path.resolve(file);
+        if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
+            console.error(`Error: input file not found: ${absolutePath}`);
+            process.exitCode = 1;
+            return;
+        }
+        if (![".qmd", ".pptx"].includes(path.extname(absolutePath).toLowerCase())) {
+            console.error("Error: input must be a .qmd or .pptx file");
+            process.exitCode = 1;
+            return;
+        }
+        const intervalMs = Number(options.intervalMs);
+        if (!Number.isInteger(intervalMs) || intervalMs < 10) {
+            console.error("Error: --interval-ms must be an integer of at least 10");
+            process.exitCode = 1;
+            return;
+        }
+        const entryPath = path.join(rootDir, "scripts", "m3_entry.py");
+        process.exitCode = await new Promise((resolve) => {
+            const args = [entryPath, "watch", absolutePath, "--interval-ms", String(intervalMs)];
+            if (options.emitInitial) args.push("--emit-initial");
+            const child = spawn(pythonCommand, args, {
+                stdio: "inherit",
+                shell: false,
+            });
+            const forwardInterrupt = () => child.kill("SIGINT");
+            process.once("SIGINT", forwardInterrupt);
+            child.once("error", (error) => {
+                process.removeListener("SIGINT", forwardInterrupt);
+                console.error(`Error: failed to start watch command: ${error.message}`);
+                resolve(1);
+            });
+            child.once("close", (code, signal) => {
+                process.removeListener("SIGINT", forwardInterrupt);
+                resolve(signal ? 1 : (code ?? 1));
+            });
         });
     });
 

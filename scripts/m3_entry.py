@@ -3,8 +3,12 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import signal
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -104,6 +108,151 @@ def status_pair(target: Path) -> int:
     return 0
 
 
+class StableJudgment:
+    """Require two identical post-baseline samples before emitting a transition."""
+
+    def __init__(self):
+        self.settled_status = None
+        self.settled_fingerprints = None
+        self.candidate_status = None
+        self.candidate_fingerprints = None
+        self.candidate_count = 0
+
+    def establish(self, status, fingerprints):
+        self.settled_status = status
+        self.settled_fingerprints = fingerprints
+        self.discard_candidate()
+
+    def discard_candidate(self):
+        self.candidate_status = None
+        self.candidate_fingerprints = None
+        self.candidate_count = 0
+
+    def observe(self, status, fingerprints):
+        if self.settled_status is None:
+            self.establish(status, fingerprints)
+            return False
+        if status == self.settled_status:
+            self.establish(status, fingerprints)
+            return False
+        if status == self.candidate_status and fingerprints == self.candidate_fingerprints:
+            self.candidate_count += 1
+            if self.candidate_count >= 2:
+                self.establish(status, fingerprints)
+                return True
+            return False
+        self.candidate_status = status
+        self.candidate_fingerprints = fingerprints
+        self.candidate_count = 1
+        return False
+
+
+def document_lock_held(lock_path: Path) -> bool:
+    """Probe the existing advisory lock without changing its owner metadata."""
+    if not lock_path.is_file():
+        return False
+    try:
+        stream = lock_path.open("r+b")
+    except OSError:
+        return True
+    try:
+        if os.name == "nt":
+            import msvcrt
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            try:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                return True
+        else:
+            import fcntl
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        return False
+    finally:
+        stream.close()
+
+
+def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False) -> int:
+    """Poll a managed pair and emit stable checkpoint-classification transitions."""
+    target = target.resolve(strict=True)
+    if not target.is_file() or target.suffix.lower() not in (".qmd", ".pptx"):
+        raise ValueError("watch target must be a QMD or PPTX file")
+    qmd = target if target.suffix.lower() == ".qmd" else target.with_suffix(".qmd")
+    pptx = target if target.suffix.lower() == ".pptx" else target.with_suffix(".pptx")
+    assets = assets_path(qmd)
+    if not qmd.is_file() or not pptx.is_file() or not assets.is_file():
+        raise ValueError("watch requires same-stem QMD, PPTX, and assets.json files")
+    document_id = current_document_id(qmd)
+    if not valid_document_id(document_id):
+        raise ValueError("target is not an M3-managed PPTX/QMD pair")
+
+    project_dir = qmd.parent
+    lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+    stopping = False
+
+    def stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    previous_handler = signal.signal(signal.SIGINT, stop)
+    debounce = StableJudgment()
+    lock_was_seen = False
+
+    def emit_event(status, result):
+        print(json.dumps({
+            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "target": str(target),
+            "judgment": status,
+            "matches": result["matches"],
+        }, ensure_ascii=False), flush=True)
+
+    try:
+        while not stopping:
+            if document_lock_held(lock_path):
+                lock_was_seen = True
+                debounce.discard_candidate()
+            else:
+                current = fingerprint_paths(qmd, pptx, assets)
+                record = load_checkpoint(project_dir, document_id)
+                if document_lock_held(lock_path):
+                    # The operation may have started after the first probe.
+                    # Discard this snapshot rather than classify transaction writes.
+                    lock_was_seen = True
+                    debounce.discard_candidate()
+                else:
+                    result = compare_checkpoint(record, current)
+                    status = result["status"]
+                    fingerprints = current
+
+                    if lock_was_seen and debounce.settled_status is None:
+                        # If a transaction overlaps startup, use its first unlocked
+                        # state as the baseline rather than emitting an initial event.
+                        debounce.establish(status, fingerprints)
+                        lock_was_seen = False
+                        if emit_initial:
+                            emit_event(status, result)
+                    else:
+                        # After startup, resume debounce against the last settled
+                        # judgment so completed transactions can emit transitions.
+                        lock_was_seen = False
+                        is_initial = debounce.settled_status is None
+                        transitioned = debounce.observe(status, fingerprints)
+                        if transitioned or (is_initial and emit_initial):
+                            emit_event(status, result)
+            time.sleep(interval_ms / 1000)
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+    return 0
+
+
 def run_locked(qmd: Path, operation: list[str]) -> int:
     qmd = qmd.resolve(strict=True)
     if not qmd.is_file() or qmd.suffix.lower() != ".qmd":
@@ -157,9 +306,17 @@ def main() -> int:
     imp.add_argument("pptx")
     status = sub.add_parser("status")
     status.add_argument("file")
+    watch = sub.add_parser("watch")
+    watch.add_argument("file")
+    watch.add_argument("--interval-ms", type=int, default=1000)
+    watch.add_argument("--emit-initial", action="store_true")
     args = parser.parse_args()
     if args.command == "status":
         return status_pair(Path(args.file))
+    if args.command == "watch":
+        if args.interval_ms < 10:
+            raise ValueError("watch interval must be at least 10 ms")
+        return watch_pair(Path(args.file), args.interval_ms, args.emit_initial)
     if args.command == "render":
         qmd = Path(args.qmd)
         return run_locked(qmd, ["render"])

@@ -54,6 +54,8 @@ M4 は保存済みファイルを基準とする。未保存の PowerPoint 編�
 
 T-415 で同期チェックポイントを次の通り決定・実装した。プロジェクトの `.md-slide-tool/checkpoints/<document-id>.json` に、documentId、schemaVersion、QMD 全ファイル・PPTX・同 stem `assets.json` の SHA-256、更新時刻、最後の操作（`render` / `import`）を保存する。本文は保存しない。`slidegen status <file.qmd|file.pptx>` は三つの fingerprint とチェックポイントを読み取り専用で比較し、`in_sync` / `qmd_changed` / `pptx_changed` / `conflict` / `no_checkpoint` と各ファイルの一致状況を表示する。assets は QMD 側の変更として分類する。status は render/import やチェックポイント作成を行わない。
 
+T-416 で `slidegen watch <file.qmd|file.pptx> [--interval-ms <milliseconds>] [--emit-initial]` を追加した。watch は fs.watch を使わず、既定1秒間隔で同 stem の QMD / PPTX / assets.json とチェックポイントをポーリングする。起動時の判定は基準状態として扱い、イベントを出さない（`--emit-initial` 指定時のみ初期状態を出力）。起動後は同じ判定と全 fingerprint の組が連続2回得られた時に一度だけ JSON Lines イベントを出し、判定または fingerprint が変わると安定回数を数え直す。安定判定が別の判定から `in_sync` に遷移した場合もイベントを1回出す。document owner lock の保有中は評価を飛ばし、fingerprint / checkpoint 読み取りの前後にも lock を再確認する。lock 解放後は直前の安定判定を維持して debounce を再開するため、render/import 完了による安定した判定遷移は通知され、判定が変わらない自己書き込みは通知されない。起動時に lock が検出された場合は、最初の lock 解放後の状態を初期基準にする。lock ファイルは解放後も残るので、ファイルの存在ではなく OS の advisory lock を非ブロッキングで確認する。イベントは `timestamp`（UTC ISO 8601）、`target`、`judgment`、`matches`（`qmd` / `pptx` / `assets`）を含む。Ctrl+C は正常終了する。
+
 render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTransaction` にチェックポイントを最後の操作としてstageする。出力とチェックポイントは同じcommit/recovery境界で確定し、commit失敗時は同じtransactionでrollbackされる。初回チェックポイントはrenderまたはimport成功時にのみ作成する。本文を複製しない原則は維持する。比較対象となる要素の具体的な線引きは未確定であり、M3 が扱える要素に限定する方針のもとで後続設計に委ねる。
 
 ## 両側変更時の扱い
