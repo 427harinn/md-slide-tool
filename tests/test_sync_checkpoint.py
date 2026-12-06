@@ -12,6 +12,10 @@ from m3_checkpoint import compare_checkpoint, fingerprint_paths, load_checkpoint
 from m3_core import qmd_body_sha256, write_custom_properties
 from m3_transaction import FileTransaction
 from pptx import Presentation
+from m3_entry import (
+    atomic_write_json, buffer_diff_episode_matches, consume_buffer_diff_applied,
+    create_buffer_diff_record, sync_state_dir,
+)
 
 
 DOCUMENT_ID = "document-123e4567-e89b-42d3-a456-426614174000"
@@ -48,6 +52,104 @@ class SyncCheckpointTests(unittest.TestCase):
             "status": "in_sync",
             "matches": {"qmd": True, "pptx": True, "assets": True},
         })
+
+    def _buffer_diff_fixture(self):
+        qmd = self.project / "deck.qmd"
+        assets = self.project / "deck.assets.json"
+        qmd.write_text(
+            '---\ntitle: Deck\n---\n\n## Slide {slide-id="slide-11111111-1111-4111-8111-111111111111"}\n\nBuffer body.\n',
+            encoding="utf-8",
+        )
+        assets.write_text(json.dumps({"schemaVersion": 2, "documentId": DOCUMENT_ID, "elements": []}),
+                          encoding="utf-8")
+        candidate = qmd.read_bytes().replace(b"Buffer body.", b"PPTX body.")
+        diff = create_buffer_diff_record(
+            self.project, qmd, qmd.read_bytes().replace(b"Buffer body.", b"Unsaved body."),
+            "2026-12-07T00:00:00Z", "pptx-fingerprint", candidate, assets.read_bytes(), {},
+        )
+        return qmd, diff
+
+    def test_buffer_diff_uses_unsaved_text_and_consumes_matching_saved_choice(self):
+        qmd, diff = self._buffer_diff_fixture()
+        self.assertEqual(set(diff), {
+            "diffId", "detectedAt", "relativePath", "bufferUpdatedAt", "bufferHash",
+            "pptxFingerprint", "slides",
+        })
+        self.assertIn("Unsaved body.", "\n".join(diff["slides"][0]["qmdText"]))
+        self.assertIn("PPTX body.", "\n".join(diff["slides"][0]["pptxText"]))
+        state_dir = sync_state_dir(self.project)
+        atomic_write_json(state_dir / "buffer-diff.json", diff, "buffer-diff")
+        slide = diff["slides"][0]
+        atomic_write_json(state_dir / "buffer-diff-applied.json", {
+            "diffId": diff["diffId"], "appliedAt": "2026-12-07T00:01:00Z",
+            "pptxFingerprint": "pptx-fingerprint", "choices": {slide["slideId"]: "qmd"},
+            "decidedTexts": {slide["slideId"]: {"qmdText": slide["qmdText"], "pptxText": slide["pptxText"]}},
+        }, "buffer-diff-applied")
+        qmd.write_bytes(qmd.read_bytes().replace(b"Buffer body.", b"Unsaved body."))
+        episode = consume_buffer_diff_applied(self.project, qmd, "pptx-fingerprint", DOCUMENT_ID)
+        self.assertEqual(episode["consumedSlideIds"], [slide["slideId"]])
+        self.assertEqual(buffer_diff_episode_matches(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        )["matchedChoices"], {slide["slideId"]: "qmd"})
+
+    def test_buffer_episode_is_permanently_retired_after_fingerprint_changes(self):
+        qmd, diff = self._buffer_diff_fixture()
+        state_dir = sync_state_dir(self.project)
+        atomic_write_json(state_dir / "buffer-diff.json", diff, "buffer-diff")
+        slide = diff["slides"][0]
+        atomic_write_json(state_dir / "buffer-diff-applied.json", {
+            "diffId": diff["diffId"], "appliedAt": "2026-12-07T00:01:00Z",
+            "pptxFingerprint": "pptx-fingerprint", "choices": {slide["slideId"]: "qmd"},
+            "decidedTexts": {slide["slideId"]: {"qmdText": slide["qmdText"], "pptxText": slide["pptxText"]}},
+        }, "buffer-diff-applied")
+        qmd.write_bytes(qmd.read_bytes().replace(b"Buffer body.", b"Unsaved body."))
+        self.assertIsNotNone(consume_buffer_diff_applied(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        ))
+        episode_path = state_dir / "buffer-diff-episode.json"
+        self.assertIsNotNone(buffer_diff_episode_matches(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        ))
+        self.assertIsNone(buffer_diff_episode_matches(
+            self.project, qmd, "changed-fingerprint", DOCUMENT_ID,
+        ))
+        self.assertFalse(episode_path.exists())
+        self.assertIsNone(buffer_diff_episode_matches(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        ))
+
+    def test_buffer_diff_edited_after_apply_and_changed_fingerprint_are_not_consumed(self):
+        qmd, diff = self._buffer_diff_fixture()
+        state_dir = sync_state_dir(self.project)
+        atomic_write_json(state_dir / "buffer-diff.json", diff, "buffer-diff")
+        slide = diff["slides"][0]
+        atomic_write_json(state_dir / "buffer-diff-applied.json", {
+            "diffId": diff["diffId"], "appliedAt": "2026-12-07T00:01:00Z",
+            "pptxFingerprint": "pptx-fingerprint", "choices": {slide["slideId"]: "qmd"},
+            "decidedTexts": {slide["slideId"]: {"qmdText": slide["qmdText"], "pptxText": slide["pptxText"]}},
+        }, "buffer-diff-applied")
+        qmd.write_bytes(qmd.read_bytes().replace(b"Buffer body.", b"Further user edit."))
+        episode = consume_buffer_diff_applied(self.project, qmd, "pptx-fingerprint", DOCUMENT_ID)
+        self.assertEqual(episode["consumedSlideIds"], [])
+        self.assertIsNone(buffer_diff_episode_matches(self.project, qmd, "another-pptx", DOCUMENT_ID))
+
+    def test_image_or_mixed_row_is_never_consumed_by_text_buffer_apply(self):
+        qmd, diff = self._buffer_diff_fixture()
+        slide = diff["slides"][0]
+        slide["kind"] = "both"
+        state_dir = sync_state_dir(self.project)
+        atomic_write_json(state_dir / "buffer-diff.json", diff, "buffer-diff")
+        atomic_write_json(state_dir / "buffer-diff-applied.json", {
+            "diffId": diff["diffId"], "appliedAt": "2026-12-07T00:01:00Z",
+            "pptxFingerprint": "pptx-fingerprint", "choices": {slide["slideId"]: "qmd"},
+            "decidedTexts": {slide["slideId"]: {"qmdText": slide["qmdText"], "pptxText": slide["pptxText"]}},
+        }, "buffer-diff-applied")
+        qmd.write_bytes(qmd.read_bytes().replace(b"Buffer body.", b"Unsaved body."))
+        episode = consume_buffer_diff_applied(self.project, qmd, "pptx-fingerprint", DOCUMENT_ID)
+        self.assertEqual(episode["consumedSlideIds"], [])
+        self.assertEqual(buffer_diff_episode_matches(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        )["matchedChoices"], {})
 
     def test_qmd_body_change_is_qmd_changed(self):
         self.qmd.write_bytes(b"---\ntitle: Deck\n---\nEdited body\n")

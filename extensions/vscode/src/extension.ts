@@ -3,8 +3,12 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
-  claimConflictNotification, ConflictRecord, isConflictNotificationChoice, shownConflictIdsForSession,
-  parseConflict, writeConflictResolution,
+  BufferDiffRecord, claimConflictNotification, ConflictRecord, createBufferDiffTextEdits,
+  dirtyQmdPromptAction, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL, DIRTY_QMD_SAVE_LABEL,
+  createBufferDiffApplied, isConflictNotificationChoice, shownConflictIdsForSession,
+  parseBufferDiff, parseConflict, revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh,
+  shouldOpenBufferDiff, shouldPromptForDirtyQmd, writeBufferDiffApplied,
+  writeConflictResolution, writeVscodeBuffer,
 } from "./conflict";
 
 type OpenDocumentState = { relativePath: string; isDirty: boolean; updatedAt: string };
@@ -16,6 +20,10 @@ type ProjectState = {
   statusItem: vscode.StatusBarItem;
   promptBusy: boolean;
   conflictBusy: boolean;
+  bufferPromptBusy: boolean;
+  bufferDiffId?: string;
+  bufferDiffPanel?: vscode.WebviewPanel;
+  blockedPromptFingerprint?: string;
 };
 
 const states = new Map<string, ProjectState>();
@@ -127,18 +135,61 @@ async function scheduleEditorRefresh(document: vscode.TextDocument): Promise<voi
       return;
     }
     if (diskText === open.getText()) return;
-    if (vscode.window.activeTextEditor?.document.uri.toString() === open.uri.toString()) {
-      await vscode.commands.executeCommand("workbench.action.files.revert");
-      return;
-    }
+    const reverted = await revertChangedCleanEditorBuffer(
+      open.getText(), diskText, open.isDirty,
+      () => vscode.commands.executeCommand("workbench.action.files.revert", open.uri),
+    );
+    if (reverted || open.isDirty) return;
   }
 }
 
-async function updateStatus(projectDir: string): Promise<void> {
+async function handleDirtyQmdPrompt(projectDir: string, context: vscode.ExtensionContext,
+  fingerprint: string, relativePath: string): Promise<void> {
+  const state = states.get(projectDir);
+  if (!state || state.bufferPromptBusy) return;
+  const key = `bufferDiffPrompt:${projectDir}`;
+  const previous = context.globalState.get<string>(key);
+  if (!shouldPromptForDirtyQmd(fingerprint, previous)) return;
+  state.bufferPromptBusy = true;
+  await context.globalState.update(key, fingerprint);
+  try {
+    const answer = await vscode.window.showWarningMessage(
+      "PowerPoint が保存されました。まず QMD を保存しますか？",
+      DIRTY_QMD_SAVE_LABEL, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL,
+    );
+    const action = dirtyQmdPromptAction(answer);
+    const document = locateDocument(projectDir, `${path.basename(relativePath, ".qmd")}.pptx`);
+    if (action === "save") {
+      if (document?.isDirty) await document.save();
+    } else if (action === "compare") {
+      if (document?.isDirty) {
+        await writeVscodeBuffer(stateDirectory(projectDir), relativePath, document.getText(), fingerprint, timestamp());
+      }
+    }
+  } catch (error) {
+    console.warn("md-slide: could not handle dirty QMD comparison prompt", error);
+  } finally {
+    state.bufferPromptBusy = false;
+  }
+}
+
+async function updateStatus(projectDir: string, context: vscode.ExtensionContext): Promise<void> {
   const statusPath = path.join(stateDirectory(projectDir), "sync-state.json");
   try {
     const parsed: unknown = JSON.parse(await fs.readFile(statusPath, "utf8"));
-    const judgment = parsed && typeof parsed === "object" ? (parsed as { judgment?: unknown }).judgment : undefined;
+    const value = parsed && typeof parsed === "object" ? parsed as {
+      judgment?: unknown; blockedReason?: unknown; pptxFingerprint?: unknown; relativePath?: unknown;
+    } : {};
+    const judgment = value.judgment;
+    if (judgment === "pptx_changed" && value.blockedReason === "qmd_dirty"
+      && typeof value.pptxFingerprint === "string" && typeof value.relativePath === "string") {
+      await handleDirtyQmdPrompt(projectDir, context, value.pptxFingerprint, value.relativePath);
+    } else {
+      const state = states.get(projectDir);
+      if (state) state.blockedPromptFingerprint = undefined;
+      await context.globalState.update(`bufferDiffPrompt:${projectDir}`, undefined);
+      disposeBufferDiffPanel(projectDir);
+    }
     if (typeof judgment === "string") {
       const state = states.get(projectDir);
       if (state) {
@@ -156,7 +207,7 @@ function escapeHtml(value: string): string {
   }[character] as string));
 }
 
-function conflictHtml(conflict: ConflictRecord): string {
+function conflictHtml(conflict: ConflictRecord, title = "競合の差分"): string {
   const nonce = crypto.randomBytes(18).toString("base64");
   const cards = conflict.slides.map(slide => {
     const qmd = slide.qmdText.length ? slide.qmdText.join("\n") : "（スライドなし）";
@@ -185,7 +236,7 @@ function conflictHtml(conflict: ConflictRecord): string {
       fieldset{display:flex;gap:1.5rem;flex-wrap:wrap;border:0;padding:1rem 0 0}
       .image-diff{font-weight:600;color:var(--vscode-editorWarning-foreground)}
       button{padding:.5rem 1rem}.actions{position:sticky;bottom:0;background:var(--vscode-editor-background);padding:1rem 0}
-    </style></head><body><h1>競合の差分</h1>
+    </style></head><body><h1>${escapeHtml(title)}</h1>
     <p>QMD を基準に表示しています。各スライドで採用する側を選んでください。</p>${noDiff}${cards}
     <div class="actions"><button id="apply" ${conflict.slides.length ? "" : "disabled"}>解決を適用</button>
     <span id="status" role="status"></span></div><script nonce="${nonce}">
@@ -203,28 +254,105 @@ function conflictHtml(conflict: ConflictRecord): string {
 }
 
 function openConflictPanel(projectDir: string, fileName: string, conflict: ConflictRecord,
-  context: vscode.ExtensionContext): void {
+  context: vscode.ExtensionContext, bufferDiff?: BufferDiffRecord): vscode.WebviewPanel {
   const panel = vscode.window.createWebviewPanel(
     "mdSlideConflict", `競合: ${fileName}`, vscode.ViewColumn.Active,
     { enableScripts: true, localResourceRoots: [] },
   );
-  panel.webview.html = conflictHtml(conflict);
+  panel.webview.html = conflictHtml(conflict,
+    bufferDiff ? "未保存 QMD と PowerPoint の差分" : "競合の差分");
   panel.webview.onDidReceiveMessage(async message => {
     if (!message || message.type !== "apply" || !message.choices
       || typeof message.choices !== "object") return;
     try {
-      await writeConflictResolution(stateDirectory(projectDir), conflict,
-        message.choices as Record<string, "qmd" | "pptx">);
-      panel.dispose();
-      const document = qmdDocuments(projectDir)[0];
-      if (document && vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()) {
-        void scheduleEditorRefresh(document);
+      if (bufferDiff) {
+        await applyBufferDiff(projectDir, bufferDiff, message.choices as Record<string, "qmd" | "pptx">);
+      } else {
+        await writeConflictResolution(stateDirectory(projectDir), conflict,
+          message.choices as Record<string, "qmd" | "pptx">);
       }
-      void vscode.window.showInformationMessage(`'${fileName}' の競合解決を watcher に送りました。`);
+      panel.dispose();
+      if (bufferDiff) {
+        void vscode.window.showInformationMessage("選択した差分を QMD の未保存バッファへ反映しました。内容を確認して QMD を保存してください。");
+      } else {
+        const document = qmdDocuments(projectDir).find(candidate =>
+          path.basename(candidate.uri.fsPath) === fileName);
+        scheduleConflictEditorRefresh(document, target => { void scheduleEditorRefresh(target); });
+        void vscode.window.showInformationMessage(`'${fileName}' の競合解決を watcher に送りました。`);
+      }
     } catch (error) {
       void vscode.window.showErrorMessage(`競合解決を書き込めませんでした: ${String(error)}`);
     }
   }, undefined, context.subscriptions);
+  return panel;
+}
+
+async function applyBufferDiff(projectDir: string, diff: BufferDiffRecord,
+  choices: Record<string, "qmd" | "pptx">): Promise<void> {
+  const document = qmdDocuments(projectDir).find(candidate =>
+    path.basename(candidate.uri.fsPath) === diff.relativePath);
+  if (!document || !document.isDirty) throw new Error("比較対象の QMD が開いていないか、未保存状態ではありません");
+  const bufferText = document.getText();
+  if (crypto.createHash("sha256").update(bufferText, "utf8").digest("hex") !== diff.bufferHash) {
+    throw new Error("QMD バッファが比較時から変更されています。再度差分を作成してください");
+  }
+  const textEdits = createBufferDiffTextEdits(bufferText, diff, choices);
+  const edit = new vscode.WorkspaceEdit();
+  for (const textEdit of textEdits) {
+    edit.replace(document.uri,
+      new vscode.Range(document.positionAt(textEdit.start), document.positionAt(textEdit.end)),
+      textEdit.text);
+  }
+  if (!(await vscode.workspace.applyEdit(edit))) throw new Error("QMD バッファを更新できませんでした");
+  if (!document.isDirty) throw new Error("QMD の変更が未保存状態になりませんでした");
+  await writeBufferDiffApplied(stateDirectory(projectDir), createBufferDiffApplied(diff, choices));
+}
+
+async function handleBufferDiff(projectDir: string, context: vscode.ExtensionContext): Promise<void> {
+  const state = states.get(projectDir);
+  if (!state) return;
+  try {
+    const diff = parseBufferDiff(await fs.readFile(path.join(stateDirectory(projectDir), "buffer-diff.json"), "utf8"));
+    let syncState: { blockedReason?: unknown; pptxFingerprint?: unknown } = {};
+    try {
+      syncState = JSON.parse(await fs.readFile(path.join(stateDirectory(projectDir), "sync-state.json"), "utf8"));
+    } catch { /* An absent state means the watcher has not confirmed this diff. */ }
+    const hasAppliedEpisode = await Promise.all([
+      "buffer-diff-applied.json", "buffer-diff-episode.json",
+    ].map(name => fs.access(path.join(stateDirectory(projectDir), name))
+      .then(() => true, () => false)));
+    if (!shouldOpenBufferDiff(syncState.blockedReason, syncState.pptxFingerprint,
+      diff.pptxFingerprint, hasAppliedEpisode.some(Boolean))) {
+      disposeBufferDiffPanel(projectDir);
+      return;
+    }
+    if (state.bufferDiffId === diff.diffId) return;
+    state.bufferDiffId = diff.diffId;
+    const conflict: ConflictRecord = {
+      conflictId: diff.diffId, detectedAt: diff.detectedAt, slides: diff.slides,
+    };
+    state.bufferDiffPanel?.dispose();
+    state.bufferDiffPanel = openConflictPanel(projectDir, diff.relativePath, conflict, context, diff);
+    state.bufferDiffPanel.onDidDispose(() => {
+      if (state.bufferDiffPanel?.title === `競合: ${diff.relativePath}`) state.bufferDiffPanel = undefined;
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn("md-slide: could not open buffer diff", error);
+    }
+  }
+}
+
+function disposeBufferDiffPanel(projectDir: string): void {
+  const state = states.get(projectDir);
+  if (!state) return;
+  state.bufferDiffPanel?.dispose();
+  state.bufferDiffPanel = undefined;
+  state.bufferDiffId = undefined;
+}
+
+function invalidateBufferDiff(projectDir: string): void {
+  disposeBufferDiffPanel(projectDir);
 }
 
 async function handleConflict(projectDir: string, context: vscode.ExtensionContext): Promise<void> {
@@ -285,6 +413,7 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/import-prompt.json"));
   const syncWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/sync-state.json"));
   const conflictWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/conflict.json"));
+  const bufferDiffWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/buffer-diff.json"));
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   item.text = "$(sync) md-slide: waiting";
   item.tooltip = `${path.basename(projectDir)} — md-slide synchronization state`;
@@ -301,23 +430,29 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
       void writeState(projectDir);
       void handlePrompt(projectDir);
       void handleConflict(projectDir, context);
-      void updateStatus(projectDir);
+      void updateStatus(projectDir, context);
+      void handleBufferDiff(projectDir, context);
     }, 5000),
-    watchers: [watcher, syncWatcher, conflictWatcher],
+    watchers: [watcher, syncWatcher, conflictWatcher, bufferDiffWatcher],
     statusItem: item,
     promptBusy: false,
     conflictBusy: false,
+    bufferPromptBusy: false,
   };
   states.set(projectDir, state);
   watcher.onDidCreate(() => { void handlePrompt(projectDir); });
   watcher.onDidChange(() => { void handlePrompt(projectDir); });
   conflictWatcher.onDidCreate(() => { void handleConflict(projectDir, context); });
   conflictWatcher.onDidChange(() => { void handleConflict(projectDir, context); });
-  syncWatcher.onDidCreate(() => { void updateStatus(projectDir); });
-  syncWatcher.onDidChange(() => { void updateStatus(projectDir); });
+  syncWatcher.onDidCreate(() => { void updateStatus(projectDir, context); });
+  syncWatcher.onDidChange(() => { void updateStatus(projectDir, context); });
+  bufferDiffWatcher.onDidCreate(() => { void handleBufferDiff(projectDir, context); });
+  bufferDiffWatcher.onDidChange(() => { void handleBufferDiff(projectDir, context); });
+  bufferDiffWatcher.onDidDelete(() => invalidateBufferDiff(projectDir));
   void writeState(projectDir);
-  void updateStatus(projectDir);
+  void updateStatus(projectDir, context);
   void handlePrompt(projectDir);
+  void handleBufferDiff(projectDir, context);
 }
 
 function refreshOpenProjects(context: vscode.ExtensionContext): void {

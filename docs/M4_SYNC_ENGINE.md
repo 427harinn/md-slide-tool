@@ -244,4 +244,30 @@ VS Code 拡張は既存の5秒ポーリングで conflict.json を読み、`conf
 
 watcher は現在の `conflictId` と一致する選択だけを受け入れる。選んだ側の QMD セクションと assets / 参照画像を組み立て、M3 の回復可能 transaction 内で QMD、assets、checkpoint、pending-render marker、競合ファイルを更新する。適用前の読み取り・検証・transaction が失敗した場合は同期ファイルと checkpoint を変えず、`sync_failed`（`phase: "conflict_resolution"`）を出して競合を残す。適用できたら `sync_conflict_resolved` を出す。
 
+VS Code 拡張は Apply の成功後、該当 QMD の既存 editor refresh を開始する。watcher によるディスク更新後、エディタが clean でディスクと内容が異なる場合だけ既存の revert 経路で再読み込みする。再度 dirty になった場合は再読み込みを中止し、古い buffer で解決結果を上書きしない。
+
 PPTX が閉じていれば watcher は pending-render 経由で再 render する。PPTX が開いていれば開いたファイルを上書きせず、解決済み QMD と checkpoint だけを更新する。`pending-render/<document-id>` は watcher が `in_sync` を維持するため、M5a の内容再判定で競合へ戻らない。PPTX の lock が消えた後に既存 T-427 の遅延 render が一度動き、PowerPoint 側へ反映する。
+
+競合解決を適用した時点で PPTX が開いており、`render_deferred` となった場合は、既存の `.md-slide-tool/reopen-prompt.json` を使って保存・終了を尋ねる。prompt には `reason: "conflict_resolved"` を記録し、通常の QMD 変更 prompt と区別する。helper は競合解決結果を伝える文面を表示し、前面化フラグ 4132 を保つ。Yes の場合は既存の COM 保存・終了と承認記録を使う。watcher は lock 解除後、pending render の前に通常の fingerprint／judgment と QMD dirty gate を再評価する。まだ承認済みの解決状態である場合だけ render し、成功後に既存 `reopen-request.json` を発行する。保存で追加の PowerPoint 編集が書き出されて `in_sync` でなくなった場合は pending render を実行せず、通常の import approval／競合判定へ戻す。No の場合は何も変更せず、後から手動で閉じたとき既存 watcher が再判定・反映する。
+
+lock がユーザー回答前に解けた場合は、次の watcher 評価で競合解決由来の prompt を取り消す。prompt は既存ヘルパーの有効期限 120 秒にも従う。自動テストは prompt の一度だけの発行、lock 解除時の取消、Yes 承認後の遅延 render と再オープン要求、および追加保存時に通常判定へ戻る動作を確認する。実際の Windows PowerPoint COM とダイアログ操作は実機確認の対象とする。
+
+## M5b dirty-QMD buffer-diff acceptance checks
+
+1. `sync-state.json` reports a stable `blockedReason: qmd_dirty` and PPTX fingerprint while the QMD is dirty.
+2. The extension prompts only once per blocked fingerprint; Later suppresses repeats until the QMD is saved or the fingerprint changes.
+3. A buffer capture is bound to the authorized PPTX fingerprint; stale captures are discarded and cannot produce a diff.
+4. Buffer-diff generation uses captured unsaved text as its QMD side and the trial-import result as its PPTX side.
+5. Buffer Apply uses WorkspaceEdit, leaves the editor dirty, and writes a receipt without writing the QMD file.
+6. Receipt consumption waits until QMD is clean/saved and requires matching diff ID, PPTX fingerprint, and exact saved slide text.
+7. Post-Apply edits and changed PPTX fingerprints invalidate the matching choice; image/mixed rows remain unresolved conflicts.
+8. PPTX choice advances the checkpoint only after complete content and asset equality; dirty state never writes QMD or advances a checkpoint.
+
+Required evidence: watcher integration tests for blocked-state stability and buffer-diff generation; unit tests for exact capture schema, prompt dedupe, WorkspaceEdit text composition, saved receipt consumption, post-edit invalidation, changed-fingerprint invalidation, and image/mixed-row preservation. Run the full suite with Pandoc present and absent; do not count skipped sync-render integration tests as passing.
+## M5b buffer-diff record schema and editor application
+
+`vscode-buffer.json` is `{relativePath, text, updatedAt, pptxFingerprint}`. The fingerprint binds the captured text to the specific dirty-QMD prompt; the watcher discards a capture whose fingerprint does not match the current blocked PPTX.
+
+`buffer-diff.json` keeps the required conflict-shaped `slides` array (`slideId`, `heading`, `qmdText`, `pptxText`, `kind`) plus only `diffId`, `detectedAt`, `relativePath`, `bufferUpdatedAt`, `bufferHash`, and `pptxFingerprint`. It does not persist another full copy of QMD/PPTX section maps or their prefixes. The extension verifies `bufferHash`, locates section ranges by their stable `slide-id` in the live buffer, and builds one WorkspaceEdit from only the selected slide text. Front matter and untouched slide sections come directly from the verified live buffer.
+
+When the watcher observes a stable PPTX fingerprint different from a saved buffer-diff episode, it deletes that episode. The decision cannot become active again if PPTX bytes later return to the earlier fingerprint. A PPTX choice advances the checkpoint only after a full candidate import comparison of QMD content, assets, and referenced image bytes.

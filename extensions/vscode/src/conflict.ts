@@ -1,6 +1,17 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+export const DIRTY_QMD_SAVE_LABEL = "保存して比較";
+export const DIRTY_QMD_COMPARE_LABEL = "保存せず比較";
+export const DIRTY_QMD_LATER_LABEL = "後で";
+
+export function dirtyQmdPromptAction(answer: string | undefined): "save" | "compare" | "later" | undefined {
+  if (answer === DIRTY_QMD_SAVE_LABEL) return "save";
+  if (answer === DIRTY_QMD_COMPARE_LABEL) return "compare";
+  if (answer === DIRTY_QMD_LATER_LABEL) return "later";
+  return undefined;
+}
+
 export type ConflictSlide = {
   slideId: string;
   heading: string;
@@ -15,11 +26,37 @@ export type ConflictRecord = {
   slides: ConflictSlide[];
 };
 
+export type BufferDiffRecord = ConflictRecord & {
+  diffId: string;
+  relativePath: string;
+  bufferHash: string;
+  pptxFingerprint: string;
+  bufferUpdatedAt: string;
+};
+
 export type ConflictResolution = {
   conflictId: string;
   resolvedAt: string;
   choices: Record<string, "qmd" | "pptx">;
 };
+
+export function shouldRevertEditorBuffer(bufferText: string, diskText: string, isDirty: boolean): boolean {
+  return !isDirty && bufferText !== diskText;
+}
+
+export async function revertChangedCleanEditorBuffer(bufferText: string, diskText: string, isDirty: boolean,
+  revert: () => PromiseLike<unknown>): Promise<boolean> {
+  if (!shouldRevertEditorBuffer(bufferText, diskText, isDirty)) return false;
+  await revert();
+  return true;
+}
+
+export function scheduleConflictEditorRefresh<T>(document: T | undefined,
+  schedule: (target: T) => void): boolean {
+  if (document === undefined) return false;
+  schedule(document);
+  return true;
+}
 
 export function claimConflictNotification(conflictId: string, acknowledgedIds: readonly string[],
   shownThisSession: Set<string>): boolean {
@@ -41,6 +78,17 @@ export function shownConflictIdsForSession(projectDir: string): Set<string> {
 
 export function isConflictNotificationChoice(answer: string | undefined): boolean {
   return answer === "差分を見る" || answer === "後で";
+}
+
+export function shouldPromptForDirtyQmd(pptxFingerprint: string | undefined,
+  previouslyPromptedFingerprint: string | undefined): boolean {
+  return typeof pptxFingerprint === "string" && pptxFingerprint.length > 0
+    && pptxFingerprint !== previouslyPromptedFingerprint;
+}
+
+export function shouldOpenBufferDiff(blockedReason: unknown, statePptxFingerprint: unknown,
+  diffPptxFingerprint: string, hasAppliedEpisode: boolean): boolean {
+  return blockedReason === "qmd_dirty" && statePptxFingerprint === diffPptxFingerprint && !hasAppliedEpisode;
 }
 
 export function parseConflict(raw: string): ConflictRecord {
@@ -92,4 +140,117 @@ export async function writeConflictResolution(stateDirectory: string, conflict: 
     throw error;
   }
   return resolution;
+}
+
+export function parseBufferDiff(raw: string): BufferDiffRecord {
+  const value: unknown = JSON.parse(raw);
+  if (!value || typeof value !== "object") throw new Error("Invalid buffer diff");
+  const record = value as Partial<BufferDiffRecord>;
+  parseConflict(JSON.stringify({ conflictId: record.diffId, detectedAt: record.detectedAt, slides: record.slides }));
+  if (typeof record.diffId !== "string" || typeof record.relativePath !== "string"
+    || typeof record.bufferHash !== "string" || typeof record.pptxFingerprint !== "string"
+    || typeof record.bufferUpdatedAt !== "string") {
+    throw new Error("Invalid buffer diff fields");
+  }
+  return record as BufferDiffRecord;
+}
+
+export type BufferDiffTextEdit = { start: number; end: number; text: string };
+
+export function createBufferDiffTextEdits(bufferText: string, diff: BufferDiffRecord,
+  choices: Record<string, "qmd" | "pptx">): BufferDiffTextEdit[] {
+  const slideIds = new Set(diff.slides.map(slide => slide.slideId));
+  if (Object.keys(choices).length !== slideIds.size
+    || Object.entries(choices).some(([id, choice]) => !slideIds.has(id) || !["qmd", "pptx"].includes(choice))) {
+    throw new Error("Buffer diff choices do not match its slides");
+  }
+  const headings = [...bufferText.matchAll(/^##\s+(.+?)\s+\{[^{}]*slide-id="(slide-[0-9a-f-]+)"[^{}]*\}\s*$/gm)];
+  const ranges = new Map<string, { start: number; end: number; heading: string }>();
+  headings.forEach((match, index) => {
+    const id = match[2];
+    const end = headings[index + 1]?.index ?? bufferText.length;
+    ranges.set(id, { start: match.index!, end, heading: match[0] });
+  });
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  const additions: string[] = [];
+  for (const slide of diff.slides) {
+    const selected = choices[slide.slideId] === "pptx" ? slide.pptxText : slide.qmdText;
+    const range = ranges.get(slide.slideId);
+    if (range) {
+      if (selected.length === 0) {
+        edits.push({ start: range.start, end: range.end, text: "" });
+      } else {
+        const title = selected[0].replace(/^##\s+/, "");
+        const idAttribute = range.heading.match(/\{[^{}]*slide-id="slide-[0-9a-f-]+"[^{}]*\}/)?.[0]
+          ?? `{slide-id="${slide.slideId}"}`;
+        const body = selected.slice(1).join("\n");
+        edits.push({ start: range.start, end: range.end,
+          text: `## ${title} ${idAttribute}\n\n${body}${body ? "\n\n" : ""}` });
+      }
+    } else if (selected.length > 0) {
+      const title = selected[0].replace(/^##\s+/, "");
+      const body = selected.slice(1).join("\n");
+      additions.push(`## ${title} {slide-id="${slide.slideId}"}\n\n${body}${body ? "\n\n" : ""}`);
+    }
+  }
+  if (additions.length > 0) {
+    let text = additions.join("");
+    if (bufferText.length > 0 && !bufferText.endsWith("\n")) text = `\n${text}`;
+    if (bufferText.length > 0 && !bufferText.endsWith("\n\n") && !text.startsWith("\n\n")) text = `\n${text}`;
+    edits.push({ start: bufferText.length, end: bufferText.length, text });
+  }
+  return edits.sort((a, b) => b.start - a.start);
+}
+
+export function applyBufferDiffToText(bufferText: string, diff: BufferDiffRecord,
+  choices: Record<string, "qmd" | "pptx">): string {
+  let updated = bufferText;
+  for (const edit of createBufferDiffTextEdits(bufferText, diff, choices)) {
+    updated = updated.slice(0, edit.start) + edit.text + updated.slice(edit.end);
+  }
+  return updated;
+}
+
+export function createBufferDiffApplied(diff: BufferDiffRecord, choices: Record<string, "qmd" | "pptx">,
+  appliedAt = new Date().toISOString()): {
+    diffId: string; appliedAt: string; pptxFingerprint: string;
+    choices: Record<string, "qmd" | "pptx">;
+    decidedTexts: Record<string, { qmdText: string[]; pptxText: string[] }>;
+  } {
+  const expected = createConflictResolution(
+    { conflictId: diff.diffId, detectedAt: diff.detectedAt, slides: diff.slides }, choices, appliedAt,
+  );
+  const decidedTexts = Object.fromEntries(diff.slides.map(slide => [slide.slideId, {
+    qmdText: slide.qmdText, pptxText: slide.pptxText,
+  }]));
+  return {
+    diffId: expected.conflictId, appliedAt, pptxFingerprint: diff.pptxFingerprint,
+    choices: expected.choices, decidedTexts,
+  };
+}
+
+export async function writeVscodeBuffer(stateDirectory: string, relativePath: string,
+  text: string, pptxFingerprint: string, updatedAt = new Date().toISOString()): Promise<void> {
+  await writeJsonAtomically(stateDirectory, "vscode-buffer.json", {
+    relativePath, text, updatedAt, pptxFingerprint,
+  }, "vscode-buffer");
+}
+
+export async function writeBufferDiffApplied(stateDirectory: string,
+  record: ReturnType<typeof createBufferDiffApplied>): Promise<void> {
+  await writeJsonAtomically(stateDirectory, "buffer-diff-applied.json", record, "buffer-diff-applied");
+}
+
+async function writeJsonAtomically(directory: string, fileName: string,
+  value: unknown, temporaryPrefix: string): Promise<void> {
+  await fs.mkdir(directory, { recursive: true });
+  const destination = path.join(directory, fileName);
+  const temporary = path.join(directory, `.${temporaryPrefix}-${process.pid}-${Date.now()}.tmp`);
+  try {
+    await fs.writeFile(temporary, `${JSON.stringify(value)}\n`, "utf8");
+    await fs.rename(temporary, destination);
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
