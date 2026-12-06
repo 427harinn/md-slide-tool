@@ -70,6 +70,18 @@ T-420 では同期停止をプロジェクト単位の `.md-slide-tool/sync-paus
 
 render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTransaction` にチェックポイントを最後の操作としてstageする。出力とチェックポイントは同じcommit/recovery境界で確定し、commit失敗時は同じtransactionでrollbackされる。初回チェックポイントはrenderまたはimport成功時にのみ作成する。本文を複製しない原則は維持する。比較対象となる要素の具体的な線引きは未確定であり、M3 が扱える要素に限定する方針のもとで後続設計に委ねる。
 
+## T-422: QMD 同期成功後の PowerPoint 再オープン
+
+`watch --sync` は、`qmd_changed` が `sync_blocked` / `reason: "pptx_open"` で止まった変更エピソードを記憶する。そのエピソードのロック解除後に render が成功した場合だけ、プロジェクト状態フォルダの `.md-slide-tool/reopen-request.json` を発行する。通常の QMD render、PPTX 起点の同期、競合、render 失敗では発行しない。依頼ファイルの作成に失敗しても同期結果は成功のままとし、`sync_reopen_request_failed` を JSON Lines に記録する。発行成功時は `sync_reopen_requested` として `pptxFileName`、`requestedAt`（UTC ISO 8601）、`requestId` を出す。依頼はエピソードごとに1回。
+
+Docker / Dev Container 内の watch はアプリを起動しない。Windows ホストで次の単一プロジェクト用ヘルパーを起動しておく。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\host\reopen-powerpoint.ps1 "C:\path\to\deck-folder"
+```
+
+ヘルパーは2秒間隔で依頼を監視する。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。それ以外は拡張子の関連付けで PPTX を開き、起動の成否にかかわらず依頼を消費する。処理ログは標準出力へ1行ずつ出す。Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
+
 ## 両側変更時の扱い
 
 両側に変更が確認された場合、M4 は競合として同期を停止し、どちらかを自動で上書きしない。競合の記録と状態表示を行い、M5 の差分確認・解決へ引き渡す。比較の対象は M3 が扱える要素に限る方針とし、未対応要素は保留する。Diff の具体的な範囲は未確定事項である。
