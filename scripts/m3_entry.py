@@ -63,7 +63,7 @@ def read_fresh_vscode_document(project_dir: Path, qmd: Path, max_age_seconds: in
                 continue
             try:
                 updated = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-            except (TypeError, ValueError):
+            except (AttributeError, TypeError, ValueError):
                 continue
             age = (now - updated.astimezone(timezone.utc)).total_seconds()
             if age < -5 or age > max_age_seconds:
@@ -110,7 +110,7 @@ def import_approval_is_fresh(project_dir: Path, pptx: Path, request_id: str | No
         approved = datetime.fromisoformat(approval.get("approvedAt", "").replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - approved.astimezone(timezone.utc)).total_seconds()
         return -5 <= age <= 300
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
         return False
 
 
