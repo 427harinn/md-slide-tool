@@ -21,6 +21,17 @@ export type ConflictResolution = {
   choices: Record<string, "qmd" | "pptx">;
 };
 
+export function claimConflictNotification(conflictId: string, acknowledgedIds: readonly string[],
+  shownThisSession: Set<string>): boolean {
+  if (acknowledgedIds.includes(conflictId) || shownThisSession.has(conflictId)) return false;
+  shownThisSession.add(conflictId);
+  return true;
+}
+
+export function isConflictNotificationChoice(answer: string | undefined): boolean {
+  return answer === "差分を見る" || answer === "後で";
+}
+
 export function parseConflict(raw: string): ConflictRecord {
   const value: unknown = JSON.parse(raw);
   if (!value || typeof value !== "object") throw new Error("Invalid conflict record");

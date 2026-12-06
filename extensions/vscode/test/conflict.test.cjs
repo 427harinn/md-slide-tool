@@ -3,7 +3,10 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { parseConflict, writeConflictResolution } = require("../out/conflict.js");
+const {
+  claimConflictNotification, isConflictNotificationChoice,
+  parseConflict, writeConflictResolution,
+} = require("../out/conflict.js");
 
 const sample = {
   conflictId: "episode-1",
@@ -29,4 +32,17 @@ test("writes only the selected resolution with a matching conflict ID", async ()
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
+});
+
+test("retries dismissed notifications after reload but suppresses repeats in this session", () => {
+  const shown = new Set();
+  assert.equal(claimConflictNotification("episode-1", [], shown), true);
+  assert.equal(claimConflictNotification("episode-1", [], shown), false);
+  assert.equal(isConflictNotificationChoice(undefined), false);
+  assert.equal(isConflictNotificationChoice("差分を見る"), true);
+  assert.equal(isConflictNotificationChoice("後で"), true);
+
+  // A reload creates a fresh session set. Only an explicit choice persists.
+  assert.equal(claimConflictNotification("episode-1", [], new Set()), true);
+  assert.equal(claimConflictNotification("episode-1", ["episode-1"], new Set()), false);
 });
