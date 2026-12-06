@@ -21,6 +21,34 @@ def assets_path(qmd: Path) -> Path:
     return qmd.with_name(qmd.stem + ".assets.json")
 
 
+def sync_pause_path(project_dir: Path) -> Path:
+    return project_dir / ".md-slide-tool" / "sync-paused"
+
+
+def pause_pair(target: Path, paused: bool) -> int:
+    """Create or remove the project-wide automatic-sync pause marker."""
+    target = target.resolve(strict=True)
+    if not target.is_file() or target.suffix.lower() not in (".qmd", ".pptx"):
+        raise ValueError("pause/resume target must be a QMD or PPTX file")
+    marker = sync_pause_path(target.parent)
+    if paused:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            marker.open("x", encoding="utf-8").close()
+        except FileExistsError:
+            print("Sync is already paused.")
+            return 0
+        print("Sync paused.")
+        return 0
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        print("Sync is already active.")
+        return 0
+    print("Sync resumed.")
+    return 0
+
+
 def current_document_id(qmd: Path) -> str | None:
     path = assets_path(qmd)
     if not path.exists():
@@ -105,6 +133,7 @@ def status_pair(target: Path) -> int:
     print(f"QMD: {'MATCH' if result['matches']['qmd'] else ('NO_CHECKPOINT' if record is None else 'CHANGED')}")
     print(f"PPTX: {'MATCH' if result['matches']['pptx'] else ('NO_CHECKPOINT' if record is None else 'CHANGED')}")
     print(f"assets.json: {'MATCH' if result['matches']['assets'] else ('NO_CHECKPOINT' if record is None else 'CHANGED')}")
+    print(f"Sync: {'paused' if sync_pause_path(qmd.parent).exists() else 'active'}")
     return 0
 
 
@@ -239,8 +268,10 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     sync_state = StableSyncState()
     lock_was_seen = False
     sync_block_episode = None
+    conflict_episode_active = False
     attempted_sync_qmd = None
     attempted_sync_pptx = None
+    paused_event_keys = set()
 
     def emit_event(status, result):
         print(json.dumps({
@@ -261,6 +292,16 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
         event.update(details)
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
+    def emit_sync_paused_once(status, result, fingerprints):
+        key = (status, tuple(sorted(fingerprints.items())))
+        if key in paused_event_keys:
+            return
+        paused_event_keys.add(key)
+        emit_sync_event(
+            "sync_paused", status, result,
+            message="同期は一時停止中です。再開後に保留中の変更を同期します。",
+        )
+
     try:
         while not stopping:
             if document_lock_held(lock_path):
@@ -278,12 +319,29 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     result = compare_checkpoint(record, current)
                     status = result["status"]
                     fingerprints = current
+                    is_sync_paused = sync and sync_pause_path(project_dir).exists()
+                    if not is_sync_paused:
+                        paused_event_keys.clear()
 
                     if sync:
                         sync_state.observe(status, fingerprints)
                     sync_is_stable = sync and sync_state.last_state == (
                         status, tuple(sorted(fingerprints.items()))
                     )
+                    if sync_is_stable and status == "conflict" and not conflict_episode_active:
+                        changed_sides = []
+                        if not result["matches"]["qmd"] or not result["matches"]["assets"]:
+                            changed_sides.append("qmd")
+                        if not result["matches"]["pptx"]:
+                            changed_sides.append("pptx")
+                        emit_sync_event(
+                            "sync_conflict", status, result,
+                            changed_sides=changed_sides,
+                            message="両側の変更が競合したため同期を停止しました。手動で解決してください。",
+                        )
+                        conflict_episode_active = True
+                    elif sync_is_stable and status != "conflict":
+                        conflict_episode_active = False
                     if sync_is_stable and status not in ("qmd_changed", "pptx_changed"):
                         sync_block_episode = None
 
@@ -303,7 +361,11 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         if transitioned or (is_initial and emit_initial):
                             emit_event(status, result)
 
-                    if sync_is_stable and status == "qmd_changed":
+                    if (sync_is_stable and is_sync_paused and
+                            status in ("qmd_changed", "pptx_changed")):
+                        emit_sync_paused_once(status, result, fingerprints)
+
+                    if sync_is_stable and not is_sync_paused and status == "qmd_changed":
                         if fingerprints["qmd"] != attempted_sync_qmd:
                             # The Excel/PowerPoint lock file is adjacent to the paired PPTX.
                             pptx_lock = pptx.with_name("~$" + pptx.name)
@@ -316,6 +378,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                     )
                                 sync_block_episode = episode
+                            elif sync_pause_path(project_dir).exists():
+                                emit_sync_paused_once(status, result, fingerprints)
                             else:
                                 sync_block_episode = None
                                 try:
@@ -364,7 +428,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                             reason=failure_reason,
                                         )
 
-                    if sync_is_stable and status == "pptx_changed":
+                    if sync_is_stable and not is_sync_paused and status == "pptx_changed":
                         if fingerprints["pptx"] != attempted_sync_pptx:
                             pptx_lock = pptx.with_name("~$" + pptx.name)
                             episode = (status, tuple(sorted(fingerprints.items())))
@@ -376,6 +440,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                     )
                                 sync_block_episode = episode
+                            elif sync_pause_path(project_dir).exists():
+                                emit_sync_paused_once(status, result, fingerprints)
                             else:
                                 sync_block_episode = None
                                 phase = "import"
@@ -512,6 +578,10 @@ def main() -> int:
     imp.add_argument("pptx")
     status = sub.add_parser("status")
     status.add_argument("file")
+    pause = sub.add_parser("pause")
+    pause.add_argument("file")
+    resume = sub.add_parser("resume")
+    resume.add_argument("file")
     watch = sub.add_parser("watch")
     watch.add_argument("file")
     watch.add_argument("--interval-ms", type=int, default=1000)
@@ -520,6 +590,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "status":
         return status_pair(Path(args.file))
+    if args.command == "pause":
+        return pause_pair(Path(args.file), True)
+    if args.command == "resume":
+        return pause_pair(Path(args.file), False)
     if args.command == "watch":
         if args.interval_ms < 10:
             raise ValueError("watch interval must be at least 10 ms")

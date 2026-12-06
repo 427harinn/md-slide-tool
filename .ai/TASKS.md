@@ -58,22 +58,26 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 
 ### T-418: PPTX → QMD 自動同期の実装
 
-- **状態**：実装・自動検証済み（2026-12-05）。`npm test` 81件 PASS。QMD open-dirty 受入 gate は未完了であり、T-418 全体の受入完了とは扱わない。
+- **状態**：実装済み・自動検証済み（2026-12-05、T-421 回帰で再確認）。PPTX のみの変更を import → render し、QMD/assets へ反映する。QMD open-dirty 受入 gate は未完了であり、T-418 全体の受入完了とは扱わない。
 - **やること**：PPTX 保存時に PPTX のみ変更と判定した場合、M3 import 後に PPTX を再ビルドする。
 - **完了の目安**：import / 再ビルドが既存 transaction recovery と整合し、QMD 側の未保存編集を失わない。QMD open-dirty の扱いと import 対象の確定に依存する。
 - **未解決 gate**：今回の実装はQMD open-dirtyを検出しないため、QMD側の未保存編集を失わない受入条件は未確認。判断・検証完了までゲートを未完了として保持する。import対象は既存M3対応範囲に限定する。
 
 ### T-419: 両側変更の競合検出と停止の実装
 
+- **状態**：実装済み（2026-12-05、T-421 回帰で再確認）。`slidegen watch --sync` の安定した `conflict` を競合 episode ごとに一度 `sync_conflict` として通知し、変更側・matches 内訳・手動解決メッセージを含める。競合中は render/import をせず、解消後の通常同期と再競合通知を統合テストで確認する。
 - **やること**：QMD / PPTX の両側変更を検出し、同期を停止して状態を示す。解決 UI は M5 に委ねる。
 - **完了の目安**：どちら側も自動上書きされず、M3 が扱える範囲の競合として記録される。Diff 範囲の確定に依存する。
 
 ### T-420: 状態表示と pause / resume の実装
 
+- **状態**：実装・検証済み（2026-12-06）。`.md-slide-tool/sync-paused` によるプロジェクト単位の停止、`slidegen pause/resume`、`status` の Sync 表示、停止中の `sync_paused` 通知と再開後の通常同期を追加。Dev Container の T-421 `npm test`（87件）と PPTX/DOCX render regression が PASS し、結合シナリオでも pause → QMD 編集 → 保留 → resume/render → `in_sync` を確認済み。
 - **やること**：同期状態、停止理由、利用者に必要な案内を表示し、自動同期の pause / resume を提供する。
 - **完了の目安**：停止・再開後に状態を再評価し、誤った方向への同期を行わない。open / dirty の失敗状態表示は検出設計に依存する。
 
 ### T-421: テストと regression
 
+- **状態**：実装・検証済み（2026-12-06）。`tests/test_sync_watch.py` に初回 `in_sync` から QMD render、PPTX import/render、両側変更の無書き込み競合停止、pause 中の保留と resume 同期までを通す実 render 結合シナリオを追加。Dev Container の `npm test` 87件 PASS、`tests/m2-render-regression.sh` の PPTX / DOCX 回帰 PASS。
 - **やること**：M4 の自動テストを追加し、M1〜M3 と DOCX の既存 regression を確認する。実機必須項目は別途実施する。
 - **完了の目安**：自動検証が通り、実機必須項目と未検証事項が明示される。未確定事項に依存するテストは設計確定後に具体化する。
+- **未完了 gate**：QMD open-dirty 保護は HUMAN_REQUIRED のまま。T-421 では実装・検証せず、AC-T418-05 の受入条件を閉じない。
