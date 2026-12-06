@@ -141,6 +141,18 @@ def front_matter_hash_from_bytes(raw: bytes) -> str:
     return hashlib.sha256(front).hexdigest()
 
 
+def checkpoint_content_hashes_or_legacy(qmd: bytes, assets: bytes,
+                                        image_bytes: dict[str, bytes]) -> tuple[str | None, str | None]:
+    """Return optional checkpoint hashes, falling back to the legacy schema on failure."""
+    try:
+        return content_hash_from_bytes(qmd, assets, image_bytes), front_matter_hash_from_bytes(qmd)
+    except Exception:
+        # Missing/unusable Pandoc or invalid hash inputs must not make a
+        # successful operation fail while writing a checkpoint. Legacy
+        # checkpoints are treated conservatively by conflict judgment.
+        return None, None
+
+
 def normalized_assets_bytes(raw: bytes) -> bytes:
     """Canonical JSON used for content-level asset comparison and hashing."""
     value = json.loads(raw.decode("utf-8"))

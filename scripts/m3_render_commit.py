@@ -38,10 +38,15 @@ def main() -> int:
     assets_bytes = assets_path.read_bytes()
     tx.stage(final_pptx, pptx_bytes)
     tx.stage(final_assets, assets_bytes)
+    try:
+        content_hash = content_hash_for_pair(qmd, qmd_bytes, assets_bytes)
+        front_hash = front_matter_hash_from_bytes(qmd_bytes)
+    except Exception:
+        content_hash = None
+        front_hash = None
     tx.stage(checkpoint_path(qmd.parent, document_id), checkpoint_bytes(
         document_id, "render", fingerprint_bytes(qmd_bytes, pptx_bytes, assets_bytes),
-        content_hash_for_pair(qmd, qmd_bytes, assets_bytes),
-        front_matter_hash_from_bytes(qmd_bytes)))
+        content_hash, front_hash))
     if hashlib.sha256(qmd.read_bytes()).hexdigest() != args.qmd_sha256:
         raise ValueError("QMD changed during render; refusing to commit stale output")
     tx.commit()
