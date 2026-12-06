@@ -120,7 +120,8 @@ def clear_pending_normalization(project_dir: Path, document_id: str) -> None:
 
 def preflight_snapshot_import(snapshot: Path, qmd: Path,
                               work_dir: Path,
-                              allow_stale_qmd: bool = False) -> tuple[bytes, bytes, dict[str, bytes]]:
+                              allow_stale_qmd: bool = False,
+                              refresh_snapshot_qmd_hash: bool = False) -> tuple[bytes, bytes, dict[str, bytes]]:
     """Run a real import in an isolated workspace and return candidate QMD/assets."""
     with tempfile.TemporaryDirectory(prefix="pptx-import-preview-", dir=work_dir) as temp_name:
         trial_dir = Path(temp_name)
@@ -136,6 +137,10 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
         if allow_stale_qmd:
             # Trial-only: permit inspection against current QMD while keeping
             # the real PPTX and the actual import guard untouched.
+            write_custom_properties(trial_pptx, {
+                "md-slide-tool.qmd-body-sha256": qmd_body_sha256(trial_qmd.read_bytes()),
+            })
+        elif refresh_snapshot_qmd_hash:
             write_custom_properties(trial_pptx, {
                 "md-slide-tool.qmd-body-sha256": qmd_body_sha256(trial_qmd.read_bytes()),
             })
@@ -1548,6 +1553,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         try:
                                             candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
                                                 snapshot, qmd, work_dir,
+                                                refresh_snapshot_qmd_hash=True,
                                             )
                                             same_content = (
                                                 _qmd_import_content(candidate_qmd)
@@ -1639,6 +1645,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                             require_pptx_closed=not pptx_is_open,
                                             read_only_pptx=pptx_is_open,
                                             defer_render=pptx_is_open,
+                                            refresh_snapshot_qmd_hash=pptx_is_open,
                                         )
                                         if import_code != 0:
                                             failure_reason = f"import exited with status {import_code}"
@@ -1753,7 +1760,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
 
 def run_locked(qmd: Path, operation: list[str], render_stdout=None,
                require_pptx_closed: bool = False, render_started=None,
-               read_only_pptx: bool = False, defer_render: bool = False) -> int:
+               read_only_pptx: bool = False, defer_render: bool = False,
+               refresh_snapshot_qmd_hash: bool = False) -> int:
     qmd = qmd.resolve(strict=True)
     if not qmd.is_file() or qmd.suffix.lower() != ".qmd":
         raise ValueError("paired input must be a QMD file")
@@ -1785,6 +1793,8 @@ def run_locked(qmd: Path, operation: list[str], render_stdout=None,
             command.append("--read-only-pptx")
         if defer_render:
             command.append("--defer-render")
+        if refresh_snapshot_qmd_hash:
+            command.append("--refresh-snapshot-qmd-hash")
         return subprocess.call(command, stdout=render_stdout)
 
     if doc_id is None:

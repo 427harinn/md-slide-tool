@@ -1099,6 +1099,57 @@ prs.save(path)
         self._assert_status("in_sync")
         self._assert_no_type("sync_started", 0.25)
 
+    def test_open_pptx_two_consecutive_approved_snapshot_imports(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+
+        self._save_pptx_body("First open snapshot import.")
+        self._next("pptx_changed")
+        first_prompt_event = self._next_type("sync_import_prompt_requested")
+        first_prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(first_prompt["requestId"], first_prompt_event["requestId"])
+        self._issue_import_approval(first_prompt)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        self.assertIn("First open snapshot import", self.qmd.read_text(encoding="utf-8"))
+
+        # The live/open PPTX still carries its old QMD body hash. A new saved
+        # snapshot must be refreshed before preflight and actual import.
+        self._save_pptx_body("Second open snapshot import.")
+        self._next("pptx_changed")
+        second_prompt_event = self._next_type("sync_import_prompt_requested")
+        second_prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(second_prompt["requestId"], second_prompt_event["requestId"])
+        self._issue_import_approval(second_prompt)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        imported = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Second open snapshot import", imported)
+        self.assertNotIn("QMD_CHANGED_SINCE_RENDER", imported)
+
+    def test_open_pptx_two_saves_before_approval_imports_latest_content_once(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        self._save_pptx_body("Intermediate save should not be imported.")
+        self._save_pptx_body("Latest save imported exactly once.")
+
+        self._next("pptx_changed")
+        prompt_event = self._next_type("sync_import_prompt_requested")
+        prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(prompt["requestId"], prompt_event["requestId"])
+        self._issue_import_approval(prompt)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+
+        imported = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Latest save imported exactly once", imported)
+        self.assertNotIn("Intermediate save should not be imported", imported)
+
     def test_open_pptx_byte_only_resave_advances_checkpoint_without_prompt(self):
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")
