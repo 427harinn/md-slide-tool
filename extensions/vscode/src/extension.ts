@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
   claimConflictNotification, ConflictRecord, isConflictNotificationChoice, shownConflictIdsForSession,
-  parseConflict, writeConflictResolution,
+  parseConflict, revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh, writeConflictResolution,
 } from "./conflict";
 
 type OpenDocumentState = { relativePath: string; isDirty: boolean; updatedAt: string };
@@ -127,10 +127,11 @@ async function scheduleEditorRefresh(document: vscode.TextDocument): Promise<voi
       return;
     }
     if (diskText === open.getText()) return;
-    if (vscode.window.activeTextEditor?.document.uri.toString() === open.uri.toString()) {
-      await vscode.commands.executeCommand("workbench.action.files.revert");
-      return;
-    }
+    const reverted = await revertChangedCleanEditorBuffer(
+      open.getText(), diskText, open.isDirty,
+      () => vscode.commands.executeCommand("workbench.action.files.revert", open.uri),
+    );
+    if (reverted || open.isDirty) return;
   }
 }
 
@@ -216,10 +217,9 @@ function openConflictPanel(projectDir: string, fileName: string, conflict: Confl
       await writeConflictResolution(stateDirectory(projectDir), conflict,
         message.choices as Record<string, "qmd" | "pptx">);
       panel.dispose();
-      const document = qmdDocuments(projectDir)[0];
-      if (document && vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()) {
-        void scheduleEditorRefresh(document);
-      }
+      const document = qmdDocuments(projectDir).find(candidate =>
+        path.basename(candidate.uri.fsPath) === fileName);
+      scheduleConflictEditorRefresh(document, target => { void scheduleEditorRefresh(target); });
       void vscode.window.showInformationMessage(`'${fileName}' の競合解決を watcher に送りました。`);
     } catch (error) {
       void vscode.window.showErrorMessage(`競合解決を書き込めませんでした: ${String(error)}`);

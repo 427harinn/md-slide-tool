@@ -5,7 +5,8 @@ const path = require("node:path");
 const test = require("node:test");
 const {
   claimConflictNotification, isConflictNotificationChoice,
-  parseConflict, shownConflictIdsForSession, writeConflictResolution,
+  parseConflict, revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh,
+  shownConflictIdsForSession, writeConflictResolution,
 } = require("../out/conflict.js");
 
 const sample = {
@@ -18,6 +19,24 @@ const sample = {
 test("parses a conflict record and rejects malformed slides", () => {
   assert.deepEqual(parseConflict(JSON.stringify(sample)), sample);
   assert.throws(() => parseConflict(JSON.stringify({ ...sample, slides: [{ slideId: "slide-1" }] })));
+});
+
+test("editor refresh invokes revert only for changed clean buffer", async () => {
+  let reverts = 0;
+  const revert = async () => { reverts += 1; };
+  assert.equal(await revertChangedCleanEditorBuffer("old buffer", "new disk", false, revert), true);
+  assert.equal(reverts, 1);
+  assert.equal(await revertChangedCleanEditorBuffer("old buffer", "new disk", true, revert), false);
+  assert.equal(await revertChangedCleanEditorBuffer("same", "same", false, revert), false);
+  assert.equal(reverts, 1);
+});
+
+test("conflict apply schedules refresh for its matching open QMD", () => {
+  const target = { fileName: "deck.qmd" };
+  const scheduled = [];
+  assert.equal(scheduleConflictEditorRefresh(target, document => scheduled.push(document)), true);
+  assert.deepEqual(scheduled, [target]);
+  assert.equal(scheduleConflictEditorRefresh(undefined, document => scheduled.push(document)), false);
 });
 
 test("writes only the selected resolution with a matching conflict ID", async () => {

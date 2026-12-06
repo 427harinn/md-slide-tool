@@ -21,6 +21,24 @@ export type ConflictResolution = {
   choices: Record<string, "qmd" | "pptx">;
 };
 
+export function shouldRevertEditorBuffer(bufferText: string, diskText: string, isDirty: boolean): boolean {
+  return !isDirty && bufferText !== diskText;
+}
+
+export async function revertChangedCleanEditorBuffer(bufferText: string, diskText: string, isDirty: boolean,
+  revert: () => PromiseLike<unknown>): Promise<boolean> {
+  if (!shouldRevertEditorBuffer(bufferText, diskText, isDirty)) return false;
+  await revert();
+  return true;
+}
+
+export function scheduleConflictEditorRefresh<T>(document: T | undefined,
+  schedule: (target: T) => void): boolean {
+  if (document === undefined) return false;
+  schedule(document);
+  return true;
+}
+
 export function claimConflictNotification(conflictId: string, acknowledgedIds: readonly string[],
   shownThisSession: Set<string>): boolean {
   if (acknowledgedIds.includes(conflictId) || shownThisSession.has(conflictId)) return false;

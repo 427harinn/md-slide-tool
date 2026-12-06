@@ -244,4 +244,6 @@ VS Code 拡張は既存の5秒ポーリングで conflict.json を読み、`conf
 
 watcher は現在の `conflictId` と一致する選択だけを受け入れる。選んだ側の QMD セクションと assets / 参照画像を組み立て、M3 の回復可能 transaction 内で QMD、assets、checkpoint、pending-render marker、競合ファイルを更新する。適用前の読み取り・検証・transaction が失敗した場合は同期ファイルと checkpoint を変えず、`sync_failed`（`phase: "conflict_resolution"`）を出して競合を残す。適用できたら `sync_conflict_resolved` を出す。
 
+VS Code 拡張は Apply の成功後、該当 QMD の既存 editor refresh を開始する。watcher によるディスク更新後、エディタが clean でディスクと内容が異なる場合だけ既存の revert 経路で再読み込みする。再度 dirty になった場合は再読み込みを中止し、古い buffer で解決結果を上書きしない。
+
 PPTX が閉じていれば watcher は pending-render 経由で再 render する。PPTX が開いていれば開いたファイルを上書きせず、解決済み QMD と checkpoint だけを更新する。`pending-render/<document-id>` は watcher が `in_sync` を維持するため、M5a の内容再判定で競合へ戻らない。PPTX の lock が消えた後に既存 T-427 の遅延 render が一度動き、PowerPoint 側へ反映する。
