@@ -17,11 +17,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m3_core import new_document_id, valid_document_id, read_custom_properties, split_front_matter
+from m3_core import (new_document_id, valid_document_id, read_custom_properties, split_front_matter,
+                     qmd_body_sha256, write_custom_properties)
+from m3_content import (
+    _qmd_import_content, content_hash_from_bytes,
+    front_matter_hash_from_bytes, normalized_assets_bytes, read_content_inputs,
+)
 from m3_transaction import _atomic_lock, bootstrap_key, recover_transactions, recover_bootstrap_transactions
 from m3_checkpoint import (
     checkpoint_bytes, checkpoint_path, compare_checkpoint, fingerprint_bytes,
-    fingerprint_paths, load_checkpoint,
+    fingerprint_paths, load_checkpoint, sha256_bytes,
 )
 from pptx import Presentation
 
@@ -99,114 +104,6 @@ def remove_open_pptx_snapshot(snapshot: Path | None) -> None:
         shutil.rmtree(snapshot.parent, ignore_errors=True)
 
 
-def _normalize_import_ast(ast: dict) -> dict:
-    """Merge Pandoc's spaced image attribute spelling into its Image node."""
-    attribute_pattern = re.compile(r'^\{element-id="([^"{}]+)"\}$')
-
-    def inline_literal(node) -> str | None:
-        if not isinstance(node, dict):
-            return None
-        if node.get("t") == "Str" and isinstance(node.get("c"), str):
-            return node["c"]
-        if node.get("t") == "Quoted":
-            quoted = node.get("c")
-            if (isinstance(quoted, list) and len(quoted) == 2
-                    and quoted[0] == {"t": "DoubleQuote"}
-                    and isinstance(quoted[1], list)):
-                parts = []
-                for child in quoted[1]:
-                    if not isinstance(child, dict) or child.get("t") != "Str" \
-                            or not isinstance(child.get("c"), str):
-                        return None
-                    parts.append(child["c"])
-                return '"' + "".join(parts) + '"'
-        return None
-
-    def visit(value):
-        if isinstance(value, list):
-            index = 0
-            while index + 2 < len(value):
-                image = value[index]
-                separator = value[index + 1]
-                element_id = None
-                remove_count = 0
-                if (isinstance(image, dict) and image.get("t") == "Image"
-                        and isinstance(image.get("c"), list) and len(image["c"]) == 3
-                        and isinstance(separator, dict) and separator.get("t") == "Space"):
-                    marker_text = ""
-                    token_count = 0
-                    for token in value[index + 2:index + 10]:
-                        literal = inline_literal(token)
-                        if literal is None:
-                            break
-                        marker_text += literal
-                        token_count += 1
-                        match = attribute_pattern.fullmatch(marker_text)
-                        if match:
-                            element_id = match.group(1)
-                            remove_count = token_count + 1  # separator plus marker tokens
-                            break
-                        if len(marker_text) > 80 or "}" in marker_text:
-                            break
-                if element_id:
-                    image_attributes, _alt, target = image["c"]
-                    if (isinstance(image_attributes, list) and len(image_attributes) == 3
-                            and isinstance(image_attributes[2], list)
-                            and isinstance(target, list) and len(target) == 2
-                            and not any(item[0] == "element-id"
-                                        for item in image_attributes[2]
-                                        if isinstance(item, list) and item)):
-                        image_attributes[2].append(["element-id", element_id])
-                        if target[1] in ("fig:", "#fig:"):
-                            target[1] = ""
-                        del value[index + 1:index + 1 + remove_count]
-                        continue
-                index += 1
-            for child in value:
-                visit(child)
-        elif isinstance(value, dict):
-            if value.get("t") == "Image" and isinstance(value.get("c"), list) \
-                    and len(value["c"]) == 3:
-                image_attributes, _alt, target = value["c"]
-                has_element_id = (
-                    isinstance(image_attributes, list) and len(image_attributes) == 3
-                    and isinstance(image_attributes[2], list)
-                    and any(isinstance(item, list) and len(item) == 2
-                            and item[0] == "element-id" and item[1]
-                            for item in image_attributes[2])
-                )
-                if (has_element_id and isinstance(target, list) and len(target) == 2
-                        and target[1] in ("fig:", "#fig:")):
-                    target[1] = ""
-            for child in value.values():
-                visit(child)
-
-    visit(ast)
-    return ast
-
-
-def _qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
-    """Return front matter and a canonical Markdown AST (or exact body fallback)."""
-    front, body = split_front_matter(raw)
-    pandoc = shutil.which("pandoc")
-    if pandoc:
-        try:
-            parsed = subprocess.run(
-                [pandoc, "--from=markdown+header_attributes+link_attributes", "--to=json"],
-                input=body,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-            )
-            if parsed.returncode == 0:
-                ast = _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
-                return front, json.dumps(
-                    ast, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-                ).encode("utf-8")
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            pass
-    # A missing or unusable parser must never turn a real difference into a
-    # silent checkpoint advance. Exact comparison may prompt on formatting-only
-    # changes, which is the safe fallback.
-    return front, body
 
 
 def pending_normalization_path(project_dir: Path, document_id: str) -> Path:
@@ -221,7 +118,8 @@ def clear_pending_normalization(project_dir: Path, document_id: str) -> None:
 
 
 def preflight_snapshot_import(snapshot: Path, qmd: Path,
-                              work_dir: Path) -> tuple[bytes, bytes, dict[str, bytes]]:
+                              work_dir: Path,
+                              allow_stale_qmd: bool = False) -> tuple[bytes, bytes, dict[str, bytes]]:
     """Run a real import in an isolated workspace and return candidate QMD/assets."""
     with tempfile.TemporaryDirectory(prefix="pptx-import-preview-", dir=work_dir) as temp_name:
         trial_dir = Path(temp_name)
@@ -234,6 +132,12 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
             shutil.copy2(assets, trial_assets)
         _copy_import_assets_for_trial(qmd, trial_dir)
         shutil.copy2(snapshot, trial_pptx)
+        if allow_stale_qmd:
+            # Trial-only: permit inspection against current QMD while keeping
+            # the real PPTX and the actual import guard untouched.
+            write_custom_properties(trial_pptx, {
+                "md-slide-tool.qmd-body-sha256": qmd_body_sha256(trial_qmd.read_bytes()),
+            })
         importer = Path(__file__).resolve().parent / "import-pptx.py"
         result = subprocess.run(
             [sys.executable, str(importer), "--pptx", str(trial_pptx),
@@ -261,22 +165,159 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
 
 def advance_snapshot_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
                                 snapshot: Path, assets: Path, document_id: str,
-                                expected_qmd: str | None,
-                                expected_assets: str | None) -> bool:
-    """Advance only the checkpoint, provided QMD/assets still match preflight."""
+                                expected_fingerprints: dict[str, str | None]) -> bool:
+    """Advance a snapshot checkpoint only for the exact locked file/image state."""
     lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
     with _atomic_lock(lock_path):
-        current = fingerprint_paths(qmd, pptx, assets)
-        if current["qmd"] != expected_qmd or current["assets"] != expected_assets:
+        if fingerprint_paths(qmd, pptx, assets) != expected_fingerprints:
             return False
+        qmd_bytes, assets_bytes, image_bytes = read_content_inputs(qmd, assets)
+        pptx_bytes = pptx.read_bytes()
+        snapshot_bytes = snapshot.read_bytes()
+        if (sha256_bytes(pptx_bytes) != expected_fingerprints["pptx"]
+                or snapshot_bytes != pptx_bytes):
+            return False
+        content_hash = content_hash_from_bytes(qmd_bytes, assets_bytes, image_bytes)
+        front_hash = front_matter_hash_from_bytes(qmd_bytes)
         data = checkpoint_bytes(document_id, "import", fingerprint_bytes(
-            qmd.read_bytes(), snapshot.read_bytes(), assets.read_bytes(),
-        ))
+            qmd_bytes, snapshot_bytes, assets_bytes,
+        ), content_hash, front_hash)
+
+        def state_is_unchanged() -> bool:
+            try:
+                qmd_now, assets_now, images_now = read_content_inputs(qmd, assets)
+                return (
+                    qmd_now == qmd_bytes and assets_now == assets_bytes
+                    and images_now == image_bytes
+                    and pptx.read_bytes() == pptx_bytes
+                    and snapshot.read_bytes() == snapshot_bytes
+                    and fingerprint_paths(qmd, pptx, assets) == expected_fingerprints
+                )
+            except (OSError, ValueError):
+                return False
+
         target = checkpoint_path(project_dir, document_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         temp_path = target.parent / f".{target.name}.{uuid.uuid4()}.tmp"
         try:
             temp_path.write_bytes(data)
+            if not state_is_unchanged():
+                return False
+            os.replace(temp_path, target)
+        finally:
+            try:
+                temp_path.unlink()
+            except FileNotFoundError:
+                pass
+    return True
+
+
+def recheck_conflict_content(project_dir: Path, qmd: Path, pptx: Path,
+                             assets: Path, document_id: str, record: dict,
+                             fingerprints: dict[str, str | None]) -> str | None:
+    """Return a safe content-level classification, or None to preserve conflict."""
+    baseline = record.get("contentHash")
+    baseline_front_hash = record.get("frontMatterHash")
+    if not isinstance(baseline, str) or not isinstance(baseline_front_hash, str):
+        return None
+    work_dir = sync_state_dir(project_dir) / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = None
+    try:
+        import_source = pptx
+        if fingerprint_paths(qmd, pptx, assets) != fingerprints:
+            return None
+        qmd_bytes, assets_bytes, image_bytes = read_content_inputs(qmd, assets)
+        if fingerprint_paths(qmd, pptx, assets) != fingerprints:
+            return None
+
+        def captured_inputs_are_current() -> bool:
+            try:
+                if fingerprint_paths(qmd, pptx, assets) != fingerprints:
+                    return False
+                current_inputs = read_content_inputs(qmd, assets)
+                return (current_inputs == (qmd_bytes, assets_bytes, image_bytes)
+                        and fingerprint_paths(qmd, pptx, assets) == fingerprints)
+            except (OSError, ValueError):
+                return False
+
+        if pptx.with_name("~$" + pptx.name).exists():
+            snapshot = capture_open_pptx_snapshot(pptx, work_dir)
+            if snapshot is None:
+                return None
+            import_source = snapshot
+        candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+            import_source, qmd, work_dir, allow_stale_qmd=True,
+        )
+        if not captured_inputs_are_current():
+            return None
+        qmd_hash = content_hash_from_bytes(qmd_bytes, assets_bytes, image_bytes)
+        pptx_hash = content_hash_from_bytes(
+            candidate_qmd, candidate_assets, candidate_images,
+            front_matter_hash=baseline_front_hash,
+        )
+        if not captured_inputs_are_current():
+            return None
+        qmd_changed = qmd_hash != baseline
+        pptx_changed = pptx_hash != baseline
+        if not pptx_changed and qmd_changed:
+            return "qmd_changed"
+        if not qmd_changed and pptx_changed:
+            return "pptx_changed"
+        if qmd_changed and pptx_changed and qmd_hash == pptx_hash:
+            if sync_pause_path(project_dir).exists():
+                return None
+            if advance_content_checkpoint(project_dir, qmd, pptx, assets, document_id,
+                                         record, fingerprints, qmd_hash):
+                return "in_sync"
+        return None
+    except Exception:
+        # Parsing, trial import, or content hashing uncertainty keeps the safe conflict.
+        return None
+    finally:
+        remove_open_pptx_snapshot(snapshot)
+
+
+def advance_content_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
+                               assets: Path, document_id: str, record: dict,
+                               expected_fingerprints: dict[str, str | None],
+                               content_hash: str) -> bool:
+    """Atomically checkpoint a pair proven to have identical current content."""
+    lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+    with _atomic_lock(lock_path):
+        if fingerprint_paths(qmd, pptx, assets) != expected_fingerprints:
+            return False
+        if sync_pause_path(project_dir).exists():
+            return False
+        qmd_bytes, assets_bytes, image_bytes = read_content_inputs(qmd, assets)
+        pptx_bytes = pptx.read_bytes()
+        verified_hash = content_hash_from_bytes(qmd_bytes, assets_bytes, image_bytes)
+        front_hash = front_matter_hash_from_bytes(qmd_bytes)
+        if verified_hash != content_hash:
+            return False
+        data = checkpoint_bytes(document_id, record["operation"],
+                                fingerprint_bytes(qmd_bytes, pptx_bytes, assets_bytes),
+                                verified_hash, front_hash)
+
+        def state_is_unchanged() -> bool:
+            try:
+                qmd_now, assets_now, images_now = read_content_inputs(qmd, assets)
+                return (
+                    qmd_now == qmd_bytes and assets_now == assets_bytes
+                    and images_now == image_bytes and pptx.read_bytes() == pptx_bytes
+                    and fingerprint_paths(qmd, pptx, assets) == expected_fingerprints
+                    and not sync_pause_path(project_dir).exists()
+                )
+            except (OSError, ValueError):
+                return False
+
+        target = checkpoint_path(project_dir, document_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = target.parent / f".{target.name}.{uuid.uuid4()}.tmp"
+        try:
+            temp_path.write_bytes(data)
+            if not state_is_unchanged():
+                return False
             os.replace(temp_path, target)
         finally:
             try:
@@ -678,6 +719,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     qmd_open_blocked_episode = None
     qmd_prompt_request_id = None
     conflict_episode_active = False
+    content_recheck_cache = None
+    conflict_resolved_event_episode = None
     attempted_sync_qmd = None
     attempted_sync_pptx = None
     attempted_pending_render = None
@@ -766,15 +809,40 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     result = compare_checkpoint(record, current)
                     status = result["status"]
                     fingerprints = current
+                    byte_status = status
+                    was_byte_conflict = byte_status == "conflict"
+                    if sync and was_byte_conflict:
+                        sync_state.observe(byte_status, fingerprints)
+                    byte_conflict_stable = sync and was_byte_conflict and sync_state.last_state == (
+                        byte_status, tuple(sorted(fingerprints.items()))
+                    )
+                    reclassified = False
+                    if (byte_conflict_stable and record is not None
+                            and record.get("contentHash") and record.get("frontMatterHash")):
+                        recheck_key = tuple(sorted(fingerprints.items()))
+                        if content_recheck_cache is None or content_recheck_cache[0] != recheck_key:
+                            content_recheck_cache = (
+                                recheck_key,
+                                recheck_conflict_content(project_dir, qmd, pptx, assets,
+                                                         document_id, record, fingerprints),
+                            )
+                        content_status = content_recheck_cache[1]
+                        if content_status is not None:
+                            status = content_status
+                            result = {**result, "status": status}
+                            reclassified = True
+                    elif not was_byte_conflict:
+                        content_recheck_cache = None
                     publish_sync_state(status)
                     is_sync_paused = sync and sync_pause_path(project_dir).exists()
                     if not is_sync_paused:
                         paused_event_keys.clear()
 
-                    if sync:
+                    if sync and not was_byte_conflict:
                         sync_state.observe(status, fingerprints)
-                    sync_is_stable = sync and sync_state.last_state == (
-                        status, tuple(sorted(fingerprints.items()))
+                    sync_is_stable = (
+                        byte_conflict_stable if was_byte_conflict else
+                        sync and sync_state.last_state == (status, tuple(sorted(fingerprints.items())))
                     )
                     current_episode = (status, tuple(sorted(fingerprints.items())))
                     if is_sync_paused and qmd_open_blocked_episode is not None:
@@ -796,6 +864,13 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         import_prompt_episode = None
                         import_prompt_request_id = None
                         import_prompt_write_failed_episode = None
+                    if sync_is_stable and reclassified:
+                        resolved_episode = (tuple(sorted(fingerprints.items())), status)
+                        if conflict_resolved_event_episode != resolved_episode:
+                            emit_sync_event("sync_conflict_resolved", status, result,
+                                            resolved_judgment=status)
+                            conflict_resolved_event_episode = resolved_episode
+                        conflict_episode_active = False
                     if sync_is_stable and status == "conflict" and not conflict_episode_active:
                         changed_sides = []
                         if not result["matches"]["qmd"] or not result["matches"]["assets"]:
@@ -983,10 +1058,9 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                                 try:
                                                     advanced = advance_snapshot_checkpoint(
                                                         project_dir, qmd, pptx, snapshot, assets,
-                                                        document_id, fingerprints["qmd"],
-                                                        fingerprints["assets"],
+                                                        document_id, fingerprints,
                                                     )
-                                                except (OSError, ValueError) as exc:
+                                                except (OSError, ValueError, RuntimeError) as exc:
                                                     emit_sync_event(
                                                         "sync_failed", status, result,
                                                         phase="checkpoint", reason=str(exc),
