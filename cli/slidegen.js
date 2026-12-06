@@ -275,6 +275,38 @@ program
         });
     });
 
+for (const [commandName, actionName] of [["pause", "pause"], ["resume", "resume"]]) {
+    program
+        .command(commandName)
+        .description(commandName === "pause" ? "自動同期を一時停止する" : "自動同期を再開する")
+        .argument("<file>", "M3-managed PPTXまたは対応するQMDファイル")
+        .action(async (file) => {
+            const absolutePath = path.resolve(file);
+            if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
+                console.error(`Error: input file not found: ${absolutePath}`);
+                process.exitCode = 1;
+                return;
+            }
+            if (![".qmd", ".pptx"].includes(path.extname(absolutePath).toLowerCase())) {
+                console.error("Error: input must be a .qmd or .pptx file");
+                process.exitCode = 1;
+                return;
+            }
+            const entryPath = path.join(rootDir, "scripts", "m3_entry.py");
+            process.exitCode = await new Promise((resolve) => {
+                const child = spawn(pythonCommand, [entryPath, actionName, absolutePath], {
+                    stdio: "inherit",
+                    shell: false,
+                });
+                child.once("error", (error) => {
+                    console.error(`Error: failed to start ${commandName} command: ${error.message}`);
+                    resolve(1);
+                });
+                child.once("close", (code, signal) => resolve(signal ? 1 : (code ?? 1)));
+            });
+        });
+}
+
 program
     .command("watch")
     .description("managed PPTX/QMD pairをpollingで監視し、安定した状態遷移をJSON Linesで出力する")

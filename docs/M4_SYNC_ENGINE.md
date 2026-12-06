@@ -64,6 +64,12 @@ T-418 では安定した `pptx_changed` も自動同期する。隣接する `~$
 
 同期イベントは通常の judgment イベントと区別するため `type` を含む。開始・成功は `sync_started` / `sync_succeeded`、失敗は `sync_failed` とし、失敗には `reason` を含める。イベントには `timestamp`、`target`、`judgment`、`matches` も含む。render/import の標準出力は標準エラーへ流し、標準出力を JSON Lines のまま保つ。成功時は既存 transaction がチェックポイントを更新し、watch は `in_sync` への judgment 遷移を通知する。失敗した変更 fingerprint では再試行せず、次に別の安定変更が観測された時だけ再度試行する。
 
+T-420 では同期停止をプロジェクト単位の `.md-slide-tool/sync-paused` マーカーで表す。`slidegen pause <file.qmd|file.pptx>` はマーカーを作り、すでにある場合も正常終了する。`slidegen resume <file.qmd|file.pptx>` はマーカーを削除し、存在しない場合も正常終了する。どちらもプロジェクトの `.md-slide-tool/` を使い、対象ドキュメントが複数あればすべての `watch --sync` に適用される。
+
+`slidegen status <file.qmd|file.pptx>` は既存のチェックポイント分類とファイル一致内訳に加え、`Sync: paused` または `Sync: active` を表示する。`watch --sync` は停止中もポーリング、安定判定、通常の judgment、`sync_conflict` を続ける。安定した `qmd_changed` / `pptx_changed` は同期せず、`type: "sync_paused"` と保留中の `judgment` / `matches` を JSON Lines で出す。同じ停止中の同一 judgment・fingerprint では一度だけ通知する。マーカーを削除すると、watch は現在状態を再評価して保留中の変更を通常の同期経路で処理する。watch 起動時からマーカーがある場合も同じである。停止中の conflict 処理は通常時と同じで、自動同期しない。
+
+この一時停止は保存時刻によるスケジュールではなく、VS Code UI とも連携しない。QMD の open-dirty 検出は引き続き別 gate であり、この変更では保証しない。
+
 render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTransaction` にチェックポイントを最後の操作としてstageする。出力とチェックポイントは同じcommit/recovery境界で確定し、commit失敗時は同じtransactionでrollbackされる。初回チェックポイントはrenderまたはimport成功時にのみ作成する。本文を複製しない原則は維持する。比較対象となる要素の具体的な線引きは未確定であり、M3 が扱える要素に限定する方針のもとで後続設計に委ねる。
 
 ## 両側変更時の扱い
