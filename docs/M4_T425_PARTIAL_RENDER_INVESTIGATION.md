@@ -82,7 +82,7 @@ Pandoc の `--slide-level` はどの見出しレベルをスライド境界に�
 - **python-pptx で開く**：PASS。基準、候補、差し替え後、media を欠く対照版はいずれも開けた。
 - **枚数と順序**：PASS。同じ5枚の並びを維持。
 - **stable slide ID**：PASS。差し替え後は全5枚の slide ID と順序が基準 deck と一致し、2枚目のテキストだけが候補の内容になった。
-- **element ID / assets**：PASS。基準と候補は同じ document ID と image element ID を持ち、更新した assets と PPTX の対応を維持した。
+- **element ID / assets**：PASS。基準・候補の document ID と assets の element ID が一致し、差し替え後 PPTX の picture shape 名にも同じ element ID が残った。`assets.json` を正式 PPTX と同時に transaction publish する動作は未検証。
 - **メディアを含むスライド**：条件付き PASS。画像 slide の XML、relationship、参照先 media part を一緒に差し替えれば新しい画像が入る。media part を差し替えない対照版も PPTX としては開いたが、画像データは旧版のままだった。
 - **layout / master**：この実験では同じ `reference-doc` と同じスライド構成を使い、slideLayout への relationship が一致し、既存 layout / master part をそのまま参照できた。異なるテンプレートやレイアウト選択を含む場合は未検証。
 
