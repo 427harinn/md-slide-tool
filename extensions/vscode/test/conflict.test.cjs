@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const {
   claimConflictNotification, isConflictNotificationChoice,
-  parseConflict, writeConflictResolution,
+  parseConflict, shownConflictIdsForSession, writeConflictResolution,
 } = require("../out/conflict.js");
 
 const sample = {
@@ -45,4 +45,13 @@ test("retries dismissed notifications after reload but suppresses repeats in thi
   // A reload creates a fresh session set. Only an explicit choice persists.
   assert.equal(claimConflictNotification("episode-1", [], new Set()), true);
   assert.equal(claimConflictNotification("episode-1", ["episode-1"], new Set()), false);
+});
+
+test("keeps shown IDs for the extension-host session after project state is recreated", () => {
+  const firstState = shownConflictIdsForSession("/project");
+  assert.equal(claimConflictNotification("episode-1", [], firstState), true);
+
+  // ProjectState may be disposed when all QMD editors close; the session set survives.
+  assert.equal(claimConflictNotification("episode-1", [], shownConflictIdsForSession("/project")), false);
+  assert.notEqual(shownConflictIdsForSession("/other-project"), firstState);
 });

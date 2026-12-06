@@ -3,7 +3,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
-  claimConflictNotification, ConflictRecord, isConflictNotificationChoice,
+  claimConflictNotification, ConflictRecord, isConflictNotificationChoice, shownConflictIdsForSession,
   parseConflict, writeConflictResolution,
 } from "./conflict";
 
@@ -16,7 +16,6 @@ type ProjectState = {
   statusItem: vscode.StatusBarItem;
   promptBusy: boolean;
   conflictBusy: boolean;
-  shownConflictIds: Set<string>;
 };
 
 const states = new Map<string, ProjectState>();
@@ -248,10 +247,9 @@ async function handleConflict(projectDir: string, context: vscode.ExtensionConte
     // choice, so its IDs may describe toasts that were never seen.
     const storedIds = context.globalState.get<unknown>("acknowledgedConflictIds", []);
     const ids = Array.isArray(storedIds) ? storedIds.filter((id): id is string => typeof id === "string") : [];
-    if (!claimConflictNotification(conflict.conflictId, ids, state.shownConflictIds)) return;
+    if (!claimConflictNotification(conflict.conflictId, ids, shownConflictIdsForSession(projectDir))) return;
     // Suppress duplicate watcher events only for this extension-host session.
     // Persist an acknowledgement only after an explicit button choice.
-    state.shownConflictIds.add(conflict.conflictId);
     const fileName = path.basename(qmdDocuments(projectDir)[0]?.uri.fsPath ?? projectDir);
     const answer = await vscode.window.showWarningMessage(
       `'${fileName}' に競合があります。差分を確認して解決しますか？`, "差分を見る", "後で",
@@ -309,7 +307,6 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
     statusItem: item,
     promptBusy: false,
     conflictBusy: false,
-    shownConflictIds: new Set<string>(),
   };
   states.set(projectDir, state);
   watcher.onDidCreate(() => { void handlePrompt(projectDir); });

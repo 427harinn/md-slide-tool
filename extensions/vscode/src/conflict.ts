@@ -28,6 +28,17 @@ export function claimConflictNotification(conflictId: string, acknowledgedIds: r
   return true;
 }
 
+const shownConflictIdsByProject = new Map<string, Set<string>>();
+
+export function shownConflictIdsForSession(projectDir: string): Set<string> {
+  let ids = shownConflictIdsByProject.get(projectDir);
+  if (!ids) {
+    ids = new Set<string>();
+    shownConflictIdsByProject.set(projectDir, ids);
+  }
+  return ids;
+}
+
 export function isConflictNotificationChoice(answer: string | undefined): boolean {
   return answer === "差分を見る" || answer === "後で";
 }
