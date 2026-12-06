@@ -95,3 +95,9 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **やること**：`reopen-prompt.json` の episode 単位発行・状態変化時の掃除・警告のみの書込失敗、ヘルパーの prompt / approval 処理、承認後の再オープンを実装する。`pptx_changed`、conflict、pause 中には prompt を出さない。
 - **自動検証**：Dev Container `npm test` は 90 件 PASS。`tests/test_sync_watch.py` で blocked prompt の一度だけの発行、解除時の消費、PPTX 起点での非発行、prompt 書込失敗時に同期が継続することを確認した。Windows PowerShell 5.1 の `PSParser.Tokenize` は PASS。期限切れ・ロック無し prompt はどちらもダイアログなしで消費され、承認ファイルを作らないことを実機 smoke で確認した。prompt 書込失敗テストは、同期成功後に既存フローが発行する `sync_reopen_requested` を待つよう期待イベントを補正した。
 - **未実施事項**：ダイアログ表示と COM の保存・クローズは実機で未確認。独立レビューでは basename による presentation 照合のため、別フォルダーにある同名 PPTX を誤認する可能性が指摘された。今回の修正範囲外としてコードは変更せず、要確認事項として報告する。
+
+### T-425: 部分 render による同期の時差短縮調査
+
+- **状態**：調査・記録済み（2026-12-06）。結果は [`docs/M4_T425_PARTIAL_RENDER_INVESTIGATION.md`](../docs/M4_T425_PARTIAL_RENDER_INVESTIGATION.md)。1 / 5 / 20 枚の全体 render 中央値は約1.43 / 1.48 / 1.52秒。Quarto / Pandoc に公式のスライド単位 render 指定は見つからず、限定条件の PPTX package part 差し替え実験は成立したが、本番導入の短縮効果は確認できず見送りを推奨する。
+- **やったこと**：Dev Container の使い捨て `/tmp` fixture で render を計測し、stable slide ID による差し替え、media / relationship / assets / layout 参照を検証した。実験スクリプトはリポジトリに残していない。本体コードは変更していない。
+- **次の候補**：T-426 として、ホストヘルパーの2秒ポーリングを500ミリ秒にした際の end-to-end 遅延と CPU / I/O を測定する。
