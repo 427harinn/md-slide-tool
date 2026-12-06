@@ -1207,7 +1207,7 @@ prs.save(path)
         self.assertEqual(advanced_checkpoint["frontMatterHash"],
                          front_matter_hash_from_bytes(self.qmd.read_bytes()))
 
-    def test_snapshot_checkpoint_hash_failure_keeps_watch_alive_and_writes_nothing(self):
+    def test_snapshot_checkpoint_hash_failure_writes_legacy_checkpoint(self):
         self.assertTrue(hasattr(self, "fake_pandoc"))
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")
@@ -1226,22 +1226,16 @@ prs.save(path)
         self.assertNotEqual(after_save, before_pptx)
 
         self._next("pptx_changed")
-        failed = self._next_type("sync_failed")
-        self.assertEqual(failed["phase"], "checkpoint")
+        advanced = self._next_type("sync_checkpoint_advanced")
+        self.assertEqual(advanced["judgment"], "pptx_changed")
         self.assertTrue(self.process.poll() is None, "watch must survive content-hash failure")
         self.assertEqual(self.qmd.read_bytes(), before_qmd)
         self.assertEqual(self.assets.read_bytes(), before_assets)
-        self.assertEqual(self.checkpoint.read_bytes(), before_checkpoint)
         self.assertEqual(self.pptx.read_bytes(), after_save)
-
-        self.fake_pandoc.unlink()
-        self._next_type("sync_checkpoint_advanced")
         self._next("in_sync")
         advanced_checkpoint = json.loads(self.checkpoint.read_text(encoding="utf-8"))
-        self.assertEqual(advanced_checkpoint["contentHash"],
-                         content_hash_for_files(self.qmd, self.assets))
-        self.assertEqual(advanced_checkpoint["frontMatterHash"],
-                         front_matter_hash_from_bytes(self.qmd.read_bytes()))
+        self.assertNotIn("contentHash", advanced_checkpoint)
+        self.assertNotIn("frontMatterHash", advanced_checkpoint)
         self.assertEqual(self.pptx.read_bytes(), after_save)
         self.assertNotEqual(self.checkpoint.read_bytes(), before_checkpoint)
         self.assertEqual(json.loads(self.checkpoint.read_text(encoding="utf-8"))["fingerprints"]["pptx"],

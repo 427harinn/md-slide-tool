@@ -21,7 +21,8 @@ from m3_core import (new_document_id, valid_document_id, read_custom_properties,
                      qmd_body_sha256, write_custom_properties)
 from m3_content import (
     _qmd_import_content, content_hash_from_bytes,
-    front_matter_hash_from_bytes, normalized_assets_bytes, read_content_inputs,
+    checkpoint_content_hashes_or_legacy, front_matter_hash_from_bytes,
+    normalized_assets_bytes, read_content_inputs,
 )
 from m3_transaction import _atomic_lock, bootstrap_key, recover_transactions, recover_bootstrap_transactions
 from m3_transaction import FileTransaction
@@ -481,8 +482,7 @@ def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: 
         current_qmd, candidate_qmd, current_assets, candidate_assets,
         current_images, candidate_images, choices, document_id,
     )
-    content_hash = content_hash_from_bytes(qmd_out, assets_out, images_out)
-    front_hash = front_matter_hash_from_bytes(qmd_out)
+    content_hash, front_hash = checkpoint_content_hashes_or_legacy(qmd_out, assets_out, images_out)
     lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
     with _atomic_lock(lock_path):
         try:
@@ -538,8 +538,9 @@ def advance_snapshot_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
         if (sha256_bytes(pptx_bytes) != expected_fingerprints["pptx"]
                 or snapshot_bytes != pptx_bytes):
             return False
-        content_hash = content_hash_from_bytes(qmd_bytes, assets_bytes, image_bytes)
-        front_hash = front_matter_hash_from_bytes(qmd_bytes)
+        content_hash, front_hash = checkpoint_content_hashes_or_legacy(
+            qmd_bytes, assets_bytes, image_bytes,
+        )
         data = checkpoint_bytes(document_id, "import", fingerprint_bytes(
             qmd_bytes, snapshot_bytes, assets_bytes,
         ), content_hash, front_hash)

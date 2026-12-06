@@ -21,7 +21,7 @@ from m3_core import (
 )
 from m3_transaction import FileTransaction
 from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path
-from m3_content import content_hash_from_bytes, front_matter_hash_from_bytes
+from m3_content import checkpoint_content_hashes_or_legacy
 
 from pptx import Presentation
 
@@ -356,10 +356,12 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
             imported_images[image_path] = extracted_writes[staged_path]
         elif staged_path.is_file():
             imported_images[image_path] = staged_path.read_bytes()
-    content_hash = content_hash_from_bytes(new_qmd, new_assets_bytes, imported_images)
+    content_hash, front_hash = checkpoint_content_hashes_or_legacy(
+        new_qmd, new_assets_bytes, imported_images,
+    )
     tx.stage(checkpoint_path(qmd_path.parent, document_id), checkpoint_bytes(
         document_id, "import", fingerprint_bytes(new_qmd, checkpoint_pptx, new_assets_bytes),
-        content_hash, front_matter_hash_from_bytes(new_qmd)))
+        content_hash, front_hash))
     if defer_render:
         pending = qmd_path.parent / ".md-slide-tool" / "pending-render" / document_id
         tx.stage(pending, b"\n")
