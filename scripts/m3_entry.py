@@ -344,12 +344,15 @@ def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
 def create_conflict_record(project_dir: Path, qmd: Path, pptx: Path,
                            current_images: dict[str, bytes],
                            candidate_qmd: bytes, candidate_assets: bytes,
-                           candidate_images: dict[str, bytes]) -> dict:
+                           candidate_images: dict[str, bytes],
+                           excluded_slide_ids: set[str] | None = None) -> dict:
     current_assets = assets_path(qmd).read_bytes()
     slides = build_conflict_slides(qmd.read_bytes(), candidate_qmd,
                                    current_assets, candidate_assets,
                                    current_images, candidate_images,
                                    json.loads(assets_path(qmd).read_text(encoding="utf-8")).get("documentId", ""))
+    if excluded_slide_ids:
+        slides = [slide for slide in slides if slide["slideId"] not in excluded_slide_ids]
     conflict_path = sync_state_dir(project_dir) / "conflict.json"
     try:
         previous = json.loads(conflict_path.read_text(encoding="utf-8"))
@@ -361,6 +364,193 @@ def create_conflict_record(project_dir: Path, qmd: Path, pptx: Path,
     record = {"conflictId": str(uuid.uuid4()), "detectedAt": utc_timestamp(), "slides": slides}
     atomic_write_json(conflict_path, record, "conflict")
     return record
+
+
+def create_buffer_diff_record(project_dir: Path, qmd: Path, buffer_text: bytes,
+                              buffer_updated_at: str, pptx_fingerprint: str,
+                              candidate_qmd: bytes, candidate_assets: bytes,
+                              candidate_images: dict[str, bytes]) -> dict:
+    """Persist a comparison using the unsaved VS Code buffer as the QMD side."""
+    document_id = json.loads(assets_path(qmd).read_text(encoding="utf-8")).get("documentId", "")
+    buffer_qmd = _ensure_conflict_slide_ids(buffer_text, document_id)
+    candidate_qmd = _ensure_conflict_slide_ids(candidate_qmd, document_id)
+    q_prefix, q_sections = _qmd_slide_sections(buffer_qmd)
+    p_prefix, p_sections = _qmd_slide_sections(candidate_qmd)
+    q_images = read_content_inputs(qmd, assets_path(qmd))[2]
+    slides = build_conflict_slides(
+        buffer_qmd, candidate_qmd, assets_path(qmd).read_bytes(), candidate_assets,
+        q_images, candidate_images, document_id,
+    )
+    buffer_path = sync_state_dir(project_dir) / "buffer-diff.json"
+    try:
+        previous = json.loads(buffer_path.read_text(encoding="utf-8"))
+        if (isinstance(previous, dict) and previous.get("pptxFingerprint") == pptx_fingerprint
+                and previous.get("bufferHash") == sha256_bytes(buffer_text)):
+            return previous
+    except (OSError, json.JSONDecodeError):
+        pass
+    remove_buffer_diff_state(project_dir)
+    record = {
+        "diffId": str(uuid.uuid4()),
+        "detectedAt": utc_timestamp(),
+        "relativePath": qmd.name,
+        "bufferUpdatedAt": buffer_updated_at,
+        "bufferHash": sha256_bytes(buffer_text),
+        "pptxFingerprint": pptx_fingerprint,
+        "slides": slides,
+        "qmdPrefix": q_prefix.decode("utf-8"),
+        "pptxPrefix": p_prefix.decode("utf-8"),
+        "qmdSections": {sid: chunk.decode("utf-8") for sid, _heading, chunk, _text in q_sections},
+        "pptxSections": {sid: chunk.decode("utf-8") for sid, _heading, chunk, _text in p_sections},
+        "qmdOrder": [sid for sid, *_ in q_sections],
+        "pptxOrder": [sid for sid, *_ in p_sections],
+    }
+    atomic_write_json(buffer_path, record, "buffer-diff")
+    return record
+
+
+def remove_buffer_diff_state(project_dir: Path, *, remove_buffer: bool = False) -> None:
+    names = ["buffer-diff.json", "buffer-diff-applied.json", "buffer-diff-episode.json"]
+    if remove_buffer:
+        names.append("vscode-buffer.json")
+    for name in names:
+        try:
+            (sync_state_dir(project_dir) / name).unlink()
+        except FileNotFoundError:
+            pass
+
+
+def consume_buffer_diff_applied(project_dir: Path, qmd: Path,
+                                pptx_fingerprint: str, document_id: str) -> dict | None:
+    """Accept only decisions still represented by saved QMD text and the same PPTX."""
+    state_dir = sync_state_dir(project_dir)
+    applied_path = state_dir / "buffer-diff-applied.json"
+    diff_path = state_dir / "buffer-diff.json"
+    try:
+        applied = json.loads(applied_path.read_text(encoding="utf-8"))
+        diff = json.loads(diff_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if (not isinstance(applied, dict) or not isinstance(diff, dict)
+            or applied.get("diffId") != diff.get("diffId")
+            or applied.get("pptxFingerprint") != pptx_fingerprint
+            or diff.get("pptxFingerprint") != pptx_fingerprint
+            or not isinstance(applied.get("choices"), dict)
+            or not isinstance(applied.get("decidedTexts"), dict)):
+        remove_buffer_diff_state(project_dir)
+        return None
+    diff_slides = {slide.get("slideId"): slide for slide in diff.get("slides", [])
+                   if isinstance(slide, dict) and isinstance(slide.get("slideId"), str)}
+    if set(applied["choices"]) != set(diff_slides):
+        remove_buffer_diff_state(project_dir)
+        return None
+    try:
+        current = _ensure_conflict_slide_ids(qmd.read_bytes(), document_id)
+        _prefix, sections = _qmd_slide_sections(current)
+        current_text = {sid: [f"## {heading}"] + lines
+                        for sid, heading, _chunk, lines in sections}
+        accepted = []
+        for slide_id, choice in applied["choices"].items():
+            if choice not in ("qmd", "pptx"):
+                continue
+            # Buffer Apply edits Markdown text only. Image or mixed rows remain
+            # normal conflicts so an image choice cannot be silently consumed.
+            if diff_slides.get(slide_id, {}).get("kind") != "text":
+                continue
+            decided = applied["decidedTexts"].get(slide_id)
+            expected = decided.get("qmdText" if choice == "qmd" else "pptxText") if isinstance(decided, dict) else None
+            if isinstance(expected, list) and all(isinstance(line, str) for line in expected):
+                if current_text.get(slide_id, []) == expected:
+                    accepted.append(slide_id)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    episode = {
+        "diffId": applied["diffId"],
+        "appliedAt": applied.get("appliedAt"),
+        "pptxFingerprint": pptx_fingerprint,
+        "consumedSlideIds": accepted,
+        "appliedSlideIds": list(applied["choices"]),
+        "choices": applied["choices"],
+        "decidedTexts": applied["decidedTexts"],
+    }
+    atomic_write_json(state_dir / "buffer-diff-episode.json", episode, "buffer-diff-episode")
+    try:
+        applied_path.unlink()
+    except FileNotFoundError:
+        pass
+    try:
+        diff_path.unlink()
+    except FileNotFoundError:
+        pass
+    return episode
+
+
+def buffer_diff_episode_matches(project_dir: Path, qmd: Path, pptx_fingerprint: str,
+                                document_id: str) -> dict | None:
+    path = sync_state_dir(project_dir) / "buffer-diff-episode.json"
+    try:
+        episode = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(episode, dict) or episode.get("pptxFingerprint") != pptx_fingerprint:
+            return None
+        raw = _ensure_conflict_slide_ids(qmd.read_bytes(), document_id)
+        _prefix, sections = _qmd_slide_sections(raw)
+        current_text = {sid: [f"## {heading}"] + lines
+                        for sid, heading, _chunk, lines in sections}
+        choices = episode.get("choices")
+        decided = episode.get("decidedTexts")
+        if not isinstance(choices, dict) or not isinstance(decided, dict):
+            return None
+        matches = {}
+        consumed = set(episode.get("consumedSlideIds", []))
+        for slide_id, choice in choices.items():
+            if slide_id not in consumed:
+                continue
+            value = decided.get(slide_id)
+            expected = value.get("qmdText" if choice == "qmd" else "pptxText") if isinstance(value, dict) else None
+            if isinstance(expected, list) and current_text.get(slide_id, []) == expected:
+                matches[slide_id] = choice
+        return {**episode, "matchedChoices": matches,
+                "complete": set(matches) == set(episode.get("appliedSlideIds", []))}
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def mark_buffer_diff_episode_classified(project_dir: Path, classification: str) -> None:
+    path = sync_state_dir(project_dir) / "buffer-diff-episode.json"
+    try:
+        episode = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(episode, dict):
+            episode["classifiedAs"] = classification
+            atomic_write_json(path, episode, "buffer-diff-episode")
+    except (OSError, json.JSONDecodeError):
+        pass
+
+
+def checkpoint_buffer_pptx_selection(project_dir: Path, qmd: Path, pptx: Path,
+                                    assets: Path, document_id: str, record: dict,
+                                    fingerprints: dict[str, str | None]) -> bool:
+    """Advance to in_sync only when the current QMD truly matches the chosen PPTX import."""
+    snapshot = None
+    try:
+        source = pptx
+        if pptx.with_name("~$" + pptx.name).exists():
+            snapshot = capture_open_pptx_snapshot(pptx, sync_state_dir(project_dir) / "work")
+            if snapshot is None:
+                return False
+            source = snapshot
+        candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+            source, qmd, sync_state_dir(project_dir) / "work", allow_stale_qmd=True,
+        )
+        qmd_bytes, assets_bytes, image_bytes = read_content_inputs(qmd, assets)
+        current_hash = content_hash_from_bytes(qmd_bytes, assets_bytes, image_bytes)
+        imported_hash = content_hash_from_bytes(candidate_qmd, candidate_assets, candidate_images)
+        return current_hash == imported_hash and advance_content_checkpoint(
+            project_dir, qmd, pptx, assets, document_id, record, fingerprints, current_hash,
+        )
+    except Exception:
+        return False
+    finally:
+        remove_open_pptx_snapshot(snapshot)
 
 
 def create_unavailable_conflict_record(project_dir: Path) -> dict:
@@ -1101,12 +1291,14 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     attempted_sync_qmd = None
     attempted_sync_pptx = None
     attempted_pending_render = None
+    buffer_diff_attempted = None
     paused_event_keys = set()
     import_prompt_episode = None
     import_prompt_request_id = None
     import_prompt_write_failed_episode = None
     qmd_dirty_blocked_episode = None
     sync_state_judgment = None
+    sync_state_signature = None
 
     def emit_event(status, result):
         print(json.dumps({
@@ -1127,19 +1319,96 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
         event.update(details)
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
-    def publish_sync_state(status):
-        nonlocal sync_state_judgment
-        if status == sync_state_judgment:
+    def publish_sync_state(status, blocked_reason=None, pptx_fingerprint=None):
+        nonlocal sync_state_judgment, sync_state_signature
+        signature = (status, blocked_reason, pptx_fingerprint)
+        if signature == sync_state_signature:
             return
         sync_state_judgment = status
+        sync_state_signature = signature
         try:
             atomic_write_json(sync_state_dir(project_dir) / "sync-state.json", {
                 "judgment": status,
                 "updatedAt": utc_timestamp(),
+                "blockedReason": blocked_reason,
+                "pptxFingerprint": pptx_fingerprint,
+                "relativePath": qmd.name,
             }, "sync-state")
         except OSError:
             # UI state is advisory and must not stop synchronization.
             pass
+
+    def prepare_buffer_diff(result, fingerprints):
+        nonlocal buffer_diff_attempted
+        buffer_path = sync_state_dir(project_dir) / "vscode-buffer.json"
+        if (sync_state_dir(project_dir) / "buffer-diff-applied.json").is_file():
+            return
+        try:
+            value = json.loads(buffer_path.read_text(encoding="utf-8"))
+            if (not isinstance(value, dict) or value.get("relativePath") != qmd.name
+                    or not isinstance(value.get("text"), str)
+                    or not isinstance(value.get("updatedAt"), str)):
+                raise ValueError("invalid VS Code buffer record")
+            buffer_bytes = value["text"].encode("utf-8")
+            key = (fingerprints["pptx"], sha256_bytes(buffer_bytes), value["updatedAt"])
+            if key == buffer_diff_attempted:
+                return
+            diff_path = sync_state_dir(project_dir) / "buffer-diff.json"
+            try:
+                existing = json.loads(diff_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                existing = None
+            if (isinstance(existing, dict)
+                and existing.get("pptxFingerprint") != fingerprints["pptx"]):
+                remove_buffer_diff_state(project_dir, remove_buffer=True)
+                return
+            if value.get("pptxFingerprint") != fingerprints["pptx"]:
+                # A capture belongs to the exact blocked PPTX state that the
+                # user authorized. Never reuse it after the deck changes.
+                try:
+                    buffer_path.unlink()
+                except FileNotFoundError:
+                    pass
+                return
+            pptx_lock = pptx.with_name("~$" + pptx.name)
+            snapshot = None
+            try:
+                source = pptx
+                if pptx_lock.exists():
+                    snapshot = capture_open_pptx_snapshot(
+                        pptx, sync_state_dir(project_dir) / "work",
+                    )
+                    if snapshot is None:
+                        raise RuntimeError("could not capture a stable PPTX snapshot for buffer diff")
+                    source = snapshot
+                (sync_state_dir(project_dir) / "work").mkdir(parents=True, exist_ok=True)
+                candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+                    source, qmd, sync_state_dir(project_dir) / "work", allow_stale_qmd=True,
+                )
+                if fingerprint_paths(qmd, pptx, assets_path(qmd)) != fingerprints:
+                    return
+                record = create_buffer_diff_record(
+                    project_dir, qmd, buffer_bytes, value["updatedAt"], fingerprints["pptx"],
+                    candidate_qmd, candidate_assets, candidate_images,
+                )
+            finally:
+                remove_open_pptx_snapshot(snapshot)
+            buffer_diff_attempted = key
+            try:
+                buffer_path.unlink()
+            except FileNotFoundError:
+                pass
+            emit_sync_event(
+                "sync_buffer_diff_ready", "pptx_changed", result,
+                diffId=record["diffId"], pptxFingerprint=fingerprints["pptx"],
+            )
+        except FileNotFoundError:
+            return
+        except Exception as exc:
+            buffer_diff_attempted = (fingerprints.get("pptx"), "failed")
+            emit_sync_event(
+                "sync_buffer_diff_failed", "pptx_changed", result, reason=str(exc),
+            )
 
     def emit_sync_paused_once(status, result, fingerprints):
         key = (status, tuple(sorted(fingerprints.items())))
@@ -1171,6 +1440,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
 
     try:
         while not stopping:
+            effective_blocked_reason = None
             if document_lock_held(lock_path):
                 lock_was_seen = True
                 debounce.discard_candidate()
@@ -1186,6 +1456,21 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     result = compare_checkpoint(record, current)
                     status = result["status"]
                     fingerprints = current
+                    applied_path = sync_state_dir(project_dir) / "buffer-diff-applied.json"
+                    vscode_document = read_fresh_vscode_document(project_dir, qmd)
+                    buffer_apply_waiting = applied_path.is_file() and (
+                        vscode_document is not None and vscode_document.get("isDirty") is True
+                    )
+                    if buffer_apply_waiting:
+                        effective_blocked_reason = "qmd_dirty"
+                        waiting_episode = (status, tuple(sorted(fingerprints.items())))
+                        if qmd_dirty_blocked_episode != waiting_episode:
+                            emit_sync_event(
+                                "sync_blocked", status, result,
+                                reason="qmd_dirty",
+                                message="VS Code の QMD に未保存の変更があるため同期を保留しています。保存すると再開します。",
+                            )
+                            qmd_dirty_blocked_episode = waiting_episode
                     if (conflict_reopen_prompt_pending is not None
                             and not pptx.with_name("~$" + pptx.name).exists()):
                         remove_reopen_prompt(project_dir, conflict_reopen_prompt_pending)
@@ -1203,7 +1488,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         byte_status, tuple(sorted(fingerprints.items()))
                     )
                     reclassified = False
-                    if (byte_conflict_stable and record is not None
+                    if (byte_conflict_stable and record is not None and not buffer_apply_waiting
                             and record.get("contentHash") and record.get("frontMatterHash")):
                         recheck_key = tuple(sorted(fingerprints.items()))
                         if content_recheck_cache is None or content_recheck_cache[0] != recheck_key:
@@ -1219,7 +1504,15 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             reclassified = True
                     elif not was_byte_conflict:
                         content_recheck_cache = None
-                    publish_sync_state(status)
+                    diff_path = sync_state_dir(project_dir) / "buffer-diff.json"
+                    try:
+                        existing_diff = json.loads(diff_path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        existing_diff = None
+                    if (isinstance(existing_diff, dict)
+                            and existing_diff.get("pptxFingerprint") != fingerprints["pptx"]):
+                        remove_buffer_diff_state(project_dir, remove_buffer=True)
+                        buffer_diff_attempted = None
                     is_sync_paused = sync and sync_pause_path(project_dir).exists()
                     if not is_sync_paused:
                         paused_event_keys.clear()
@@ -1230,6 +1523,37 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         byte_conflict_stable if was_byte_conflict else
                         sync and sync_state.last_state == (status, tuple(sorted(fingerprints.items())))
                     )
+                    buffer_excluded_slide_ids = set()
+                    if sync_is_stable:
+                        if applied_path.is_file() and not buffer_apply_waiting:
+                            consume_buffer_diff_applied(
+                                project_dir, qmd, fingerprints["pptx"], document_id,
+                            )
+                        buffer_episode = None if buffer_apply_waiting else buffer_diff_episode_matches(
+                            project_dir, qmd, fingerprints["pptx"], document_id,
+                        )
+                        if buffer_episode is not None:
+                            buffer_excluded_slide_ids = set(buffer_episode["matchedChoices"])
+                            if (buffer_episode.get("classifiedAs") is None
+                                    and buffer_episode["complete"] and buffer_excluded_slide_ids):
+                                choices = buffer_episode["matchedChoices"]
+                                next_status = None
+                                if any(choice == "qmd" for choice in choices.values()):
+                                    next_status = "qmd_changed"
+                                elif status != "in_sync" and checkpoint_buffer_pptx_selection(
+                                    project_dir, qmd, pptx, assets, document_id, record, fingerprints,
+                                ):
+                                    next_status = "in_sync"
+                                elif status == "in_sync":
+                                    next_status = "in_sync"
+                                if next_status is not None and next_status != status:
+                                    status = next_status
+                                    result = {**result, "status": status}
+                                    reclassified = True
+                                    sync_state.observe(status, fingerprints)
+                                    sync_is_stable = True
+                                if next_status is not None:
+                                    mark_buffer_diff_episode_classified(project_dir, next_status)
                     current_episode = (status, tuple(sorted(fingerprints.items())))
                     if is_sync_paused and qmd_open_blocked_episode is not None:
                         remove_reopen_prompt(project_dir, qmd_prompt_request_id)
@@ -1268,7 +1592,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             except FileNotFoundError:
                                 pass
                         conflict_episode_active = False
-                    if sync_is_stable and status == "conflict" and not conflict_episode_active:
+                    if (sync_is_stable and status == "conflict" and not conflict_episode_active
+                            and not buffer_apply_waiting):
                         conflict_id = None
                         conflict_snapshot = None
                         try:
@@ -1288,6 +1613,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             conflict = create_conflict_record(
                                 project_dir, qmd, pptx, qimages,
                                 candidate_qmd, candidate_assets, candidate_images,
+                                excluded_slide_ids=buffer_excluded_slide_ids,
                             )
                             conflict_id = conflict["conflictId"]
                         except Exception:
@@ -1324,6 +1650,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     # A resolution is honored only for the published conflict ID.
                     # A malformed, stale, or absent file leaves the conflict intact.
                     if (sync_is_stable and not is_sync_paused and status == "conflict"
+                            and not buffer_apply_waiting
                             and not sync_pause_path(project_dir).exists()):
                         conflict_path = sync_state_dir(project_dir) / "conflict.json"
                         resolution_path = sync_state_dir(project_dir) / "conflict-resolution.json"
@@ -1413,6 +1740,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     conflict_resolution_notified_episode = None
                                     conflict_episode_active = False
                                     conflict_episode_fingerprints = None
+                                    remove_buffer_diff_state(project_dir)
                                     new_current = fingerprint_paths(qmd, pptx, assets)
                                     new_record = load_checkpoint(project_dir, document_id)
                                     new_result = compare_checkpoint(new_record, new_current)
@@ -1447,7 +1775,6 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     byte_conflict_stable = False
                                     reclassified = False
                                     sync_is_stable = False
-                                    publish_sync_state(status)
                                     sync_state.observe(status, fingerprints)
                     if sync_is_stable and status not in ("qmd_changed", "pptx_changed"):
                         sync_block_episode = None
@@ -1479,6 +1806,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             episode = (status, tuple(sorted(fingerprints.items())))
                             vscode_document = read_fresh_vscode_document(project_dir, qmd)
                             if vscode_document is not None and vscode_document.get("isDirty") is True:
+                                effective_blocked_reason = "qmd_dirty"
                                 if qmd_dirty_blocked_episode != episode:
                                     emit_sync_event("sync_blocked", status, result,
                                                     reason="qmd_dirty",
@@ -1569,11 +1897,13 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             vscode_document = read_fresh_vscode_document(project_dir, qmd)
                             qmd_is_dirty = vscode_document is not None and vscode_document.get("isDirty") is True
                             if qmd_is_dirty:
+                                effective_blocked_reason = "qmd_dirty"
                                 if qmd_dirty_blocked_episode != episode:
                                     emit_sync_event("sync_blocked", status, result,
                                                     reason="qmd_dirty",
                                                     message="VS Code の QMD に未保存の変更があるため同期を保留しています。保存すると再開します。")
                                     qmd_dirty_blocked_episode = episode
+                                prepare_buffer_diff(result, fingerprints)
                                 sync_block_episode = episode
                             elif sync_pause_path(project_dir).exists():
                                 emit_sync_paused_once(status, result, fingerprints)
@@ -1757,6 +2087,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             episode = (status, pending_fingerprint)
                             vscode_document = read_fresh_vscode_document(project_dir, qmd)
                             if vscode_document is not None and vscode_document.get("isDirty") is True:
+                                effective_blocked_reason = "qmd_dirty"
                                 if qmd_dirty_blocked_episode != episode:
                                     emit_sync_event(
                                         "sync_blocked", status, result,
@@ -1806,6 +2137,12 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                                 "sync_reopen_requested", status, result, **request,
                                             )
                                     conflict_reopen_prompt_request_id = None
+                    if (effective_blocked_reason is None and not applied_path.is_file()):
+                        try:
+                            (sync_state_dir(project_dir) / "buffer-diff.json").unlink()
+                        except FileNotFoundError:
+                            pass
+                    publish_sync_state(status, effective_blocked_reason, fingerprints["pptx"])
             time.sleep(interval_ms / 1000)
     finally:
         signal.signal(signal.SIGINT, previous_handler)

@@ -2,13 +2,22 @@
   "name": "md-slide-sync",
   "displayName": "md-slide Sync",
   "description": "VS Code state and import approval bridge for md-slide-tool.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "tinycompany",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other"],
-  "activationEvents": ["workspaceContains:**/*.qmd"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/*.qmd"
+  ],
   "main": "./out/extension.js",
-  "files": ["out/**", "README.md"],
+  "files": [
+    "out/**",
+    "README.md"
+  ],
   "scripts": {
     "compile": "tsc -p ./",
     "check": "tsc --noEmit -p ./",

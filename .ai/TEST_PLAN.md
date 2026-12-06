@@ -56,6 +56,19 @@ Before production implementation proceeds beyond T-301:
 
 The current caption remains unnamed in production M2 output. M3 rendering must add its reserved marker before import is implemented. Classification rule for T-307: recognize supported placeholder roles structurally, picture shapes by shape type, and only caption text boxes with the reserved marker; reject every other slide-local shape. Do not use position, color, or appearance to classify content.
 
+## M5b dirty-QMD buffer-diff acceptance checks
+
+1. `sync-state.json` reports a stable `blockedReason: qmd_dirty` and PPTX fingerprint while the QMD is dirty.
+2. The extension prompts only once per blocked fingerprint; Later suppresses repeats until the QMD is saved or the fingerprint changes.
+3. A buffer capture is bound to the authorized PPTX fingerprint; stale captures are discarded and cannot produce a diff.
+4. Buffer-diff generation uses captured unsaved text as its QMD side and the trial-import result as its PPTX side.
+5. Buffer Apply uses WorkspaceEdit, leaves the editor dirty, and writes a receipt without writing the QMD file.
+6. Receipt consumption waits until QMD is clean/saved and requires matching diff ID, PPTX fingerprint, and exact saved slide text.
+7. Post-Apply edits and changed PPTX fingerprints invalidate the matching choice; image/mixed rows remain unresolved conflicts.
+8. PPTX choice advances the checkpoint only after complete content and asset equality; dirty state never writes QMD or advances a checkpoint.
+
+Required evidence: watcher integration tests for blocked-state stability and buffer-diff generation; unit tests for exact capture schema, prompt dedupe, WorkspaceEdit text composition, saved receipt consumption, post-edit invalidation, changed-fingerprint invalidation, and image/mixed-row preservation. Run the full suite with Pandoc present and absent; do not count skipped sync-render integration tests as passing.
+
 ## M3 required checks
 
 1. M3-managed marker/version/document-id accepted only when assets schema v2 carries the same documentId.

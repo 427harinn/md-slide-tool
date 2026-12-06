@@ -251,3 +251,16 @@ PPTX が閉じていれば watcher は pending-render 経由で再 render する
 競合解決を適用した時点で PPTX が開いており、`render_deferred` となった場合は、既存の `.md-slide-tool/reopen-prompt.json` を使って保存・終了を尋ねる。prompt には `reason: "conflict_resolved"` を記録し、通常の QMD 変更 prompt と区別する。helper は競合解決結果を伝える文面を表示し、前面化フラグ 4132 を保つ。Yes の場合は既存の COM 保存・終了と承認記録を使う。watcher は lock 解除後、pending render の前に通常の fingerprint／judgment と QMD dirty gate を再評価する。まだ承認済みの解決状態である場合だけ render し、成功後に既存 `reopen-request.json` を発行する。保存で追加の PowerPoint 編集が書き出されて `in_sync` でなくなった場合は pending render を実行せず、通常の import approval／競合判定へ戻す。No の場合は何も変更せず、後から手動で閉じたとき既存 watcher が再判定・反映する。
 
 lock がユーザー回答前に解けた場合は、次の watcher 評価で競合解決由来の prompt を取り消す。prompt は既存ヘルパーの有効期限 120 秒にも従う。自動テストは prompt の一度だけの発行、lock 解除時の取消、Yes 承認後の遅延 render と再オープン要求、および追加保存時に通常判定へ戻る動作を確認する。実際の Windows PowerPoint COM とダイアログ操作は実機確認の対象とする。
+
+## M5b dirty-QMD buffer-diff acceptance checks
+
+1. `sync-state.json` reports a stable `blockedReason: qmd_dirty` and PPTX fingerprint while the QMD is dirty.
+2. The extension prompts only once per blocked fingerprint; Later suppresses repeats until the QMD is saved or the fingerprint changes.
+3. A buffer capture is bound to the authorized PPTX fingerprint; stale captures are discarded and cannot produce a diff.
+4. Buffer-diff generation uses captured unsaved text as its QMD side and the trial-import result as its PPTX side.
+5. Buffer Apply uses WorkspaceEdit, leaves the editor dirty, and writes a receipt without writing the QMD file.
+6. Receipt consumption waits until QMD is clean/saved and requires matching diff ID, PPTX fingerprint, and exact saved slide text.
+7. Post-Apply edits and changed PPTX fingerprints invalidate the matching choice; image/mixed rows remain unresolved conflicts.
+8. PPTX choice advances the checkpoint only after complete content and asset equality; dirty state never writes QMD or advances a checkpoint.
+
+Required evidence: watcher integration tests for blocked-state stability and buffer-diff generation; unit tests for exact capture schema, prompt dedupe, WorkspaceEdit text composition, saved receipt consumption, post-edit invalidation, changed-fingerprint invalidation, and image/mixed-row preservation. Run the full suite with Pandoc present and absent; do not count skipped sync-render integration tests as passing.
