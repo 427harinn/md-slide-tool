@@ -35,9 +35,9 @@ M4 v3 は、QMD と正式な PPTX を保存起点で往復させ、QMD を Git �
 
 ## 状態判定と保護
 
-状態判定は、QMD と PPTX の保存済み状態を前回チェックポイントと比較して行う。実装済みの `watch --sync` は、隣接する `~$<PPTXファイル名>` の有無で PowerPoint の open を簡易判定する。対象 PPTX は本人の明示的な Yes がある場合に限り、ホスト側ヘルパーが保存して閉じてよい。無言で PowerPoint を操作しない原則は維持する。dirty の検出や VS Code 上の QMD open-dirty 検出は実装していない。
+状態判定は、QMD と PPTX の保存済み状態を前回チェックポイントと比較して行う。実装済みの `watch --sync` は、隣接する `~$<PPTXファイル名>` の有無で PowerPoint の open を簡易判定する。対象 PPTX は本人の明示的な Yes がある場合に限り、ホスト側ヘルパーが保存して閉じてよい。無言で PowerPoint を操作しない原則は維持する。T-424 では VS Code 拡張が報告する新鮮な open / dirty 状態を使い、QMD が dirty の間は自動 render / import を保留する。
 
-PowerPoint の open / dirty をロックファイル、排他オープン、COM で調べた T-412 の結果と、未保存編集時に transaction が置換を拒否した T-413 の実験結果は、CLI の自動同期が dirty 状態を識別・保護する保証を意味しない。未保存 PowerPoint 編集の比較経路も実装していない。QMD open-dirty 保護は未完了の HUMAN_REQUIRED gate として残す。
+PowerPoint の open / dirty をロックファイル、排他オープン、COM で調べた T-412 の結果と、未保存編集時に transaction が置換を拒否した T-413 の実験結果は、CLI の自動同期が PowerPoint の dirty 状態を識別・保護する保証を意味しない。未保存 PowerPoint 編集の比較経路も実装していない。T-424 の VS Code QMD dirty gate は実装したが、VS Code 実機での動作確認は HUMAN_REQUIRED として残す。
 
 ## チェックポイントと比較
 
@@ -66,7 +66,7 @@ T-420 では同期停止をプロジェクト単位の `.md-slide-tool/sync-paus
 
 `slidegen status <file.qmd|file.pptx>` は既存のチェックポイント分類とファイル一致内訳に加え、`Sync: paused` または `Sync: active` を表示する。`watch --sync` は停止中もポーリング、安定判定、通常の judgment、`sync_conflict` を続ける。安定した `qmd_changed` / `pptx_changed` は同期せず、`type: "sync_paused"` と保留中の `judgment` / `matches` を JSON Lines で出す。同じ停止中の同一 judgment・fingerprint では一度だけ通知する。マーカーを削除すると、watch は現在状態を再評価して保留中の変更を通常の同期経路で処理する。watch 起動時からマーカーがある場合も同じである。停止中の conflict 処理は通常時と同じで、自動同期しない。
 
-この一時停止は保存時刻によるスケジュールではなく、VS Code UI とも連携しない。QMD の open-dirty 検出は引き続き別 gate であり、この変更では保証しない。
+この一時停止は保存時刻によるスケジュールではない。VS Code の open / dirty 状態連携は T-424 で追加した。
 
 render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTransaction` にチェックポイントを最後の操作としてstageする。出力とチェックポイントは同じcommit/recovery境界で確定し、commit失敗時は同じtransactionでrollbackされる。初回チェックポイントはrenderまたはimport成功時にのみ作成する。本文を複製しない原則は維持する。比較対象となる要素の具体的な線引きは未確定であり、M3 が扱える要素に限定する方針のもとで後続設計に委ねる。
 
@@ -93,6 +93,33 @@ QMD 起点の同期 episode が PowerPoint open により blocked になった�
 T-423 の Yes は、一連の QMD 同期と再オープンへの明示的な許可である。PowerPoint を保存・終了した後、watcher は通常の同期経路で render し、T-422 の `reopen-request.json` を作る。ヘルパーは対応する PPTX 名と300秒以内の承認を確認できた場合に限って、二度目の確認なしで開き、request と approval の両方を消費する。承認がない・名前が異なる場合は T-422 の確認を表示し、承認ファイルはループごとに期限切れを掃除する。PowerPoint 側にも編集があれば保存によって両側変更となり、既存の競合検出で同期を停止する。
 
 **方針改訂**：開いている PPTX は、本人の明示的な Yes がある場合に限り、保存して閉じてよい。無言で PowerPoint を操作しない原則は維持する。ダイアログ表示と COM による保存・終了は Windows 実機で確認する。
+
+## T-424: VS Code QMD open / dirty gate と PPTX import 承認
+
+同期 watcher と最小の VS Code Workspace 拡張は、プロジェクトの `.md-slide-tool/` 内の JSON ファイルで状態を交換する。VS Code 拡張は開いている `.qmd` ごとに親プロジェクトを追い、開閉・編集・保存のたびと5秒間隔で状態を原子的に更新する。
+
+| ファイル | 書き手 | 内容・有効期限 |
+| --- | --- | --- |
+| `vscode-state.json` | VS Code 拡張 | `{ "documents": [{ "relativePath", "isDirty", "updatedAt" }] }`。`relativePath` はプロジェクトディレクトリ相対の `/` 区切り。watcher はパスが対象 QMD と一致し、時刻が15秒以内の状態だけを使う。 |
+| `import-prompt.json` | watcher | `{ "pptxFileName", "requestId", "requestedAt" }`。PPTX 変更 episode につき一度だけ発行する。 |
+| `import-approved.json` | VS Code 拡張 | `{ "pptxFileName", "promptRequestId", "approvedAt" }`。一致する request ID と300秒以内の承認だけを受理する。 |
+| `sync-state.json` | watcher | `{ "judgment", "updatedAt" }`。判定が変わったときに更新し、拡張のステータスバーが `md-slide: <judgment>` と表示する。 |
+
+新鮮な VS Code 状態で QMD が dirty の間は、watcher はその文書の render と import を保留し、`sync_blocked` / `reason: "qmd_dirty"` を episode ごとに一度出す。dirty が解消すると既存の同期判定へ戻る。新鮮な状態がない・古い場合は従来の自動同期を保つ。PPTX 側のみ変更かつ QMD が VS Code で開かれている場合、拡張は「'<ファイル名>' は PowerPoint 側で変更されています。QMD を保存して、変更を取り込みますか？」を「取り込む」「後で」で確認する。表示時に prompt を消費し、「取り込む」場合は dirty な QMD を先に保存してから相関した承認ファイルを書く。拒否・閉じる場合は承認しない。pause 中は prompt を出さず、エピソード解消時に残った prompt を掃除する。prompt 書き込み失敗は `sync_import_prompt_failed` として通知し、その episode の自動 import へフォールバックしない。
+
+### ローカルインストール
+
+拡張は Marketplace に公開せず、VSIX をローカル配布する。ホスト側 VS Code に手動で入れる場合は、リポジトリのルートから次を実行する。
+
+```sh
+cd extensions/vscode
+npm install
+npm run check
+npx @vscode/vsce package
+code --install-extension md-slide-sync-0.1.0.vsix
+```
+
+生成した `extensions/vscode/md-slide-sync-0.1.0.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
 
 ## 両側変更時の扱い
 
@@ -136,7 +163,7 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 
 **T-415–T-420 の自動検証**：チェックポイント比較、render/import transaction との更新、watch の QMD → PPTX / PPTX → QMD、競合停止、pause / resume は `npm test` の実レンダー統合テストで確認する。M1–M3 / DOCX 回帰は `tests/m2-render-regression.sh` で確認する。個別実行結果は `.ai/TASKS.md` とタスク完了報告を参照する。
 
-**未検証 gate**：QMD が VS Code 上で open-dirty の場合の PPTX → QMD 同期は保護されると確認されていない。HUMAN_REQUIRED のまま維持し、T-421 では閉じない。T-412 / T-413 の実機実験結果は実装済み dirty detection や一般保証として扱わない。
+**未検証 gate**：T-424 の自動テスト・VS Code 型チェック・VSIX 化を記録する。Windows VS Code での通知表示、保存、ステータスバー更新は実機確認が必要であり、AC-M4-08 はその確認まで全面 PASS としない。T-412 / T-413 の実機実験結果は PowerPoint の dirty detection や一般保証として扱わない。
 
 ## 未確定事項
 
@@ -146,4 +173,4 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 2. 置換（publish）時のロールバックの方法と範囲。
 3. **T-415 で決定・実装済み**：同期チェックポイントの保持項目、保存場所、形式、M3 transaction 内のcommit境界。詳細は「チェックポイントと比較」を参照。
 4. Diff の範囲（M3 が扱える要素の具体的な線引き）。
-5. QMD が VS Code 上で open-dirty のときに PPTX → QMD 同期をどう扱うか。
+5. VS Code 拡張が状態ファイルを更新できない場合（停止・切断等）の扱い。T-424 は15秒より古い状態を open とみなさず、従来の自動同期経路に戻す。

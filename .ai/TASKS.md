@@ -96,6 +96,14 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **自動検証**：Dev Container `npm test` は 90 件 PASS。`tests/test_sync_watch.py` で blocked prompt の一度だけの発行、解除時の消費、PPTX 起点での非発行、prompt 書込失敗時に同期が継続することを確認した。Windows PowerShell 5.1 の `PSParser.Tokenize` は PASS。期限切れ・ロック無し prompt はどちらもダイアログなしで消費され、承認ファイルを作らないことを実機 smoke で確認した。prompt 書込失敗テストは、同期成功後に既存フローが発行する `sync_reopen_requested` を待つよう期待イベントを補正した。
 - **未実施事項**：ダイアログ表示と COM の保存・クローズは実機で未確認。独立レビューでは basename による presentation 照合のため、別フォルダーにある同名 PPTX を誤認する可能性が指摘された。今回の修正範囲外としてコードは変更せず、要確認事項として報告する。
 
+### T-424: VS Code QMD open / dirty gate と PPTX import 承認
+
+- **状態**：実装済み。自動テスト・VS Code 型チェック・VSIX 化の結果は完了報告に記録する。Windows 実機でのダイアログ／保存／ステータスバー確認は HUMAN_REQUIRED。
+- **やること**：VS Code の新鮮な open/dirty 状態で QMD の render/import を保護し、open-clean QMD への PPTX import は相関した明示承認を要求する。watcher の判定をステータスバーへ出し、ローカル VSIX を Dev Container セットアップからインストール可能にする。
+- **範囲**：ファイル通信は `.md-slide-tool/vscode-state.json`、`import-prompt.json`、`import-approved.json`、`sync-state.json`。M5 競合解決 UI および T-423 の PowerPoint 側確認フローは変更しない。
+- **検証**：`tests/test_sync_watch.py` に prompt 発行・承認後 import・dirty block と再開・pause 中の prompt 非発行を追加する。状態ファイルが無い場合の既存自動 import テストも維持する。拡張は `tsc --noEmit` と `npx @vscode/vsce package` を実行する。
+- **未実施事項**：Windows VS Code で通知表示、QMD 保存後の承認、status bar 更新を実際に操作確認する。実機確認までは AC-M4-08 を全面 PASS としない。
+
 ### T-425: 部分 render による同期の時差短縮調査
 
 - **状態**：調査・記録済み（2026-12-06）。結果は [`docs/M4_T425_PARTIAL_RENDER_INVESTIGATION.md`](../docs/M4_T425_PARTIAL_RENDER_INVESTIGATION.md)。1 / 5 / 20 枚の全体 render 中央値は約1.43 / 1.48 / 1.52秒。Quarto / Pandoc に公式のスライド単位 render 指定は見つからず、限定条件の PPTX package part 差し替え実験は成立したが、本番導入の短縮効果は確認できず見送りを推奨する。
