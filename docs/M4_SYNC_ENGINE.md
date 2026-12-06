@@ -20,7 +20,7 @@ M4 v3 は、QMD と正式な PPTX を保存起点で往復させ、QMD を Git �
 ### QMD 保存 → ビルド
 
 1. QMD の保存を検出し、debounce 後に QMD / PPTX の状態を評価する。
-2. 対象 PPTX の隣に `~$<PPTXファイル名>` があれば同期を止め、保存して閉じるよう案内する。自動では閉じない。
+2. 対象 PPTX の隣に `~$<PPTXファイル名>` があれば同期を止め、PowerPoint 側のヘルパーが保存して閉じるか確認する。本人が明示的に Yes を選んだ場合に限り、対象 presentation を保存して閉じる。
 3. 前回同期チェックポイントと現在の変更を比較する。PPTX 側に未取込変更があれば、QMD 起点の上書きをしない。
 4. QMD 側のみの変更と判定できた場合に `slidegen render` 相当のビルドを行う。
 5. 成功した同期結果と新しいチェックポイントを整合する transaction 境界で確定する。
@@ -35,7 +35,7 @@ M4 v3 は、QMD と正式な PPTX を保存起点で往復させ、QMD を Git �
 
 ## 状態判定と保護
 
-状態判定は、QMD と PPTX の保存済み状態を前回チェックポイントと比較して行う。実装済みの `watch --sync` は、隣接する `~$<PPTXファイル名>` の有無で PowerPoint の open を簡易判定し、存在する間は同期しない。同期停止中もアプリや文書を自動で閉じない。dirty の検出や VS Code 上の QMD open-dirty 検出は実装していない。
+状態判定は、QMD と PPTX の保存済み状態を前回チェックポイントと比較して行う。実装済みの `watch --sync` は、隣接する `~$<PPTXファイル名>` の有無で PowerPoint の open を簡易判定する。対象 PPTX は本人の明示的な Yes がある場合に限り、ホスト側ヘルパーが保存して閉じてよい。無言で PowerPoint を操作しない原則は維持する。dirty の検出や VS Code 上の QMD open-dirty 検出は実装していない。
 
 PowerPoint の open / dirty をロックファイル、排他オープン、COM で調べた T-412 の結果と、未保存編集時に transaction が置換を拒否した T-413 の実験結果は、CLI の自動同期が dirty 状態を識別・保護する保証を意味しない。未保存 PowerPoint 編集の比較経路も実装していない。QMD open-dirty 保護は未完了の HUMAN_REQUIRED gate として残す。
 
@@ -82,6 +82,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\host\reopen-powerp
 
 ヘルパーは2秒間隔で依頼を監視する。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。形式・期限・対象ファイル・ロックの検証を通過し、実際に PPTX を開く直前に Windows PowerShell の `WScript.Shell.Popup` で「同期が完了しました。PowerPoint で '<ファイル名>' を開き直しますか？」と確認する。Yes を選んだ場合だけ拡張子の関連付けで PPTX を開く。No または60秒のタイムアウトでは開かず、依頼を消費する。起動の成否にかかわらず依頼を消費し、処理ログは標準出力へ1行ずつ出す。ダイアログ表示と Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
 
+## T-423: blocked 時点の確認と Yes 承認による保存・クローズ
+
+Windows PowerShell 5.1 が日本語を正しく読み取れるよう、ホストヘルパーの `.ps1` は UTF-8（BOM つき）で保存すること。BOM がないと Shift-JIS と誤読され、日本語文言で ParserError になる。
+
+QMD 起点の同期 episode が PowerPoint open により blocked になった時点で `.md-slide-tool/reopen-prompt.json` を原子的に作成し、`sync_reopen_prompt_requested` を一度出す。pause 中、PPTX 起点、競合では作成しない。episode の状態変化、pause、または同期開始時に、その episode が作った prompt が残っていれば削除する。書き込み失敗は `sync_reopen_prompt_failed` の警告を出して同期を継続する。
+
+ホスト側ヘルパーは prompt の形式と120秒期限、`~$<PPTXファイル名>` を確認し、期限切れ・形式不正・ロック解消済みならダイアログなしで消費する。その他の場合は「'<pptxFileName>' は PowerPoint で開かれています。PowerPoint を保存して閉じ、QMD の変更を反映して開き直しますか？」をタイトル `PowerPoint`、60秒タイムアウト、種別36（Yes/No＋Question）で表示する。Yes の場合だけ COM で対象 presentation を `Save()` して `Close()` し、成功後に `.md-slide-tool/reopen-approved.json`（`pptxFileName`、`promptRequestId`、UTC の `approvedAt`）を記録する。COM 接続・対象特定・保存・終了のいずれかに失敗した場合や No / タイムアウトの場合は承認ファイルを作らず prompt を消費し、従来の手動クローズ後フローへ戻る。
+
+T-423 の Yes は、一連の QMD 同期と再オープンへの明示的な許可である。PowerPoint を保存・終了した後、watcher は通常の同期経路で render し、T-422 の `reopen-request.json` を作る。ヘルパーは対応する PPTX 名と300秒以内の承認を確認できた場合に限って、二度目の確認なしで開き、request と approval の両方を消費する。承認がない・名前が異なる場合は T-422 の確認を表示し、承認ファイルはループごとに期限切れを掃除する。PowerPoint 側にも編集があれば保存によって両側変更となり、既存の競合検出で同期を停止する。
+
+**方針改訂**：開いている PPTX は、本人の明示的な Yes がある場合に限り、保存して閉じてよい。無言で PowerPoint を操作しない原則は維持する。ダイアログ表示と COM による保存・終了は Windows 実機で確認する。
+
 ## 両側変更時の扱い
 
 両側に変更が確認された場合、M4 は競合として同期を停止し、どちらかを自動で上書きしない。競合の記録と状態表示を行い、M5 の差分確認・解決へ引き渡す。比較の対象は M3 が扱える要素に限る方針とし、未対応要素は保留する。Diff の具体的な範囲は未確定事項である。
@@ -103,7 +115,7 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 
 ## 対象外
 
-- エディタ統合による destination freeze、QMD / PowerPoint の close / reopen、dirty-state 検出。現行 T-415–T-420 は CLI/Core の saved-file 同期であり、v1/v2 の close / freeze 案を実装していない。
+- エディタ統合による destination freeze、QMD の自動 close / reopen、dirty-state 検出。T-423 は本人の明示的な Yes がある場合に限る PowerPoint の保存・終了を例外として追加する。無言で PowerPoint を操作しない原則は維持する。
 - QMD と PPTX の内容をフィールド単位で自動マージすること。
 - Semantic Diff と勝者選択、競合解決 UI（M5）。
 - keystroke-level の live sync、差分ビルド最適化。

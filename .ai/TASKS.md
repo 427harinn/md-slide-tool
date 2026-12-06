@@ -87,3 +87,11 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **状態**：実装・自動検証済み。Dev Container の `npm test` は 89 件 PASS。Windows PowerShell 5.1 の構文チェックも PASS。追加分として、再オープン直前に Yes/No 確認（60秒タイムアウト）を表示し、No / タイムアウトでは開かず依頼を消費する。期限切れ・ロック中依頼がダイアログなしで消費されることを Windows PowerShell 5.1 で再確認済み。ダイアログ表示自体は遥との実機確認待ち。
 - **やること**：`qmd_changed` / `pptx_open` の後に render が成功した場合だけ `.md-slide-tool/reopen-request.json` と `sync_reopen_requested` を出す。PPTX 起点同期、通常 render、競合、失敗では出さない。
 - **完了目標**：指定4ケースの Dev Container 結合テスト、Windows PowerShell 構文チェック、`npm test` が PASS。PowerPoint デスクトップでの起動は実機確認として未実施。
+
+### T-423: blocked 時点の確認と承認時の PowerPoint 保存・クローズ
+
+- **状態**：実装・自動検証済み（2026-12-06）。T-422 を基礎に、QMD 起点 episode が PowerPoint open で blocked になった時点にホスト確認 prompt を発行する。本人の Yes がある場合だけ PowerPoint 側ヘルパーが対象 presentation を COM で保存・終了し、同期成功後の再オープンを二度目の確認なしで許可する。
+- **方針改訂**：開いている PPTX は本人の明示的な Yes がある場合に限り保存・終了してよい。無言で PowerPoint を操作しない原則は維持する。
+- **やること**：`reopen-prompt.json` の episode 単位発行・状態変化時の掃除・警告のみの書込失敗、ヘルパーの prompt / approval 処理、承認後の再オープンを実装する。`pptx_changed`、conflict、pause 中には prompt を出さない。
+- **自動検証**：Dev Container `npm test` は 90 件 PASS。`tests/test_sync_watch.py` で blocked prompt の一度だけの発行、解除時の消費、PPTX 起点での非発行、prompt 書込失敗時に同期が継続することを確認した。Windows PowerShell 5.1 の `PSParser.Tokenize` は PASS。期限切れ・ロック無し prompt はどちらもダイアログなしで消費され、承認ファイルを作らないことを実機 smoke で確認した。prompt 書込失敗テストは、同期成功後に既存フローが発行する `sync_reopen_requested` を待つよう期待イベントを補正した。
+- **未実施事項**：ダイアログ表示と COM の保存・クローズは実機で未確認。独立レビューでは basename による presentation 照合のため、別フォルダーにある同名 PPTX を誤認する可能性が指摘された。今回の修正範囲外としてコードは変更せず、要確認事項として報告する。

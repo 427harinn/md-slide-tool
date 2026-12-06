@@ -218,6 +218,7 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         self.qmd = self.project / "deck.qmd"
         self.pptx = self.project / "deck.pptx"
         self.assets = self.project / "deck.assets.json"
+        self.reopen_prompt = self.project / ".md-slide-tool" / "reopen-prompt.json"
         self.reopen_request = self.project / ".md-slide-tool" / "reopen-request.json"
         from PIL import Image
         Image.new("RGB", (320, 180), "navy").save(self.image)
@@ -475,10 +476,19 @@ prs.save(path)
         blocked = self._next_type("sync_blocked")
         self.assertEqual(blocked["reason"], "pptx_open")
         self.assertIn("保存して閉じて", blocked["message"])
+        prompt_event = self._next_type("sync_reopen_prompt_requested")
+        prompt = json.loads(self.reopen_prompt.read_text(encoding="utf-8"))
+        self.assertEqual(prompt["pptxFileName"], "deck.pptx")
+        self.assertEqual(prompt_event["pptxFileName"], "deck.pptx")
+        self.assertTrue(prompt["requestId"])
+        self.assertEqual(prompt_event["requestId"], prompt["requestId"])
+        self.assertTrue(prompt["requestedAt"].endswith("Z"))
+        datetime.fromisoformat(prompt["requestedAt"].replace("Z", "+00:00"))
         self._assert_no_type("sync_blocked", 0.25)
-        self.assertFalse(self.reopen_request.exists())
+        self._assert_no_type("sync_reopen_prompt_requested", 0.25)
         lock.unlink()
         self._next_type("sync_started")
+        self.assertFalse(self.reopen_prompt.exists())
         self._next_type("sync_succeeded")
         requested = self._next_type("sync_reopen_requested")
         request = json.loads(self.reopen_request.read_text(encoding="utf-8"))
@@ -523,6 +533,26 @@ prs.save(path)
         self._next("in_sync")
         self._assert_status("in_sync")
         self._assert_no_type("sync_reopen_requested", 0.3)
+
+    def test_reopen_prompt_write_failure_does_not_fail_sync(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self.qmd.write_text(
+            "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: reference.pptx\n---\n\n## Locked change\n",
+            encoding="utf-8",
+        )
+        self.reopen_prompt.mkdir(parents=True)
+        self._next_type("sync_blocked")
+        warning = self._next_type("sync_reopen_prompt_failed")
+        self.assertTrue(warning["reason"])
+        self._assert_no_type("sync_reopen_prompt_failed", 0.25)
+        self.reopen_prompt.rmdir()
+        lock.unlink()
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next_type("sync_reopen_requested")
+        self._next("in_sync")
+        self._assert_status("in_sync")
 
     def test_failed_render_is_not_retried_for_same_change_episode(self):
         self.qmd.write_text("---\ntitle: [broken\n---\n\n## Broken\n", encoding="utf-8")
@@ -726,6 +756,8 @@ prs.save(path)
         self.assertEqual(blocked["judgment"], "pptx_changed")
         self.assertEqual(blocked["reason"], "pptx_open")
         self.assertIn("保存して閉じて", blocked["message"])
+        self._assert_no_type("sync_reopen_prompt_requested", 0.15)
+        self.assertFalse(self.reopen_prompt.exists())
         self._assert_no_type("sync_blocked", 0.25)
         lock.unlink()
         started = self._next_type("sync_started")
