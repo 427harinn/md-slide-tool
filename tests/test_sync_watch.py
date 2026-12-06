@@ -287,11 +287,13 @@ class SyncWatchIntegrationTests(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
-RENDER_INTEGRATION_AVAILABLE = shutil.which("quarto") and shutil.which("bash")
+RENDER_INTEGRATION_AVAILABLE = (
+    shutil.which("quarto") and shutil.which("bash") and shutil.which("pandoc")
+)
 
 
 @unittest.skipUnless(RENDER_INTEGRATION_AVAILABLE,
-                     "real render integration requires Quarto and Bash (run in Dev Container)")
+                     "real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)")
 class SyncRenderIntegrationTests(unittest.TestCase):
     """End-to-end watch --sync checks using the real slidegen render pipeline."""
 
@@ -338,7 +340,7 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         self.events = queue.Queue()
         self.event_history = []
         watch_env = None
-        if self._testMethodName == "test_snapshot_checkpoint_hash_failure_keeps_watch_alive_and_writes_nothing":
+        if self._testMethodName == "test_snapshot_checkpoint_hash_failure_writes_legacy_checkpoint":
             fake_bin = self.project / "fake-bin"
             fake_bin.mkdir()
             fake_pandoc = fake_bin / "pandoc"
@@ -1113,10 +1115,12 @@ prs.save(path)
         self._next_type("sync_started")
         self._next_type("sync_succeeded")
         self._assert_status("in_sync")
+        self._next("in_sync")
         self.assertIn("First open snapshot import", self.qmd.read_text(encoding="utf-8"))
 
-        # The live/open PPTX still carries its old QMD body hash. A new saved
-        # snapshot must be refreshed before preflight and actual import.
+        # The live/open PPTX still carries its original QMD body hash. A new
+        # snapshot bypasses only that guard while reconstruction uses the
+        # original baseline.
         self._save_pptx_body("Second open snapshot import.")
         self._next("pptx_changed")
         second_prompt_event = self._next_type("sync_import_prompt_requested")
