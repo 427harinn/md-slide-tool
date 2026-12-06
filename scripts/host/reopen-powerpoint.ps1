@@ -122,7 +122,7 @@ while ($true) {
                 else {
                     $shell = New-Object -ComObject WScript.Shell
                     $message = "'$fileName' は PowerPoint で開かれています。PowerPoint を保存して閉じ、QMD の変更を反映して開き直しますか？"
-                    $confirmation = $shell.Popup($message, 60, 'PowerPoint', 36)
+                    $confirmation = $shell.Popup($message, 60, 'PowerPoint', 4132)
                     if ($confirmation -eq 6) {
                         try {
                             $application = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
@@ -235,7 +235,7 @@ while ($true) {
 
                     $shell = New-Object -ComObject WScript.Shell
                     $message = "同期が完了しました。PowerPoint で '$fileName' を開き直しますか？"
-                    $confirmation = $shell.Popup($message, 60, 'PowerPoint', 36)
+                    $confirmation = $shell.Popup($message, 60, 'PowerPoint', 4132)
                     if ($confirmation -eq 6) {
                         try {
                             Start-Process -FilePath $pptxPath -ErrorAction Stop | Out-Null
