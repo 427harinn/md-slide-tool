@@ -31,12 +31,7 @@ export type BufferDiffRecord = ConflictRecord & {
   relativePath: string;
   bufferHash: string;
   pptxFingerprint: string;
-  qmdPrefix: string;
-  pptxPrefix: string;
-  qmdSections: Record<string, string>;
-  pptxSections: Record<string, string>;
-  qmdOrder: string[];
-  pptxOrder: string[];
+  bufferUpdatedAt: string;
 };
 
 export type ConflictResolution = {
@@ -154,35 +149,66 @@ export function parseBufferDiff(raw: string): BufferDiffRecord {
   parseConflict(JSON.stringify({ conflictId: record.diffId, detectedAt: record.detectedAt, slides: record.slides }));
   if (typeof record.diffId !== "string" || typeof record.relativePath !== "string"
     || typeof record.bufferHash !== "string" || typeof record.pptxFingerprint !== "string"
-    || typeof record.qmdPrefix !== "string" || typeof record.pptxPrefix !== "string"
-    || !record.qmdSections || typeof record.qmdSections !== "object"
-    || !record.pptxSections || typeof record.pptxSections !== "object"
-    || !Array.isArray(record.qmdOrder) || !Array.isArray(record.pptxOrder)) {
+    || typeof record.bufferUpdatedAt !== "string") {
     throw new Error("Invalid buffer diff fields");
   }
   return record as BufferDiffRecord;
 }
 
-export function applyBufferDiffToText(bufferText: string, diff: BufferDiffRecord,
-  choices: Record<string, "qmd" | "pptx">): string {
+export type BufferDiffTextEdit = { start: number; end: number; text: string };
+
+export function createBufferDiffTextEdits(bufferText: string, diff: BufferDiffRecord,
+  choices: Record<string, "qmd" | "pptx">): BufferDiffTextEdit[] {
   const slideIds = new Set(diff.slides.map(slide => slide.slideId));
   if (Object.keys(choices).length !== slideIds.size
     || Object.entries(choices).some(([id, choice]) => !slideIds.has(id) || !["qmd", "pptx"].includes(choice))) {
     throw new Error("Buffer diff choices do not match its slides");
   }
-  const sections: Record<string, string> = { ...diff.qmdSections };
-  const order = [...diff.qmdOrder];
+  const headings = [...bufferText.matchAll(/^##\s+(.+?)\s+\{[^{}]*slide-id="(slide-[0-9a-f-]+)"[^{}]*\}\s*$/gm)];
+  const ranges = new Map<string, { start: number; end: number; heading: string }>();
+  headings.forEach((match, index) => {
+    const id = match[2];
+    const end = headings[index + 1]?.index ?? bufferText.length;
+    ranges.set(id, { start: match.index!, end, heading: match[0] });
+  });
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  const additions: string[] = [];
   for (const slide of diff.slides) {
-    const side = choices[slide.slideId] === "pptx" ? diff.pptxSections : diff.qmdSections;
-    const section = side[slide.slideId];
-    if (section === undefined) delete sections[slide.slideId];
-    else sections[slide.slideId] = section;
-    if (diff.pptxOrder.includes(slide.slideId) && !order.includes(slide.slideId)) order.push(slide.slideId);
+    const selected = choices[slide.slideId] === "pptx" ? slide.pptxText : slide.qmdText;
+    const range = ranges.get(slide.slideId);
+    if (range) {
+      if (selected.length === 0) {
+        edits.push({ start: range.start, end: range.end, text: "" });
+      } else {
+        const title = selected[0].replace(/^##\s+/, "");
+        const idAttribute = range.heading.match(/\{[^{}]*slide-id="slide-[0-9a-f-]+"[^{}]*\}/)?.[0]
+          ?? `{slide-id="${slide.slideId}"}`;
+        const body = selected.slice(1).join("\n");
+        edits.push({ start: range.start, end: range.end,
+          text: `## ${title} ${idAttribute}\n\n${body}${body ? "\n\n" : ""}` });
+      }
+    } else if (selected.length > 0) {
+      const title = selected[0].replace(/^##\s+/, "");
+      const body = selected.slice(1).join("\n");
+      additions.push(`## ${title} {slide-id="${slide.slideId}"}\n\n${body}${body ? "\n\n" : ""}`);
+    }
   }
-  for (const slideId of diff.pptxOrder) {
-    if (!order.includes(slideId) && sections[slideId] !== undefined) order.push(slideId);
+  if (additions.length > 0) {
+    let text = additions.join("");
+    if (bufferText.length > 0 && !bufferText.endsWith("\n")) text = `\n${text}`;
+    if (bufferText.length > 0 && !bufferText.endsWith("\n\n") && !text.startsWith("\n\n")) text = `\n${text}`;
+    edits.push({ start: bufferText.length, end: bufferText.length, text });
   }
-  return diff.qmdPrefix + order.map(slideId => sections[slideId] ?? "").join("");
+  return edits.sort((a, b) => b.start - a.start);
+}
+
+export function applyBufferDiffToText(bufferText: string, diff: BufferDiffRecord,
+  choices: Record<string, "qmd" | "pptx">): string {
+  let updated = bufferText;
+  for (const edit of createBufferDiffTextEdits(bufferText, diff, choices)) {
+    updated = updated.slice(0, edit.start) + edit.text + updated.slice(edit.end);
+  }
+  return updated;
 }
 
 export function createBufferDiffApplied(diff: BufferDiffRecord, choices: Record<string, "qmd" | "pptx">,

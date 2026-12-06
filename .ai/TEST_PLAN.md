@@ -64,10 +64,11 @@ The current caption remains unnamed in production M2 output. M3 rendering must a
 4. Buffer-diff generation uses captured unsaved text as its QMD side and the trial-import result as its PPTX side.
 5. Buffer Apply uses WorkspaceEdit, leaves the editor dirty, and writes a receipt without writing the QMD file.
 6. Receipt consumption waits until QMD is clean/saved and requires matching diff ID, PPTX fingerprint, and exact saved slide text.
-7. Post-Apply edits and changed PPTX fingerprints invalidate the matching choice; image/mixed rows remain unresolved conflicts.
+7. Post-Apply edits and changed PPTX fingerprints invalidate the matching choice permanently, including changed-then-restored PPTX bytes; image/mixed rows remain unresolved conflicts.
 8. PPTX choice advances the checkpoint only after complete content and asset equality; dirty state never writes QMD or advances a checkpoint.
+9. `buffer-diff.json` stores the conflict-shaped per-slide payload and minimal identity metadata, not duplicated full-document section maps; Apply locates sections in the hash-verified live buffer.
 
-Required evidence: watcher integration tests for blocked-state stability and buffer-diff generation; unit tests for exact capture schema, prompt dedupe, WorkspaceEdit text composition, saved receipt consumption, post-edit invalidation, changed-fingerprint invalidation, and image/mixed-row preservation. Run the full suite with Pandoc present and absent; do not count skipped sync-render integration tests as passing.
+Required evidence: watcher integration tests for blocked-state stability, buffer-diff generation, saved QMD/PPTX choice consumption, full content/assets checkpoint gating, and changed-then-restored fingerprint invalidation; unit tests for exact capture/diff schemas, prompt dedupe, WorkspaceEdit section composition, post-edit invalidation, and image/mixed-row preservation. Run the full suite with Pandoc present and absent; do not count skipped sync-render integration tests as passing.
 
 ## M3 required checks
 

@@ -3,7 +3,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
-  applyBufferDiffToText, BufferDiffRecord, claimConflictNotification, ConflictRecord,
+  BufferDiffRecord, claimConflictNotification, ConflictRecord, createBufferDiffTextEdits,
   dirtyQmdPromptAction, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL, DIRTY_QMD_SAVE_LABEL,
   createBufferDiffApplied, isConflictNotificationChoice, shownConflictIdsForSession,
   parseBufferDiff, parseConflict, revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh,
@@ -296,10 +296,13 @@ async function applyBufferDiff(projectDir: string, diff: BufferDiffRecord,
   if (crypto.createHash("sha256").update(bufferText, "utf8").digest("hex") !== diff.bufferHash) {
     throw new Error("QMD バッファが比較時から変更されています。再度差分を作成してください");
   }
-  const updatedText = applyBufferDiffToText(bufferText, diff, choices);
+  const textEdits = createBufferDiffTextEdits(bufferText, diff, choices);
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(document.uri, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)),
-    updatedText);
+  for (const textEdit of textEdits) {
+    edit.replace(document.uri,
+      new vscode.Range(document.positionAt(textEdit.start), document.positionAt(textEdit.end)),
+      textEdit.text);
+  }
   if (!(await vscode.workspace.applyEdit(edit))) throw new Error("QMD バッファを更新できませんでした");
   if (!document.isDirty) throw new Error("QMD の変更が未保存状態になりませんでした");
   await writeBufferDiffApplied(stateDirectory(projectDir), createBufferDiffApplied(diff, choices));

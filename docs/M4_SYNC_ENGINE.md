@@ -264,3 +264,10 @@ lock がユーザー回答前に解けた場合は、次の watcher 評価で競
 8. PPTX choice advances the checkpoint only after complete content and asset equality; dirty state never writes QMD or advances a checkpoint.
 
 Required evidence: watcher integration tests for blocked-state stability and buffer-diff generation; unit tests for exact capture schema, prompt dedupe, WorkspaceEdit text composition, saved receipt consumption, post-edit invalidation, changed-fingerprint invalidation, and image/mixed-row preservation. Run the full suite with Pandoc present and absent; do not count skipped sync-render integration tests as passing.
+## M5b buffer-diff record schema and editor application
+
+`vscode-buffer.json` is `{relativePath, text, updatedAt, pptxFingerprint}`. The fingerprint binds the captured text to the specific dirty-QMD prompt; the watcher discards a capture whose fingerprint does not match the current blocked PPTX.
+
+`buffer-diff.json` keeps the required conflict-shaped `slides` array (`slideId`, `heading`, `qmdText`, `pptxText`, `kind`) plus only `diffId`, `detectedAt`, `relativePath`, `bufferUpdatedAt`, `bufferHash`, and `pptxFingerprint`. It does not persist another full copy of QMD/PPTX section maps or their prefixes. The extension verifies `bufferHash`, locates section ranges by their stable `slide-id` in the live buffer, and builds one WorkspaceEdit from only the selected slide text. Front matter and untouched slide sections come directly from the verified live buffer.
+
+When the watcher observes a stable PPTX fingerprint different from a saved buffer-diff episode, it deletes that episode. The decision cannot become active again if PPTX bytes later return to the earlier fingerprint. A PPTX choice advances the checkpoint only after a full candidate import comparison of QMD content, assets, and referenced image bytes.

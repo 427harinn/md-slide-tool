@@ -374,8 +374,6 @@ def create_buffer_diff_record(project_dir: Path, qmd: Path, buffer_text: bytes,
     document_id = json.loads(assets_path(qmd).read_text(encoding="utf-8")).get("documentId", "")
     buffer_qmd = _ensure_conflict_slide_ids(buffer_text, document_id)
     candidate_qmd = _ensure_conflict_slide_ids(candidate_qmd, document_id)
-    q_prefix, q_sections = _qmd_slide_sections(buffer_qmd)
-    p_prefix, p_sections = _qmd_slide_sections(candidate_qmd)
     q_images = read_content_inputs(qmd, assets_path(qmd))[2]
     slides = build_conflict_slides(
         buffer_qmd, candidate_qmd, assets_path(qmd).read_bytes(), candidate_assets,
@@ -398,12 +396,6 @@ def create_buffer_diff_record(project_dir: Path, qmd: Path, buffer_text: bytes,
         "bufferHash": sha256_bytes(buffer_text),
         "pptxFingerprint": pptx_fingerprint,
         "slides": slides,
-        "qmdPrefix": q_prefix.decode("utf-8"),
-        "pptxPrefix": p_prefix.decode("utf-8"),
-        "qmdSections": {sid: chunk.decode("utf-8") for sid, _heading, chunk, _text in q_sections},
-        "pptxSections": {sid: chunk.decode("utf-8") for sid, _heading, chunk, _text in p_sections},
-        "qmdOrder": [sid for sid, *_ in q_sections],
-        "pptxOrder": [sid for sid, *_ in p_sections],
     }
     atomic_write_json(buffer_path, record, "buffer-diff")
     return record
@@ -490,7 +482,15 @@ def buffer_diff_episode_matches(project_dir: Path, qmd: Path, pptx_fingerprint: 
     path = sync_state_dir(project_dir) / "buffer-diff-episode.json"
     try:
         episode = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(episode, dict) or episode.get("pptxFingerprint") != pptx_fingerprint:
+        if not isinstance(episode, dict):
+            return None
+        if episode.get("pptxFingerprint") != pptx_fingerprint:
+            # An observed new PPTX state permanently retires this decision,
+            # even if the old bytes later return.
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
             return None
         raw = _ensure_conflict_slide_ids(qmd.read_bytes(), document_id)
         _prefix, sections = _qmd_slide_sections(raw)

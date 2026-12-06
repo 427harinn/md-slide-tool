@@ -503,3 +503,18 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-M5B-05:** 解決後にconflict markerを消し、既存M1–M3 / DOCX / T-422〜T-427 / M5aの動作を保つ。拡張バージョンは0.2.0、ローカルVSIXを更新する。
   - Verification: full `npm test`, extension check/package, review.
   - Status: PASS - Dev Container npm test passed 123 Python tests and 2 extension tests; version 0.2.0 VSIX packaged; Review, Test, and Architecture passed. GUI remains under AC-M5B-02.
+
+## M5b buffer-diff flow acceptance addendum (fix round 2)
+
+- **AC-M5B-06:** `vscode-buffer.json` binds its capture to the exact blocked PPTX fingerprint. `buffer-diff.json` stores only diff identity/fingerprint/hash/path metadata and the conflict-shaped per-slide text payload; Apply locates selected sections in the hash-verified live editor buffer and preserves front matter/unselected content.
+  - Verification: extension schema/section-edit tests and watcher stale-capture integration test.
+  - Status: UNVERIFIED pending focused and full-suite rerun.
+- **AC-M5B-07:** A buffer-diff episode is permanently deleted when the watcher observes a different stable PPTX fingerprint; restoring the previous PPTX fingerprint cannot reactivate the old choice.
+  - Verification: changed-then-restored watcher integration test and backend helper test.
+  - Status: UNVERIFIED pending focused and full-suite rerun.
+- **AC-M5B-08:** A saved PPTX-side buffer choice advances the checkpoint to `in_sync` only after full QMD content, assets, and referenced image comparison succeeds. QMD remains untouched while dirty.
+  - Verification: Dev Container watcher integration test using a candidate-import QMD save and checkpoint fingerprint assertions.
+  - Status: UNVERIFIED pending focused and full-suite rerun.
+- **AC-M5B-09:** Real VS Code dirty-buffer WorkspaceEdit behavior and PowerPoint COM prompts are validated on Windows.
+  - Verification: manual VS Code / PowerPoint check.
+  - Status: HUMAN_REQUIRED.

@@ -71,6 +71,10 @@ class SyncCheckpointTests(unittest.TestCase):
 
     def test_buffer_diff_uses_unsaved_text_and_consumes_matching_saved_choice(self):
         qmd, diff = self._buffer_diff_fixture()
+        self.assertEqual(set(diff), {
+            "diffId", "detectedAt", "relativePath", "bufferUpdatedAt", "bufferHash",
+            "pptxFingerprint", "slides",
+        })
         self.assertIn("Unsaved body.", "\n".join(diff["slides"][0]["qmdText"]))
         self.assertIn("PPTX body.", "\n".join(diff["slides"][0]["pptxText"]))
         state_dir = sync_state_dir(self.project)
@@ -87,6 +91,32 @@ class SyncCheckpointTests(unittest.TestCase):
         self.assertEqual(buffer_diff_episode_matches(
             self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
         )["matchedChoices"], {slide["slideId"]: "qmd"})
+
+    def test_buffer_episode_is_permanently_retired_after_fingerprint_changes(self):
+        qmd, diff = self._buffer_diff_fixture()
+        state_dir = sync_state_dir(self.project)
+        atomic_write_json(state_dir / "buffer-diff.json", diff, "buffer-diff")
+        slide = diff["slides"][0]
+        atomic_write_json(state_dir / "buffer-diff-applied.json", {
+            "diffId": diff["diffId"], "appliedAt": "2026-12-07T00:01:00Z",
+            "pptxFingerprint": "pptx-fingerprint", "choices": {slide["slideId"]: "qmd"},
+            "decidedTexts": {slide["slideId"]: {"qmdText": slide["qmdText"], "pptxText": slide["pptxText"]}},
+        }, "buffer-diff-applied")
+        qmd.write_bytes(qmd.read_bytes().replace(b"Buffer body.", b"Unsaved body."))
+        self.assertIsNotNone(consume_buffer_diff_applied(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        ))
+        episode_path = state_dir / "buffer-diff-episode.json"
+        self.assertIsNotNone(buffer_diff_episode_matches(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        ))
+        self.assertIsNone(buffer_diff_episode_matches(
+            self.project, qmd, "changed-fingerprint", DOCUMENT_ID,
+        ))
+        self.assertFalse(episode_path.exists())
+        self.assertIsNone(buffer_diff_episode_matches(
+            self.project, qmd, "pptx-fingerprint", DOCUMENT_ID,
+        ))
 
     def test_buffer_diff_edited_after_apply_and_changed_fingerprint_are_not_consumed(self):
         qmd, diff = self._buffer_diff_fixture()

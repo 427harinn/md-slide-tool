@@ -7,6 +7,7 @@ const {
   claimConflictNotification, isConflictNotificationChoice,
   dirtyQmdPromptAction,
   applyBufferDiffToText, createBufferDiffApplied, parseBufferDiff, parseConflict,
+  createBufferDiffTextEdits,
   revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh, shouldOpenBufferDiff,
   shouldPromptForDirtyQmd,
   shownConflictIdsForSession, writeBufferDiffApplied, writeConflictResolution, writeVscodeBuffer,
@@ -103,16 +104,12 @@ test("buffer diff opens only while its PPTX is blocked and unapplied", () => {
 test("buffer diff applies only selected section and records the decision", async () => {
   const diff = parseBufferDiff(JSON.stringify({
     diffId: "diff-1", detectedAt: "2026-12-07T00:00:00Z", relativePath: "deck.qmd",
-    bufferHash: "hash", pptxFingerprint: "pptx-fp", slides: [
+    bufferHash: "hash", pptxFingerprint: "pptx-fp", bufferUpdatedAt: "2026-12-07T00:00:30Z", slides: [
       { slideId: "slide-1", heading: "Slide", qmdText: ["## Slide", "QMD"],
         pptxText: ["## Slide", "PPTX"], kind: "text" },
     ],
-    qmdPrefix: "---\ntitle: Deck\n---\n\n", pptxPrefix: "---\ntitle: Deck\n---\n\n",
-    qmdSections: { "slide-1": '## Slide {slide-id="slide-1"}\n\nQMD\n' },
-    pptxSections: { "slide-1": '## Slide {slide-id="slide-1"}\n\nPPTX\n' },
-    qmdOrder: ["slide-1"], pptxOrder: ["slide-1"],
   }));
-  const source = diff.qmdPrefix + diff.qmdSections["slide-1"];
+  const source = '---\ntitle: Deck\n---\n\n## Slide {slide-id="slide-1"}\n\nQMD\n';
   assert.match(applyBufferDiffToText(source, diff, { "slide-1": "pptx" }), /PPTX/);
   assert.doesNotMatch(applyBufferDiffToText(source, diff, { "slide-1": "pptx" }), /QMD/);
   const applied = createBufferDiffApplied(diff, { "slide-1": "pptx" }, "2026-12-07T00:01:00Z");
@@ -136,18 +133,20 @@ test("buffer diff applies only selected section and records the decision", async
 test("buffer diff reconstruction preserves front matter and every unselected section byte-for-byte", () => {
   const diff = parseBufferDiff(JSON.stringify({
     diffId: "diff-sections", detectedAt: "2026-12-07T00:00:00Z", relativePath: "deck.qmd",
-    bufferHash: "hash", pptxFingerprint: "pptx-fp",
-    qmdPrefix: "---\ntitle: Preserved\n---\n\n",
-    pptxPrefix: "---\ntitle: Preserved\n---\n\n",
-    qmdSections: { one: "## One {slide-id=\"one\"}\n\nQMD one.\n\n", two: "## Two {slide-id=\"two\"}\n\nUntouched spacing.\n\n" },
-    pptxSections: { one: "## One {slide-id=\"one\"}\n\nPPTX one.\n\n" },
-    qmdOrder: ["one", "two"], pptxOrder: ["one"],
-    slides: [{ slideId: "one", heading: "One", qmdText: ["## One", "QMD one."],
+    bufferHash: "hash", pptxFingerprint: "pptx-fp", bufferUpdatedAt: "2026-12-07T00:00:00Z",
+    slides: [{ slideId: "slide-1", heading: "One", qmdText: ["## One", "QMD one."],
       pptxText: ["## One", "PPTX one."], kind: "text" }],
   }));
-  const output = applyBufferDiffToText(diff.qmdPrefix + diff.qmdSections.one + diff.qmdSections.two,
-    diff, { one: "pptx" });
-  assert.ok(output.startsWith(diff.qmdPrefix));
-  assert.ok(output.endsWith(diff.qmdSections.two));
-  assert.ok(output.includes(diff.pptxSections.one));
+  const prefix = "---\ntitle: Preserved\n---\n\n";
+  const untouched = '## Two {slide-id="slide-2"}\n\nUntouched spacing.\n\n';
+  const source = `${prefix}## One {slide-id="slide-1"}\n\nQMD one.\n\n${untouched}`;
+  const output = applyBufferDiffToText(source, diff, { "slide-1": "pptx" });
+  const edits = createBufferDiffTextEdits(source, diff, { "slide-1": "pptx" });
+  assert.equal(edits.length, 1, "Apply creates an edit only for the selected slide section");
+  assert.equal(source.slice(edits[0].start, edits[0].end), '## One {slide-id="slide-1"}\n\nQMD one.\n\n');
+  assert.match(edits[0].text, /\{slide-id="slide-1"\}/, "selected slide attributes are preserved");
+  assert.ok(output.startsWith(prefix));
+  assert.ok(output.endsWith(untouched));
+  assert.ok(output.includes("PPTX one."));
+  assert.equal((JSON.stringify(diff).match(/qmdPrefix|pptxPrefix|qmdSections|pptxSections|qmdOrder|pptxOrder/g) ?? []).length, 0);
 });
