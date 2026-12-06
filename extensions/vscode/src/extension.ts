@@ -9,6 +9,7 @@ type ProjectState = {
   timer: NodeJS.Timeout;
   watchers: vscode.FileSystemWatcher[];
   statusItem: vscode.StatusBarItem;
+  promptBusy: boolean;
 };
 
 const states = new Map<string, ProjectState>();
@@ -51,6 +52,17 @@ function locateDocument(projectDir: string, pptxFileName: string): vscode.TextDo
 }
 
 async function handlePrompt(projectDir: string): Promise<void> {
+  const state = states.get(projectDir);
+  if (state?.promptBusy) return;
+  if (state) state.promptBusy = true;
+  try {
+    await handlePromptInner(projectDir);
+  } finally {
+    if (state) state.promptBusy = false;
+  }
+}
+
+async function handlePromptInner(projectDir: string): Promise<void> {
   const promptPath = path.join(stateDirectory(projectDir), "import-prompt.json");
   let prompt: ImportPrompt;
   try {
@@ -121,9 +133,14 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   context.subscriptions.push(item);
   const state: ProjectState = {
     projectDir,
-    timer: setInterval(() => { void writeState(projectDir); }, 5000),
+    timer: setInterval(() => {
+      void writeState(projectDir);
+      void handlePrompt(projectDir);
+      void updateStatus(projectDir);
+    }, 5000),
     watchers: [watcher, syncWatcher],
     statusItem: item,
+    promptBusy: false,
   };
   states.set(projectDir, state);
   watcher.onDidCreate(() => { void handlePrompt(projectDir); });
@@ -132,6 +149,7 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   syncWatcher.onDidChange(() => { void updateStatus(projectDir); });
   void writeState(projectDir);
   void updateStatus(projectDir);
+  void handlePrompt(projectDir);
 }
 
 function refreshOpenProjects(context: vscode.ExtensionContext): void {
