@@ -191,6 +191,8 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertIn("Status: in_sync", status.stdout)
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        self.checkpoint = self.project / ".md-slide-tool" / "checkpoints" / f"{document_id}.json"
         self.events = queue.Queue()
         self.process = subprocess.Popen(
             ["node", str(ROOT / "cli" / "slidegen.js"), "watch", str(self.qmd),
@@ -242,7 +244,7 @@ class SyncRenderIntegrationTests(unittest.TestCase):
             event = self.events.get(timeout=max(0.1, deadline - time.monotonic()))
             if event.get("type") == event_type:
                 return event
-            if event.get("type") in ("sync_succeeded", "sync_failed"):
+            if event.get("type") in ("sync_started", "sync_succeeded", "sync_failed"):
                 self.fail(f"expected {event_type}, received {event}")
         self.fail(f"timed out waiting for {event_type}")
 
@@ -324,6 +326,72 @@ prs.save(path)
         self.pptx.write_bytes(self.pptx.read_bytes() + b"external PPTX edit")
         self._next("conflict")
         self._assert_no_type("sync_started", 0.2)
+
+    def test_watch_sync_reports_conflict_once_without_mutating_then_resumes_and_rearms(self):
+        pptx_at_start = self.pptx.read_bytes()
+        qmd_at_start = self.qmd.read_bytes()
+        lock_path = (
+            self.project / ".md-slide-tool" / "locks" / "document" /
+            json.loads(self.assets.read_text(encoding="utf-8"))["documentId"] / "owner.lock"
+        )
+
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(
+                self.qmd.read_text(encoding="utf-8") + "\nConcurrent QMD edit.\n",
+                encoding="utf-8",
+            )
+            self._edit_pptx()
+        conflict_files = {
+            "qmd": self.qmd.read_bytes(),
+            "pptx": self.pptx.read_bytes(),
+            "assets": self.assets.read_bytes(),
+            "checkpoint": self.checkpoint.read_bytes(),
+        }
+        conflict = self._next_type("sync_conflict")
+        self.assertEqual(conflict["judgment"], "conflict")
+        self.assertEqual(conflict["changed_sides"], ["qmd", "pptx"])
+        self.assertEqual(conflict["matches"], {"qmd": False, "pptx": False, "assets": True})
+        self.assertIn("手動で解決してください", conflict["message"])
+        self.assertNotEqual(conflict_files["qmd"], qmd_at_start)
+        self.assertNotEqual(conflict_files["pptx"], pptx_at_start)
+        self.assertEqual(self.qmd.read_bytes(), conflict_files["qmd"])
+        self.assertEqual(self.pptx.read_bytes(), conflict_files["pptx"])
+        self.assertEqual(self.assets.read_bytes(), conflict_files["assets"])
+        self.assertEqual(self.checkpoint.read_bytes(), conflict_files["checkpoint"])
+        self._assert_no_type("sync_conflict", 0.3)
+        self._assert_no_type("sync_started", 0.1)
+
+        # Revert PPTX to its checkpoint version. The remaining QMD-only change
+        # should return to the normal render path and establish a new checkpoint.
+        self.pptx.write_bytes(pptx_at_start)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self._assert_status("in_sync")
+        resolved_checkpoint = self.checkpoint.read_bytes()
+        self.assertNotEqual(resolved_checkpoint, conflict_files["checkpoint"])
+
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(
+                self.qmd.read_text(encoding="utf-8") + "\nSecond concurrent QMD edit.\n",
+                encoding="utf-8",
+            )
+            self._edit_pptx()
+        second_conflict_files = {
+            "qmd": self.qmd.read_bytes(),
+            "pptx": self.pptx.read_bytes(),
+            "assets": self.assets.read_bytes(),
+            "checkpoint": self.checkpoint.read_bytes(),
+        }
+        second_conflict = self._next_type("sync_conflict")
+        self.assertEqual(second_conflict["changed_sides"], ["qmd", "pptx"])
+        self.assertEqual(second_conflict["matches"], {"qmd": False, "pptx": False, "assets": True})
+        self.assertEqual(self.qmd.read_bytes(), second_conflict_files["qmd"])
+        self.assertEqual(self.pptx.read_bytes(), second_conflict_files["pptx"])
+        self.assertEqual(self.assets.read_bytes(), second_conflict_files["assets"])
+        self.assertEqual(self.checkpoint.read_bytes(), second_conflict_files["checkpoint"])
+        self._assert_no_type("sync_conflict", 0.3)
+        self._assert_no_type("sync_started", 0.1)
 
     def test_watch_sync_imports_pptx_edits_then_renders_and_returns_to_in_sync(self):
         before_assets = json.loads(self.assets.read_text(encoding="utf-8"))

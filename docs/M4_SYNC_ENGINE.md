@@ -60,6 +60,8 @@ T-417 で `slidegen watch <file.qmd|file.pptx> --sync` を追加した。`--sync
 
 T-418 では安定した `pptx_changed` も自動同期する。隣接する `~$<PPTXファイル名>` があれば同期せず、`sync_blocked` / `pptx_open` を同じ変更 episode につき1回だけ出す。ロック解除後も `pptx_changed` であれば、既存 `run_locked(..., ["import", <PPTX>])` を呼び、その成功後に既存 `run_locked(..., ["render"])` を呼ぶ。開始イベントには `phase: "import"`、成功イベントには `phase: "render"` を含める。失敗イベントは `phase: "import"` または `phase: "render"` と失敗理由を含み、失敗した PPTX fingerprint では再試行しない。import 成功後の render 失敗で QMD が `qmd_changed` のまま残った場合も、その import 由来の QMD fingerprint を同じ失敗 episode として抑止する。次の新しい安定変更では再評価する。`conflict`、`in_sync`、`no_checkpoint` は自動処理しない。
 
+`--sync` の安定判定が `conflict` になった場合は `sync_conflict` を出力し、`matches` の内訳と `changed_sides`（`qmd` / `pptx`）および手動解決を求めるメッセージを含める。競合 episode 中は一度だけ通知し、`conflict` 以外へ遷移した後の再競合は新しい episode として通知する。競合中は render/import を実行せず、QMD / PPTX / assets.json / checkpoint を変更しない。通常の judgment イベントは引き続き出力する。
+
 同期イベントは通常の judgment イベントと区別するため `type` を含む。開始・成功は `sync_started` / `sync_succeeded`、失敗は `sync_failed` とし、失敗には `reason` を含める。イベントには `timestamp`、`target`、`judgment`、`matches` も含む。render/import の標準出力は標準エラーへ流し、標準出力を JSON Lines のまま保つ。成功時は既存 transaction がチェックポイントを更新し、watch は `in_sync` への judgment 遷移を通知する。失敗した変更 fingerprint では再試行せず、次に別の安定変更が観測された時だけ再度試行する。
 
 render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTransaction` にチェックポイントを最後の操作としてstageする。出力とチェックポイントは同じcommit/recovery境界で確定し、commit失敗時は同じtransactionでrollbackされる。初回チェックポイントはrenderまたはimport成功時にのみ作成する。本文を複製しない原則は維持する。比較対象となる要素の具体的な線引きは未確定であり、M3 が扱える要素に限定する方針のもとで後続設計に委ねる。
