@@ -116,10 +116,10 @@ cd extensions/vscode
 npm install
 npm run check
 npx @vscode/vsce package
-code --install-extension md-slide-sync-0.1.0.vsix
+code --install-extension md-slide-sync-0.2.0.vsix
 ```
 
-生成した `extensions/vscode/md-slide-sync-0.1.0.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
+生成した `extensions/vscode/md-slide-sync-0.2.0.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
 
 ## 両側変更時の扱い
 
@@ -204,3 +204,44 @@ M5a は byte fingerprint が `conflict` を返した場合だけ、T-427 の内�
 どちらかの内容指紋が計算できない場合も再判定しないで従来の競合扱いとする。古いチェックポイントに `contentHash` または `frontMatterHash` が存在しない場合は安全のため再判定せず、その checkpoint を移行目的で書き換えない。再判定に使う PPTX 試行取り込みは T-427 の一時 snapshot／一時領域で行い、実 QMD、assets、PPTX を変更しない。
 
 競合から `qmd_changed`、`pptx_changed`、または `in_sync` に再分類できた場合は `sync_conflict_resolved` を出し、結果の judgment を含める。再分類後の処理は対応する既存フローに合流する。本物の競合、旧 checkpoint、比較失敗は従来の `sync_conflict` を出す。M5a は差分 UI、勝者選択、競合解決画面を追加しない。
+
+## M5b: 本物の競合の差分表示と解決
+
+M5a の再判定後も `conflict` のまま残った場合、watcher は既存 QMD と PPTX の試行取り込み結果を `slide-id` で対応づけ、`.md-slide-tool/conflict.json` に差分を保存する。1つの安定した競合 episode につき一度だけ作り、同一の差分で watcher が再起動した場合は既存の `conflictId` を保つ。
+
+```json
+{
+  "conflictId": "<uuid>",
+  "detectedAt": "<ISO 8601 UTC>",
+  "slides": [
+    {
+      "slideId": "slide-<uuid>",
+      "heading": "QMD 側の見出し（なければ PPTX 側）",
+      "qmdText": ["QMD側の行"],
+      "pptxText": ["PPTX側の行"],
+      "kind": "text"
+    }
+  ]
+}
+```
+
+`qmdText` / `pptxText` は見出し行と本文行の配列で、片側にだけあるスライドはもう一方を空配列にする。画像は slide-id / element-id ごとの画像バイトハッシュで比較し、画像自体は保存・表示せず `kind: "image"` またはテキストと画像の両方が異なる `kind: "both"` で示す。安全な試行取り込みに失敗して比較元が得られない場合も競合を記録し、`slides: []` として選択 UI を無効にする。
+
+VS Code 拡張は既存の5秒ポーリングで conflict.json を読み、`conflictId` ごとに一度だけ「差分を見る」「後で」を通知する。「差分を見る」では QMD 側を先に表示し、競合したスライドごとに QMD / PPTX の採用を選ぶ。選択の初期値は QMD。パネルを閉じるだけではファイルを書かない。
+
+「解決を適用」を押した場合だけ、拡張は `.md-slide-tool/conflict-resolution.json` を原子的に作る。
+
+```json
+{
+  "conflictId": "<上記と同じUUID>",
+  "resolvedAt": "<ISO 8601 UTC>",
+  "choices": {
+    "slide-<uuid>": "qmd",
+    "slide-<uuid>": "pptx"
+  }
+}
+```
+
+watcher は現在の `conflictId` と一致する選択だけを受け入れる。選んだ側の QMD セクションと assets / 参照画像を組み立て、M3 の回復可能 transaction 内で QMD、assets、checkpoint、pending-render marker、競合ファイルを更新する。適用前の読み取り・検証・transaction が失敗した場合は同期ファイルと checkpoint を変えず、`sync_failed`（`phase: "conflict_resolution"`）を出して競合を残す。適用できたら `sync_conflict_resolved` を出す。
+
+PPTX が閉じていれば watcher は pending-render 経由で再 render する。PPTX が開いていれば開いたファイルを上書きせず、解決済み QMD と checkpoint だけを更新する。`pending-render/<document-id>` は watcher が `in_sync` を維持するため、M5a の内容再判定で競合へ戻らない。PPTX の lock が消えた後に既存 T-427 の遅延 render が一度動き、PowerPoint 側へ反映する。

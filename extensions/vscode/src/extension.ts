@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { ConflictRecord, parseConflict, writeConflictResolution } from "./conflict";
 
 type OpenDocumentState = { relativePath: string; isDirty: boolean; updatedAt: string };
 type ImportPrompt = { pptxFileName: string; requestId: string; requestedAt: string };
@@ -144,11 +146,121 @@ async function updateStatus(projectDir: string): Promise<void> {
   } catch { /* Keep the last state while the watcher is not running. */ }
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, character => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
+  }[character] as string));
+}
+
+function conflictHtml(conflict: ConflictRecord): string {
+  const nonce = crypto.randomBytes(18).toString("base64");
+  const cards = conflict.slides.map(slide => {
+    const qmd = slide.qmdText.length ? slide.qmdText.join("\n") : "（スライドなし）";
+    const pptx = slide.pptxText.length ? slide.pptxText.join("\n") : "（スライドなし）";
+    const imageNote = slide.kind === "image" || slide.kind === "both"
+      ? '<p class="image-diff">画像が違います</p>' : "";
+    return `<section class="slide" data-slide-id="${escapeHtml(slide.slideId)}">
+      <h2>${escapeHtml(slide.heading || "見出しなし")}</h2>
+      <p class="slide-id">${escapeHtml(slide.slideId)}</p>${imageNote}
+      <div class="sides"><article><h3>QMD（現在）</h3><pre>${escapeHtml(qmd)}</pre></article>
+      <article><h3>PPTX（試行取り込み）</h3><pre>${escapeHtml(pptx)}</pre></article></div>
+      <fieldset><legend>このスライドで採用する内容</legend>
+        <label><input type="radio" name="${escapeHtml(slide.slideId)}" value="qmd" checked> QMD を採用する</label>
+        <label><input type="radio" name="${escapeHtml(slide.slideId)}" value="pptx"> PPTX を採用する</label>
+      </fieldset></section>`;
+  }).join("\n");
+  const noDiff = conflict.slides.length === 0
+    ? "<p>差分を表示できる対応スライドがありません。対象ファイルを確認してください。</p>" : "";
+  return `<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"><style nonce="${nonce}">
+      body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:1rem}
+      .slide{border:1px solid var(--vscode-panel-border);padding:1rem;margin:1rem 0}
+      .slide-id{opacity:.7;font-size:.85em}.sides{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+      pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--vscode-textCodeBlock-background);padding:.8rem;min-height:2rem}
+      fieldset{display:flex;gap:1.5rem;flex-wrap:wrap;border:0;padding:1rem 0 0}
+      .image-diff{font-weight:600;color:var(--vscode-editorWarning-foreground)}
+      button{padding:.5rem 1rem}.actions{position:sticky;bottom:0;background:var(--vscode-editor-background);padding:1rem 0}
+    </style></head><body><h1>競合の差分</h1>
+    <p>QMD を基準に表示しています。各スライドで採用する側を選んでください。</p>${noDiff}${cards}
+    <div class="actions"><button id="apply" ${conflict.slides.length ? "" : "disabled"}>解決を適用</button>
+    <span id="status" role="status"></span></div><script nonce="${nonce}">
+      const vscode = acquireVsCodeApi();
+      document.getElementById('apply').addEventListener('click', () => {
+        const choices = {};
+        document.querySelectorAll('.slide').forEach(slide => {
+          const selected = slide.querySelector('input:checked');
+          if (selected) choices[slide.dataset.slideId] = selected.value;
+        });
+        vscode.postMessage({ type: 'apply', choices });
+        document.getElementById('status').textContent = '解決を送信しました';
+      });
+    </script></body></html>`;
+}
+
+function openConflictPanel(projectDir: string, fileName: string, conflict: ConflictRecord,
+  context: vscode.ExtensionContext): void {
+  const panel = vscode.window.createWebviewPanel(
+    "mdSlideConflict", `競合: ${fileName}`, vscode.ViewColumn.Active,
+    { enableScripts: true, localResourceRoots: [] },
+  );
+  panel.webview.html = conflictHtml(conflict);
+  panel.webview.onDidReceiveMessage(async message => {
+    if (!message || message.type !== "apply" || !message.choices
+      || typeof message.choices !== "object") return;
+    try {
+      await writeConflictResolution(stateDirectory(projectDir), conflict,
+        message.choices as Record<string, "qmd" | "pptx">);
+      panel.dispose();
+      const document = qmdDocuments(projectDir)[0];
+      if (document && vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()) {
+        void scheduleEditorRefresh(document);
+      }
+      void vscode.window.showInformationMessage(`'${fileName}' の競合解決を watcher に送りました。`);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`競合解決を書き込めませんでした: ${String(error)}`);
+    }
+  }, undefined, context.subscriptions);
+}
+
+async function handleConflict(projectDir: string, context: vscode.ExtensionContext): Promise<void> {
+  const state = states.get(projectDir);
+  if (state?.promptBusy) return;
+  if (state) state.promptBusy = true;
+  try {
+    let conflict: ConflictRecord;
+    try {
+      conflict = parseConflict(await fs.readFile(
+        path.join(stateDirectory(projectDir), "conflict.json"), "utf8",
+      ));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.warn("md-slide: invalid conflict record", error);
+      }
+      return;
+    }
+    const storedIds = context.globalState.get<unknown>("notifiedConflictIds", []);
+    const ids = Array.isArray(storedIds) ? storedIds.filter((id): id is string => typeof id === "string") : [];
+    if (ids.includes(conflict.conflictId)) return;
+    await context.globalState.update("notifiedConflictIds", [...ids, conflict.conflictId].slice(-100));
+    const fileName = path.basename(qmdDocuments(projectDir)[0]?.uri.fsPath ?? projectDir);
+    const answer = await vscode.window.showWarningMessage(
+      `'${fileName}' に競合があります。差分を確認して解決しますか？`, "差分を見る", "後で",
+    );
+    if (answer === "差分を見る") openConflictPanel(projectDir, fileName, conflict, context);
+  } catch (error) {
+    console.warn("md-slide: could not handle conflict notification", error);
+  } finally {
+    if (state) state.promptBusy = false;
+  }
+}
+
 function configureProject(projectDir: string, context: vscode.ExtensionContext): void {
   if (states.has(projectDir)) return;
   const base = vscode.Uri.file(projectDir);
   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/import-prompt.json"));
   const syncWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/sync-state.json"));
+  const conflictWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/conflict.json"));
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   item.text = "$(sync) md-slide: waiting";
   item.tooltip = `${path.basename(projectDir)} — md-slide synchronization state`;
@@ -159,15 +271,18 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
     timer: setInterval(() => {
       void writeState(projectDir);
       void handlePrompt(projectDir);
+      void handleConflict(projectDir, context);
       void updateStatus(projectDir);
     }, 5000),
-    watchers: [watcher, syncWatcher],
+    watchers: [watcher, syncWatcher, conflictWatcher],
     statusItem: item,
     promptBusy: false,
   };
   states.set(projectDir, state);
   watcher.onDidCreate(() => { void handlePrompt(projectDir); });
   watcher.onDidChange(() => { void handlePrompt(projectDir); });
+  conflictWatcher.onDidCreate(() => { void handleConflict(projectDir, context); });
+  conflictWatcher.onDidChange(() => { void handleConflict(projectDir, context); });
   syncWatcher.onDidCreate(() => { void updateStatus(projectDir); });
   syncWatcher.onDidChange(() => { void updateStatus(projectDir); });
   void writeState(projectDir);
