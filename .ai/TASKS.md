@@ -81,3 +81,9 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **やること**：M4 の自動テストを追加し、M1〜M3 と DOCX の既存 regression を確認する。実機必須項目は別途実施する。
 - **完了の目安**：自動検証が通り、実機必須項目と未検証事項が明示される。未確定事項に依存するテストは設計確定後に具体化する。
 - **未完了 gate**：QMD open-dirty 保護は HUMAN_REQUIRED のまま。T-421 では実装・検証せず、AC-T418-05 の受入条件を閉じない。
+
+### T-422: 同期成功後の PowerPoint 自動再オープン
+
+- **状態**：実装・自動検証済み。Dev Container の `npm test` は 89 件 PASS。Windows PowerShell 5.1 の構文チェックも PASS。追加分として、再オープン直前に Yes/No 確認（60秒タイムアウト）を表示し、No / タイムアウトでは開かず依頼を消費する。期限切れ・ロック中依頼がダイアログなしで消費されることを Windows PowerShell 5.1 で再確認済み。ダイアログ表示自体は遥との実機確認待ち。
+- **やること**：`qmd_changed` / `pptx_open` の後に render が成功した場合だけ `.md-slide-tool/reopen-request.json` と `sync_reopen_requested` を出す。PPTX 起点同期、通常 render、競合、失敗では出さない。
+- **完了目標**：指定4ケースの Dev Container 結合テスト、Windows PowerShell 構文チェック、`npm test` が PASS。PowerPoint デスクトップでの起動は実機確認として未実施。

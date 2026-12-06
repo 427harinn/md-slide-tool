@@ -8,6 +8,7 @@ import subprocess
 import sys
 import signal
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,6 +24,29 @@ def assets_path(qmd: Path) -> Path:
 
 def sync_pause_path(project_dir: Path) -> Path:
     return project_dir / ".md-slide-tool" / "sync-paused"
+
+
+def write_reopen_request(project_dir: Path, pptx: Path) -> dict:
+    """Atomically publish a host-side PowerPoint reopen request."""
+    requested_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    request = {
+        "pptxFileName": pptx.name,
+        "requestedAt": requested_at,
+        "requestId": str(uuid.uuid4()),
+    }
+    state_dir = project_dir / ".md-slide-tool"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    request_path = state_dir / "reopen-request.json"
+    temp_path = state_dir / f".reopen-request-{request['requestId']}.tmp"
+    try:
+        temp_path.write_text(json.dumps(request, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(temp_path, request_path)
+    finally:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+    return request
 
 
 def pause_pair(target: Path, paused: bool) -> int:
@@ -268,6 +292,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     sync_state = StableSyncState()
     lock_was_seen = False
     sync_block_episode = None
+    qmd_open_blocked_episode = None
     conflict_episode_active = False
     attempted_sync_qmd = None
     attempted_sync_pptx = None
@@ -328,6 +353,10 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     sync_is_stable = sync and sync_state.last_state == (
                         status, tuple(sorted(fingerprints.items()))
                     )
+                    current_episode = (status, tuple(sorted(fingerprints.items())))
+                    if (sync_is_stable and qmd_open_blocked_episode is not None
+                            and qmd_open_blocked_episode != current_episode):
+                        qmd_open_blocked_episode = None
                     if sync_is_stable and status == "conflict" and not conflict_episode_active:
                         changed_sides = []
                         if not result["matches"]["qmd"] or not result["matches"]["assets"]:
@@ -378,6 +407,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                     )
                                 sync_block_episode = episode
+                                qmd_open_blocked_episode = episode
                             elif sync_pause_path(project_dir).exists():
                                 emit_sync_paused_once(status, result, fingerprints)
                             else:
@@ -400,6 +430,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                             message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                         )
                                     sync_block_episode = episode
+                                    qmd_open_blocked_episode = episode
                                 except Exception as exc:
                                     attempted_sync_qmd = fingerprints["qmd"]
                                     render_code = 1
@@ -410,6 +441,20 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                 if sync_block_episode != episode:
                                     if render_code == 0:
                                         emit_sync_event("sync_succeeded", status, result)
+                                        if qmd_open_blocked_episode == episode:
+                                            try:
+                                                request = write_reopen_request(project_dir, pptx)
+                                            except OSError as exc:
+                                                emit_sync_event(
+                                                    "sync_reopen_request_failed", status, result,
+                                                    reason=str(exc),
+                                                )
+                                            else:
+                                                emit_sync_event(
+                                                    "sync_reopen_requested", status, result,
+                                                    **request,
+                                                )
+                                            qmd_open_blocked_episode = None
                                     else:
                                         # The render preprocessor can add stable IDs to the
                                         # source QMD before Quarto fails. Suppress that
