@@ -49,6 +49,45 @@ def write_reopen_request(project_dir: Path, pptx: Path) -> dict:
     return request
 
 
+def write_reopen_prompt(project_dir: Path, pptx: Path) -> dict:
+    """Atomically publish a host-side prompt for an open PowerPoint file."""
+    requested_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    prompt = {
+        "pptxFileName": pptx.name,
+        "requestId": str(uuid.uuid4()),
+        "requestedAt": requested_at,
+    }
+    state_dir = project_dir / ".md-slide-tool"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    prompt_path = state_dir / "reopen-prompt.json"
+    temp_path = state_dir / f".reopen-prompt-{prompt['requestId']}.tmp"
+    try:
+        temp_path.write_text(json.dumps(prompt, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(temp_path, prompt_path)
+    finally:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+    return prompt
+
+
+def remove_reopen_prompt(project_dir: Path, request_id: str | None) -> None:
+    """Remove a pending prompt only when it belongs to the current blocked episode."""
+    if request_id is None:
+        return
+    prompt_path = project_dir / ".md-slide-tool" / "reopen-prompt.json"
+    try:
+        prompt = json.loads(prompt_path.read_text(encoding="utf-8"))
+        if isinstance(prompt, dict) and prompt.get("requestId") == request_id:
+            prompt_path.unlink()
+    except FileNotFoundError:
+        pass
+    except (OSError, json.JSONDecodeError):
+        # A malformed/stale host file must not break synchronization.
+        pass
+
+
 def pause_pair(target: Path, paused: bool) -> int:
     """Create or remove the project-wide automatic-sync pause marker."""
     target = target.resolve(strict=True)
@@ -293,6 +332,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     lock_was_seen = False
     sync_block_episode = None
     qmd_open_blocked_episode = None
+    qmd_prompt_request_id = None
     conflict_episode_active = False
     attempted_sync_qmd = None
     attempted_sync_pptx = None
@@ -327,6 +367,24 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
             message="同期は一時停止中です。再開後に保留中の変更を同期します。",
         )
 
+    def publish_qmd_open_prompt(status, result, episode):
+        nonlocal qmd_open_blocked_episode, qmd_prompt_request_id
+        if qmd_open_blocked_episode == episode:
+            return
+        qmd_open_blocked_episode = episode
+        try:
+            prompt = write_reopen_prompt(project_dir, pptx)
+        except OSError as exc:
+            qmd_prompt_request_id = None
+            emit_sync_event(
+                "sync_reopen_prompt_failed", status, result, reason=str(exc),
+            )
+        else:
+            qmd_prompt_request_id = prompt["requestId"]
+            emit_sync_event(
+                "sync_reopen_prompt_requested", status, result, **prompt,
+            )
+
     try:
         while not stopping:
             if document_lock_held(lock_path):
@@ -354,8 +412,14 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         status, tuple(sorted(fingerprints.items()))
                     )
                     current_episode = (status, tuple(sorted(fingerprints.items())))
-                    if (sync_is_stable and qmd_open_blocked_episode is not None
+                    if is_sync_paused and qmd_open_blocked_episode is not None:
+                        remove_reopen_prompt(project_dir, qmd_prompt_request_id)
+                        qmd_prompt_request_id = None
+                        qmd_open_blocked_episode = None
+                    if (qmd_open_blocked_episode is not None
                             and qmd_open_blocked_episode != current_episode):
+                        remove_reopen_prompt(project_dir, qmd_prompt_request_id)
+                        qmd_prompt_request_id = None
                         qmd_open_blocked_episode = None
                     if sync_is_stable and status == "conflict" and not conflict_episode_active:
                         changed_sides = []
@@ -407,11 +471,13 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                     )
                                 sync_block_episode = episode
-                                qmd_open_blocked_episode = episode
+                                publish_qmd_open_prompt(status, result, episode)
                             elif sync_pause_path(project_dir).exists():
                                 emit_sync_paused_once(status, result, fingerprints)
                             else:
                                 sync_block_episode = None
+                                remove_reopen_prompt(project_dir, qmd_prompt_request_id)
+                                qmd_prompt_request_id = None
                                 try:
                                     # Keep stdout machine-readable JSON Lines; existing
                                     # renderer progress remains visible on stderr.
@@ -430,7 +496,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                             message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                         )
                                     sync_block_episode = episode
-                                    qmd_open_blocked_episode = episode
+                                    publish_qmd_open_prompt(status, result, episode)
                                 except Exception as exc:
                                     attempted_sync_qmd = fingerprints["qmd"]
                                     render_code = 1

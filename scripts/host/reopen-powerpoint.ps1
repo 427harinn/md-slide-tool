@@ -7,19 +7,163 @@
 $ErrorActionPreference = 'Stop'
 $projectPath = (Resolve-Path -LiteralPath $ProjectFolder).Path
 $stateFolder = Join-Path $projectPath '.md-slide-tool'
+$promptPath = Join-Path $stateFolder 'reopen-prompt.json'
 $requestPath = Join-Path $stateFolder 'reopen-request.json'
+$approvedPath = Join-Path $stateFolder 'reopen-approved.json'
 
 function Write-Log([string] $Message) {
     $timestamp = [DateTimeOffset]::Now.ToString('o')
     Write-Output "$timestamp $Message"
 }
 
-Write-Log "Watching $requestPath"
+function Remove-StateFile([string] $Path) {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        Remove-Item -LiteralPath $Path -Force
+    }
+}
+
+function Read-JsonFile([string] $Path) {
+    return (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json)
+}
+
+function Write-Approved([string] $FileName, [string] $PromptRequestId) {
+    $approval = [ordered]@{
+        pptxFileName = $FileName
+        promptRequestId = $PromptRequestId
+        approvedAt = [DateTimeOffset]::UtcNow.ToString('o')
+    }
+    $tempPath = Join-Path $stateFolder ('.reopen-approved-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $json = ConvertTo-Json -InputObject $approval -Compress
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    try {
+        [IO.File]::WriteAllText($tempPath, $json + "`n", $utf8NoBom)
+        if (Test-Path -LiteralPath $approvedPath -PathType Leaf) {
+            Remove-Item -LiteralPath $approvedPath -Force
+        }
+        Move-Item -LiteralPath $tempPath -Destination $approvedPath -Force
+    }
+    finally {
+        if (Test-Path -LiteralPath $tempPath -PathType Leaf) {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-ValidatedTime([object] $Value, [ref] $Parsed) {
+    return [DateTimeOffset]::TryParse([string] $Value, [ref] $Parsed.Value)
+}
+
+function Get-MatchingPresentation([object] $Application, [string] $FileName) {
+    foreach ($presentation in $Application.Presentations) {
+        try {
+            $name = [string] $presentation.Name
+            $fullName = [string] $presentation.FullName
+            if ($name -eq $FileName -or
+                ($fullName.Length -ge $FileName.Length -and
+                 $fullName.Substring($fullName.Length - $FileName.Length) -ieq $FileName)) {
+                return $presentation
+            }
+        }
+        catch {
+            # Ignore presentations that disappear while enumerating the COM collection.
+        }
+    }
+    return $null
+}
+
+Write-Log "Watching $stateFolder"
 
 while ($true) {
+    if (Test-Path -LiteralPath $approvedPath -PathType Leaf) {
+        try {
+            $approval = Read-JsonFile $approvedPath
+            $approvedAt = [DateTimeOffset]::MinValue
+            if ([string]::IsNullOrWhiteSpace([string] $approval.pptxFileName) -or
+                [string]::IsNullOrWhiteSpace([string] $approval.promptRequestId) -or
+                -not [DateTimeOffset]::TryParse([string] $approval.approvedAt, [ref] $approvedAt)) {
+                Write-Log 'Removing invalid approval file'
+                Remove-StateFile $approvedPath
+            }
+            elseif (([DateTimeOffset]::UtcNow - $approvedAt.ToUniversalTime()).TotalSeconds -ge 300) {
+                Write-Log "Removing expired approval for $($approval.pptxFileName)"
+                Remove-StateFile $approvedPath
+            }
+        }
+        catch {
+            Write-Log "Failed to inspect approval file: $($_.Exception.Message)"
+            if (Test-Path -LiteralPath $approvedPath -PathType Leaf) {
+                Remove-Item -LiteralPath $approvedPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    if (Test-Path -LiteralPath $promptPath -PathType Leaf) {
+        $prompt = $null
+        $consumePrompt = $true
+        try {
+            $prompt = Read-JsonFile $promptPath
+            $fileName = [string] $prompt.pptxFileName
+            $requestId = [string] $prompt.requestId
+            $requestedAt = [DateTimeOffset]::MinValue
+            if ([string]::IsNullOrWhiteSpace($fileName) -or
+                [string]::IsNullOrWhiteSpace($requestId) -or
+                -not [DateTimeOffset]::TryParse([string] $prompt.requestedAt, [ref] $requestedAt) -or
+                [IO.Path]::GetFileName($fileName) -ne $fileName -or
+                [IO.Path]::GetExtension($fileName) -ine '.pptx') {
+                Write-Log "Ignoring invalid prompt; id='$requestId'"
+            }
+            elseif (([DateTimeOffset]::UtcNow - $requestedAt.ToUniversalTime()).TotalSeconds -ge 120) {
+                Write-Log "Ignoring expired prompt $requestId"
+            }
+            else {
+                $lockPath = Join-Path $projectPath ("~$" + $fileName)
+                if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
+                    Write-Log "PowerPoint already closed; consuming prompt $requestId"
+                }
+                else {
+                    $shell = New-Object -ComObject WScript.Shell
+                    $message = "'$fileName' は PowerPoint で開かれています。PowerPoint を保存して閉じ、QMD の変更を反映して開き直しますか？"
+                    $confirmation = $shell.Popup($message, 60, 'PowerPoint', 36)
+                    if ($confirmation -eq 6) {
+                        try {
+                            $application = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+                            $presentation = Get-MatchingPresentation $application $fileName
+                            if ($null -eq $presentation) {
+                                throw "Presentation not found: $fileName"
+                            }
+                            $presentation.Save()
+                            $presentation.Close()
+                            Write-Approved $fileName $requestId
+                            Write-Log "Saved and closed $fileName for prompt $requestId"
+                        }
+                        catch {
+                            Write-Log "Failed to save and close $fileName for prompt ${requestId}: $($_.Exception.Message)"
+                        }
+                    }
+                    elseif ($confirmation -eq 7) {
+                        Write-Log "Declined by user; consuming prompt $requestId"
+                    }
+                    elseif ($confirmation -eq -1) {
+                        Write-Log "Confirmation timed out; consuming prompt $requestId"
+                    }
+                    else {
+                        Write-Log "Unexpected confirmation result '$confirmation'; consuming prompt $requestId"
+                    }
+                }
+            }
+            Remove-StateFile $promptPath
+        }
+        catch {
+            Write-Log "Failed to process prompt: $($_.Exception.Message)"
+            if (Test-Path -LiteralPath $promptPath -PathType Leaf) {
+                Remove-Item -LiteralPath $promptPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     if (Test-Path -LiteralPath $requestPath -PathType Leaf) {
         try {
-            $request = Get-Content -LiteralPath $requestPath -Raw | ConvertFrom-Json
+            $request = Read-JsonFile $requestPath
             $fileName = [string] $request.pptxFileName
             $requestId = [string] $request.requestId
             $requestedAt = [DateTimeOffset]::MinValue
@@ -28,20 +172,20 @@ while ($true) {
                 [string]::IsNullOrWhiteSpace($requestId) -or
                 -not [DateTimeOffset]::TryParse([string] $request.requestedAt, [ref] $requestedAt)) {
                 Write-Log "Ignoring invalid request; id='$requestId'"
-                Remove-Item -LiteralPath $requestPath -Force
+                Remove-StateFile $requestPath
                 continue
             }
 
             if (([DateTimeOffset]::UtcNow - $requestedAt.ToUniversalTime()).TotalSeconds -ge 120) {
                 Write-Log "Ignoring expired request $requestId"
-                Remove-Item -LiteralPath $requestPath -Force
+                Remove-StateFile $requestPath
                 continue
             }
 
             if ([IO.Path]::GetFileName($fileName) -ne $fileName -or
                 [IO.Path]::GetExtension($fileName) -ine '.pptx') {
                 Write-Log "Ignoring invalid PPTX filename in request $requestId"
-                Remove-Item -LiteralPath $requestPath -Force
+                Remove-StateFile $requestPath
                 continue
             }
 
@@ -55,6 +199,40 @@ while ($true) {
                     Write-Log "PPTX is already open; consuming request $requestId"
                 }
                 else {
+                    $approval = $null
+                    if (Test-Path -LiteralPath $approvedPath -PathType Leaf) {
+                        try {
+                            $candidate = Read-JsonFile $approvedPath
+                            $approvedAt = [DateTimeOffset]::MinValue
+                            if ([string] $candidate.pptxFileName -eq $fileName -and
+                                [DateTimeOffset]::TryParse([string] $candidate.approvedAt, [ref] $approvedAt) -and
+                                ([DateTimeOffset]::UtcNow - $approvedAt.ToUniversalTime()).TotalSeconds -lt 300) {
+                                $approval = $candidate
+                            }
+                            elseif ([DateTimeOffset]::TryParse([string] $candidate.approvedAt, [ref] $approvedAt) -and
+                                    ([DateTimeOffset]::UtcNow - $approvedAt.ToUniversalTime()).TotalSeconds -ge 300) {
+                                Write-Log "Removing expired approval for $($candidate.pptxFileName)"
+                                Remove-StateFile $approvedPath
+                            }
+                        }
+                        catch {
+                            Write-Log "Failed to read approval for request ${requestId}: $($_.Exception.Message)"
+                        }
+                    }
+
+                    if ($null -ne $approval) {
+                        try {
+                            Start-Process -FilePath $pptxPath -ErrorAction Stop | Out-Null
+                            Write-Log "Opened $fileName for request $requestId via prompt approval $($approval.promptRequestId)"
+                        }
+                        catch {
+                            Write-Log "Failed to open $fileName for request ${requestId}: $($_.Exception.Message)"
+                        }
+                        Remove-StateFile $requestPath
+                        Remove-StateFile $approvedPath
+                        continue
+                    }
+
                     $shell = New-Object -ComObject WScript.Shell
                     $message = "同期が完了しました。PowerPoint で '$fileName' を開き直しますか？"
                     $confirmation = $shell.Popup($message, 60, 'PowerPoint', 36)
@@ -79,7 +257,7 @@ while ($true) {
                 }
             }
 
-            Remove-Item -LiteralPath $requestPath -Force
+            Remove-StateFile $requestPath
         }
         catch {
             Write-Log "Failed to process request: $($_.Exception.Message)"
