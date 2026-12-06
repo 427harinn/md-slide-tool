@@ -26,10 +26,11 @@ function Read-JsonFile([string] $Path) {
     return (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json)
 }
 
-function Write-Approved([string] $FileName, [string] $PromptRequestId) {
+function Write-Approved([string] $FileName, [string] $PromptRequestId, [string] $Reason) {
     $approval = [ordered]@{
         pptxFileName = $FileName
         promptRequestId = $PromptRequestId
+        reason = $Reason
         approvedAt = [DateTimeOffset]::UtcNow.ToString('o')
     }
     $tempPath = Join-Path $stateFolder ('.reopen-approved-' + [Guid]::NewGuid().ToString('N') + '.tmp')
@@ -46,6 +47,18 @@ function Write-Approved([string] $FileName, [string] $PromptRequestId) {
         if (Test-Path -LiteralPath $tempPath -PathType Leaf) {
             Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
         }
+    }
+}
+
+function Remove-Approval([string] $PromptRequestId) {
+    try {
+        $approval = Read-JsonFile $approvedPath
+        if ([string] $approval.promptRequestId -eq $PromptRequestId) {
+            Remove-StateFile $approvedPath
+        }
+    }
+    catch {
+        Write-Log "Could not remove approval for prompt ${PromptRequestId}: $($_.Exception.Message)"
     }
 }
 
@@ -121,7 +134,12 @@ while ($true) {
                 }
                 else {
                     $shell = New-Object -ComObject WScript.Shell
-                    $message = "'$fileName' は PowerPoint で開かれています。PowerPoint を保存して閉じ、QMD の変更を反映して開き直しますか？"
+                    if ([string] $prompt.reason -eq 'conflict_resolved') {
+                        $message = '競合の解決結果を反映するため、PowerPoint を保存して閉じますか？（反映後に開き直します）'
+                    }
+                    else {
+                        $message = "'$fileName' は PowerPoint で開かれています。PowerPoint を保存して閉じ、QMD の変更を反映して開き直しますか？"
+                    }
                     $confirmation = $shell.Popup($message, 60, 'PowerPoint', 4132)
                     if ($confirmation -eq 6) {
                         try {
@@ -132,11 +150,12 @@ while ($true) {
                                 throw "Presentation not found: $fileName"
                             }
                             $presentation.Save()
+                            Write-Approved $fileName $requestId ([string] $prompt.reason)
                             $presentation.Close()
-                            Write-Approved $fileName $requestId
                             Write-Log "Saved and closed $fileName for prompt $requestId"
                         }
                         catch {
+                            Remove-Approval $requestId
                             Write-Log "Failed to save and close $fileName for prompt ${requestId}: $($_.Exception.Message)"
                         }
                     }

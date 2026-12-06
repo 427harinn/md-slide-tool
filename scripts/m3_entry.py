@@ -789,13 +789,14 @@ def write_reopen_request(project_dir: Path, pptx: Path) -> dict:
     return request
 
 
-def write_reopen_prompt(project_dir: Path, pptx: Path) -> dict:
+def write_reopen_prompt(project_dir: Path, pptx: Path, reason: str = "qmd_changed") -> dict:
     """Atomically publish a host-side prompt for an open PowerPoint file."""
     requested_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     prompt = {
         "pptxFileName": pptx.name,
         "requestId": str(uuid.uuid4()),
         "requestedAt": requested_at,
+        "reason": reason,
     }
     state_dir = project_dir / ".md-slide-tool"
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -826,6 +827,22 @@ def remove_reopen_prompt(project_dir: Path, request_id: str | None) -> None:
     except (OSError, json.JSONDecodeError):
         # A malformed/stale host file must not break synchronization.
         pass
+
+
+def reopen_approval_is_fresh(project_dir: Path, pptx: Path, request_id: str | None) -> bool:
+    if not request_id:
+        return False
+    try:
+        approval = json.loads((sync_state_dir(project_dir) / "reopen-approved.json").read_text(encoding="utf-8"))
+        if (not isinstance(approval, dict) or approval.get("pptxFileName") != pptx.name
+                or approval.get("promptRequestId") != request_id
+                or approval.get("reason") != "conflict_resolved"):
+            return False
+        approved = datetime.fromisoformat(approval.get("approvedAt", "").replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - approved.astimezone(timezone.utc)).total_seconds()
+        return -5 <= age <= 300
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
+        return False
 
 
 def pause_pair(target: Path, paused: bool) -> int:
@@ -1073,6 +1090,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     sync_block_episode = None
     qmd_open_blocked_episode = None
     qmd_prompt_request_id = None
+    conflict_reopen_prompt_request_id = None
+    conflict_reopen_prompt_pending = None
     conflict_episode_active = False
     conflict_episode_fingerprints = None
     conflict_resolution_failed_episode = None
@@ -1167,6 +1186,15 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     result = compare_checkpoint(record, current)
                     status = result["status"]
                     fingerprints = current
+                    if (conflict_reopen_prompt_pending is not None
+                            and not pptx.with_name("~$" + pptx.name).exists()):
+                        remove_reopen_prompt(project_dir, conflict_reopen_prompt_pending)
+                        if (conflict_reopen_prompt_request_id == conflict_reopen_prompt_pending
+                                and not reopen_approval_is_fresh(
+                                    project_dir, pptx, conflict_reopen_prompt_pending,
+                                )):
+                            conflict_reopen_prompt_request_id = None
+                        conflict_reopen_prompt_pending = None
                     byte_status = status
                     was_byte_conflict = byte_status == "conflict"
                     if sync and was_byte_conflict:
@@ -1394,6 +1422,23 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         conflictId=conflict_id,
                                         render_deferred=is_open,
                                     )
+                                    if is_open:
+                                        try:
+                                            prompt = write_reopen_prompt(
+                                                project_dir, pptx, reason="conflict_resolved",
+                                            )
+                                        except OSError as exc:
+                                            emit_sync_event(
+                                                "sync_reopen_prompt_failed", new_result["status"], new_result,
+                                                reason=str(exc),
+                                            )
+                                        else:
+                                            conflict_reopen_prompt_pending = prompt["requestId"]
+                                            conflict_reopen_prompt_request_id = prompt["requestId"]
+                                            emit_sync_event(
+                                                "sync_reopen_prompt_requested", new_result["status"], new_result,
+                                                **prompt,
+                                            )
                                     current = fingerprints = new_current
                                     result = new_result
                                     status = new_result["status"]
@@ -1746,6 +1791,21 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     emit_sync_event(
                                         "sync_succeeded", status, result, phase="render",
                                     )
+                                    if reopen_approval_is_fresh(
+                                        project_dir, pptx, conflict_reopen_prompt_request_id,
+                                    ):
+                                        try:
+                                            request = write_reopen_request(project_dir, pptx)
+                                        except OSError as exc:
+                                            emit_sync_event(
+                                                "sync_reopen_request_failed", status, result,
+                                                reason=str(exc),
+                                            )
+                                        else:
+                                            emit_sync_event(
+                                                "sync_reopen_requested", status, result, **request,
+                                            )
+                                    conflict_reopen_prompt_request_id = None
             time.sleep(interval_ms / 1000)
     finally:
         signal.signal(signal.SIGINT, previous_handler)

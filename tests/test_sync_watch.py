@@ -665,6 +665,7 @@ prs.save(path)
         prompt_event = self._next_type("sync_reopen_prompt_requested")
         prompt = json.loads(self.reopen_prompt.read_text(encoding="utf-8"))
         self.assertEqual(prompt["pptxFileName"], "deck.pptx")
+        self.assertEqual(prompt["reason"], "qmd_changed")
         self.assertEqual(prompt_event["pptxFileName"], "deck.pptx")
         self.assertTrue(prompt["requestId"])
         self.assertEqual(prompt_event["requestId"], prompt["requestId"])
@@ -1615,6 +1616,110 @@ prs.save(path)
         self._next_type("sync_succeeded")
         self._assert_status("in_sync")
         self.assertNotEqual(self.pptx.read_bytes(), saved_pptx)
+
+    def test_open_conflict_resolution_prompts_once_and_cancels_if_lock_clears(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(encoding="utf-8"))
+        slide_id = conflict["slides"][0]["slideId"]
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide_id: "pptx"},
+        }), encoding="utf-8")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertTrue(resolved["render_deferred"])
+        prompt_event = self._next_type("sync_reopen_prompt_requested")
+        prompt = json.loads(self.reopen_prompt.read_text(encoding="utf-8"))
+        self.assertEqual(prompt["reason"], "conflict_resolved")
+        self.assertEqual(prompt_event["reason"], "conflict_resolved")
+        self.assertEqual(prompt_event["requestId"], prompt["requestId"])
+        self._assert_no_type("sync_reopen_prompt_requested", 0.2)
+
+        self._write_vscode_state(dirty=True)
+        lock.unlink()
+        self.assertEqual(self._next_type("sync_blocked")["reason"], "qmd_dirty")
+        self.assertFalse(self.reopen_prompt.exists())
+        # A helper that had already consumed the prompt may write approval late;
+        # the canceled request must no longer authorize a reopen.
+        (self.project / ".md-slide-tool" / "reopen-approved.json").write_text(json.dumps({
+            "pptxFileName": "deck.pptx", "promptRequestId": prompt["requestId"],
+            "reason": "conflict_resolved",
+            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }), encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_no_type("sync_reopen_requested", 0.2)
+        self._assert_status("in_sync")
+
+    def test_approved_open_conflict_reopens_after_deferred_render(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(encoding="utf-8"))
+        slide_id = conflict["slides"][0]["slideId"]
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide_id: "pptx"},
+        }), encoding="utf-8")
+        self._next_type("sync_conflict_resolved")
+        prompt = self._next_type("sync_reopen_prompt_requested")
+        (self.project / ".md-slide-tool" / "reopen-approved.json").write_text(json.dumps({
+            "pptxFileName": "deck.pptx", "promptRequestId": prompt["requestId"],
+            "reason": "conflict_resolved",
+            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }), encoding="utf-8")
+
+        lock.unlink()
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        reopened = self._next_type("sync_reopen_requested")
+        request = json.loads(self.reopen_request.read_text(encoding="utf-8"))
+        self.assertEqual(reopened["pptxFileName"], "deck.pptx")
+        self.assertEqual(reopened["requestId"], request["requestId"])
+        self._assert_status("in_sync")
+
+    def test_open_conflict_extra_pptx_save_returns_to_import_approval(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(encoding="utf-8"))
+        slide_id = conflict["slides"][0]["slideId"]
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide_id: "pptx"},
+        }), encoding="utf-8")
+        self._next_type("sync_conflict_resolved")
+        self._next_type("sync_reopen_prompt_requested")
+        self._next("in_sync")
+
+        # Model a further PowerPoint edit saved when the user answers Yes.
+        self._write_vscode_state(dirty=False)
+        self._save_pptx_body("Additional edit saved after conflict resolution.")
+        lock.unlink()
+        self._next("pptx_changed")
+        self._next_type("sync_import_prompt_requested")
+        self._assert_no_type("sync_started", 0.3)
+        self.assertFalse(self.reopen_prompt.exists())
 
     def test_mismatched_conflict_resolution_id_leaves_conflict_untouched(self):
         document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
