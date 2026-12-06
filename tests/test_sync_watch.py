@@ -22,6 +22,7 @@ from m3_core import qmd_body_sha256, split_front_matter, write_custom_properties
 from m3_entry import (
     StableJudgment, _qmd_import_content, preflight_snapshot_import,
     read_fresh_vscode_document, normalized_assets_bytes, recheck_conflict_content,
+    build_conflict_slides, _compose_conflict_choice,
 )
 from m3_content import content_hash_for_files, front_matter_hash_from_bytes
 from m3_transaction import _atomic_lock
@@ -86,6 +87,52 @@ class QmdImportContentTests(unittest.TestCase):
         changed = self._qmd("```text\nfirst\n\nsecond\n```\n")
         self.assertNotEqual(_qmd_import_content(source), _qmd_import_content(changed))
 
+
+class ConflictDiffTests(unittest.TestCase):
+    def test_slide_diff_includes_text_images_and_one_sided_slides(self):
+        sid_text = "slide-11111111-1111-4111-8111-111111111111"
+        sid_image = "slide-22222222-2222-4222-8222-222222222222"
+        sid_qmd = "slide-33333333-3333-4333-8333-333333333333"
+        sid_pptx = "slide-44444444-4444-4444-8444-444444444444"
+        qmd = (
+            "---\ntitle: Deck\n---\n\n"
+            f"## Text {{slide-id=\"{sid_text}\"}}\n\nQMD words.\n\n"
+            f"## Image {{slide-id=\"{sid_image}\"}}\n\n![Same](qmd.png){{element-id=\"element-1\"}}\n\n"
+            f"## Only QMD {{slide-id=\"{sid_qmd}\"}}\n\nQMD-only slide.\n"
+        ).encode()
+        pptx = (
+            "---\ntitle: Deck\n---\n\n"
+            f"## Text {{slide-id=\"{sid_text}\"}}\n\nPPTX words.\n\n"
+            f"## Image {{slide-id=\"{sid_image}\"}}\n\n![Same](pptx.png){{element-id=\"element-1\"}}\n\n"
+            f"## Only PPTX {{slide-id=\"{sid_pptx}\"}}\n\nPPTX-only slide.\n"
+        ).encode()
+        q_assets = json.dumps({"elements": [{"slideId": sid_image, "elementId": "element-1",
+            "type": "image", "path": "qmd.png", "x": 0, "y": 0, "width": 10, "height": 10}]}).encode()
+        p_assets = json.dumps({"elements": [{"slideId": sid_image, "elementId": "element-1",
+            "type": "image", "path": "pptx.png", "x": 100, "y": 0, "width": 10, "height": 10}]}).encode()
+        slides = build_conflict_slides(qmd, pptx, q_assets, p_assets,
+                                       {"qmd.png": b"one"}, {"pptx.png": b"two"})
+        by_id = {slide["slideId"]: slide for slide in slides}
+        self.assertEqual(set(by_id), {sid_text, sid_image, sid_qmd, sid_pptx})
+        self.assertEqual(by_id[sid_text]["kind"], "text")
+        self.assertIn("QMD words.", by_id[sid_text]["qmdText"])
+        self.assertIn("PPTX words.", by_id[sid_text]["pptxText"])
+        self.assertEqual(by_id[sid_image]["kind"], "image")
+        self.assertEqual(by_id[sid_qmd]["pptxText"], [])
+        self.assertEqual(by_id[sid_pptx]["qmdText"], [])
+
+    def test_resolution_composes_selected_qmd_and_pptx_sections_and_assets(self):
+        qid = "slide-11111111-1111-4111-8111-111111111111"
+        pid = "slide-22222222-2222-4222-8222-222222222222"
+        qmd = f"---\ntitle: Deck\n---\n\n## First {{slide-id=\"{qid}\"}}\n\nQMD first.\n".encode()
+        pptx = f"---\ntitle: Deck\n---\n\n## First {{slide-id=\"{qid}\"}}\n\nPPTX first.\n\n## New {{slide-id=\"{pid}\"}}\n\nPPTX new.\n".encode()
+        q_assets = json.dumps({"schemaVersion": 2, "documentId": DOCUMENT_ID, "elements": []}).encode()
+        p_assets = q_assets
+        composed, _assets, _images = _compose_conflict_choice(
+            qmd, pptx, q_assets, p_assets, {}, {}, {qid: "pptx", pid: "pptx"},
+        )
+        self.assertIn(b"PPTX first.", composed)
+        self.assertIn(b"PPTX new.", composed)  # unchanged slides default to QMD if present; new slides are carried from PPTX.
 
 class SyncWatchIntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -357,7 +404,10 @@ class SyncRenderIntegrationTests(unittest.TestCase):
             self.assertNotEqual(event.get("type"), event_type, event)
 
     def _next(self, judgment, timeout=8):
-        event = self.events.get(timeout=timeout)
+        try:
+            event = self.events.get(timeout=timeout)
+        except queue.Empty:
+            self.fail(f"timed out waiting for {judgment}; recent events={self.event_history[-12:]}")
         self.assertEqual(event.get("judgment"), judgment, event)
         return event
 
@@ -1439,6 +1489,212 @@ prs.save(path)
         self._next_type("sync_succeeded")
         self._next("in_sync")
         self._assert_status("in_sync")
+
+    def test_conflict_resolution_mixes_slide_choices_and_renders_selected_content(self):
+        initial = self.qmd.read_text(encoding="utf-8")
+        edited_qmd = initial.replace("Original body: [literal] (text), with punctuation!",
+                                     "QMD selected body.")
+        edited_qmd += "\n## QMD-only slide\n\nKeep this QMD slide.\n"
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(edited_qmd, encoding="utf-8")
+            self._edit_pptx()
+            self._replace_pptx_picture_bytes("crimson")
+        conflict_event = self._next_type("sync_conflict")
+        self.assertTrue(conflict_event.get("conflictId"))
+        conflict_path = self.project / ".md-slide-tool" / "conflict.json"
+        conflict = json.loads(conflict_path.read_text(encoding="utf-8"))
+        self.assertEqual(conflict["conflictId"], conflict_event["conflictId"])
+        by_id = {slide["slideId"]: slide for slide in conflict["slides"]}
+        second_id = next(slide_id for slide_id, slide in by_id.items()
+                         if slide["heading"] == "QMD-only slide")
+        first_slide_id = next(slide_id for slide_id in by_id if slide_id != second_id)
+        self.assertEqual(by_id[first_slide_id]["kind"], "both")
+        self.assertIn("QMD selected body.", by_id[first_slide_id]["qmdText"])
+        self.assertIn("Edited in PowerPoint", "\n".join(by_id[first_slide_id]["pptxText"]))
+        self.assertEqual(by_id[second_id]["pptxText"], [])
+        before = (self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(), self.checkpoint.read_bytes())
+        self._assert_no_type("sync_started", 0.15)
+
+        resolution = {"conflictId": conflict["conflictId"],
+                      "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                      "choices": {first_slide_id: "pptx", second_id: "qmd"}}
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(
+            json.dumps(resolution), encoding="utf-8")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["conflictId"], conflict["conflictId"])
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        resolved_qmd = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Edited in PowerPoint", resolved_qmd)
+        self.assertIn("Keep this QMD slide.", resolved_qmd)
+        self.assertIn(f'slide-id="{second_id}"', resolved_qmd)
+        self.assertNotIn("QMD selected body.", resolved_qmd)
+        self.assertFalse(conflict_path.exists())
+        self.assertFalse((self.project / ".md-slide-tool" / "conflict-resolution.json").exists())
+        self._assert_status("in_sync")
+
+    def test_open_pptx_conflict_resolution_defers_render_until_unlock(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8").replace(
+                "Original body: [literal] (text), with punctuation!", "QMD while open."), encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict_path = self.project / ".md-slide-tool" / "conflict.json"
+        conflict = json.loads(conflict_path.read_text(encoding="utf-8"))
+        slide_id = conflict["slides"][0]["slideId"]
+        saved_pptx = self.pptx.read_bytes()
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"], "resolvedAt": datetime.now(timezone.utc).isoformat(),
+            "choices": {slide_id: "pptx"},
+        }), encoding="utf-8")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertTrue(resolved["render_deferred"])
+        self._assert_status("in_sync")
+        self.assertTrue((self.project / ".md-slide-tool" / "pending-render" /
+                         json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]).is_file())
+        self.assertEqual(self.pptx.read_bytes(), saved_pptx)
+        self._assert_no_type("sync_started", 0.2)
+        lock.unlink()
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        self.assertNotEqual(self.pptx.read_bytes(), saved_pptx)
+
+    def test_mismatched_conflict_resolution_id_leaves_conflict_untouched(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict_path = self.project / ".md-slide-tool" / "conflict.json"
+        conflict = json.loads(conflict_path.read_text(encoding="utf-8"))
+        before = (self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(), self.checkpoint.read_bytes())
+        choices = {slide["slideId"]: "qmd" for slide in conflict["slides"]}
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": "stale-conflict-id", "resolvedAt": datetime.now(timezone.utc).isoformat(),
+            "choices": choices,
+        }), encoding="utf-8")
+        self._assert_no_type("sync_conflict_resolved", 0.3)
+        self.assertEqual((self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(),
+                          self.checkpoint.read_bytes()), before)
+        self.assertTrue(conflict_path.exists())
+
+    def test_invalid_conflict_resolution_reports_failure_without_writes(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict_path = self.project / ".md-slide-tool" / "conflict.json"
+        conflict_before = conflict_path.read_bytes()
+        before = (self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(), self.checkpoint.read_bytes())
+        resolution_path = self.project / ".md-slide-tool" / "conflict-resolution.json"
+        resolution_path.write_text("{invalid", encoding="utf-8")
+        failed = self._next_type("sync_failed")
+        self.assertEqual(failed["phase"], "conflict_resolution")
+        self.assertEqual((self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(),
+                          self.checkpoint.read_bytes()), before)
+        self.assertEqual(conflict_path.read_bytes(), conflict_before)
+        self.assertEqual(resolution_path.read_text(encoding="utf-8"), "{invalid")
+        self._assert_no_type("sync_started", 0.15)
+
+    def test_trial_import_fallback_still_publishes_non_resolvable_conflict_record(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx(unsupported=True)
+        before = (self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(), self.checkpoint.read_bytes())
+        conflict_event = self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(encoding="utf-8"))
+        self.assertEqual(conflict["conflictId"], conflict_event["conflictId"])
+        self.assertEqual(conflict["slides"], [])
+        self.assertEqual((self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(),
+                          self.checkpoint.read_bytes()), before)
+        self._assert_no_type("sync_started", 0.15)
+
+    def test_conflict_resolution_retries_after_qmd_dirty_gate_clears(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(encoding="utf-8"))
+        self._write_vscode_state(dirty=True)
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide["slideId"]: "qmd" for slide in conflict["slides"]},
+        }), encoding="utf-8")
+        failed = self._next_type("sync_failed")
+        self.assertEqual(failed["phase"], "conflict_resolution")
+        self._write_vscode_state(dirty=False)
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["conflictId"], conflict["conflictId"])
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+
+    def test_conflict_resolution_read_error_is_reported_and_retried(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(encoding="utf-8"))
+        resolution_path = self.project / ".md-slide-tool" / "conflict-resolution.json"
+        resolution_path.mkdir()
+        failed = self._next_type("sync_failed")
+        self.assertEqual(failed["phase"], "conflict_resolution")
+        self.assertIsNone(self.process.poll(), "transient resolution read failure must not stop the watcher")
+        resolution_path.rmdir()
+        resolution_path.write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide["slideId"]: "qmd" for slide in conflict["slides"]},
+        }), encoding="utf-8")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["conflictId"], conflict["conflictId"])
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+
+    def test_invalid_utf8_resolution_is_reported_without_stopping_watcher(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n", encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(encoding="utf-8"))
+        resolution_path = self.project / ".md-slide-tool" / "conflict-resolution.json"
+        resolution_path.write_bytes(b"\xff\xfe\x80")
+        failed = self._next_type("sync_failed")
+        self.assertEqual(failed["phase"], "conflict_resolution")
+        self.assertIsNone(self.process.poll(), "invalid UTF-8 must not stop the watcher")
+        self.assertTrue((self.project / ".md-slide-tool" / "conflict.json").is_file())
+        resolution_path.write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide["slideId"]: "qmd" for slide in conflict["slides"]},
+        }), encoding="utf-8")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["conflictId"], conflict["conflictId"])
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+
 
     def test_pptx_lock_allows_snapshot_import_then_runs_deferred_render_after_unlock(self):
         lock = self.project / "~$deck.pptx"

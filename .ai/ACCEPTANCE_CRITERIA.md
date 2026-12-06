@@ -485,3 +485,21 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-M5A-06:** `npm test` passes all tests, including M1-M3, DOCX, and T-422 through T-427 regressions; M5a design and test behavior are documented.
   - Verification: full `npm test`, self-review, and documentation review.
   - Status: PASS — Dev Container `npm test` passed all 113 tests; syntax check, `git diff --check`, independent review, and architecture review passed. The independent Test Agent could not access the Dev Container to rerun it.
+
+## M5b: 本物の競合の差分表示と解決
+
+- **AC-M5B-01:** 安定した本物の競合は1 episode につき一度 `conflict.json` を生成し、slide-id ごとに QMD / 試行 import の本文行、heading、画像差分、片側だけのスライドを記録する。安全な試行 import ができない場合も `slides: []` の記録を残し、選択を無効にする。画像のバイナリ差分は表示しない。
+  - Verification: Dev Container watcher integration tests.
+  - Status: PASS — Dev Container integration tests cover line/text and image-content differences, slides missing on each side, and a failed trial import that publishes an empty, non-resolvable conflict manifest without modifying synchronized files.
+- **AC-M5B-02:** VS Code は5秒ポーリングで新しい conflictId を一度通知し、「差分を見る」で QMD 基準の選択 Webview を開く。既定はQMD。解決適用時だけ `conflict-resolution.json` を書き、閉じるだけでは変更しない。
+  - Verification: extension unit tests, TypeScript check, package, GUI gate.
+  - Status: HUMAN_REQUIRED - automated extension checks and VSIX packaging passed; Windows VS Code notification and Webview interaction remains pending.
+- **AC-M5B-03:** watcher は一致する conflictId の選択だけを適用し、スライド単位で現在のQMD本文またはPPTX試行 import を混ぜてQMD/assetsを組み立てる。読み取り・適用失敗とID不一致ではQMD/PPTX/assets/checkpointを変えず競合を維持する。
+  - Verification: Dev Container integration tests.
+  - Status: PASS - integration tests cover mixed choices, stale IDs, malformed JSON, transient read failures, invalid UTF-8, conflict preservation, and retry.
+- **AC-M5B-04:** PPTXが閉じていれば解決QMDからrenderしcheckpointを進める。PPTXが開いていればPPTXを書かず、解決QMDとpending render状態を記録し、閉じた後だけrenderする。解決書き込み直後にM5aが再競合にしない。
+  - Verification: Dev Container integration tests for closed/open PPTX.
+  - Status: PASS - integration tests cover closed/open PPTX, pending render, render after unlock, and final in_sync state.
+- **AC-M5B-05:** 解決後にconflict markerを消し、既存M1–M3 / DOCX / T-422〜T-427 / M5aの動作を保つ。拡張バージョンは0.2.0、ローカルVSIXを更新する。
+  - Verification: full `npm test`, extension check/package, review.
+  - Status: PASS - Dev Container npm test passed 123 Python tests and 2 extension tests; version 0.2.0 VSIX packaged; Review, Test, and Architecture passed. GUI remains under AC-M5B-02.
