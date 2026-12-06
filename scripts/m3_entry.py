@@ -26,6 +26,94 @@ def sync_pause_path(project_dir: Path) -> Path:
     return project_dir / ".md-slide-tool" / "sync-paused"
 
 
+def sync_state_dir(project_dir: Path) -> Path:
+    return project_dir / ".md-slide-tool"
+
+
+def utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def atomic_write_json(path: Path, value: dict, prefix: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.parent / f".{prefix}-{uuid.uuid4()}.tmp"
+    try:
+        temp_path.write_text(json.dumps(value, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(temp_path, path)
+    finally:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def read_fresh_vscode_document(project_dir: Path, qmd: Path, max_age_seconds: int = 15):
+    """Return the fresh VS Code state for this project-relative QMD, if present."""
+    state_path = sync_state_dir(project_dir) / "vscode-state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or not isinstance(state.get("documents"), list):
+            return None
+        now = datetime.now(timezone.utc)
+        for document in state["documents"]:
+            if not isinstance(document, dict) or not isinstance(document.get("relativePath"), str):
+                continue
+            updated_at = document.get("updatedAt")
+            if not isinstance(updated_at, str):
+                continue
+            try:
+                updated = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            age = (now - updated.astimezone(timezone.utc)).total_seconds()
+            if age < -5 or age > max_age_seconds:
+                continue
+            relative = document["relativePath"].replace("\\", "/")
+            if (project_dir / relative).resolve() == qmd.resolve():
+                return document
+    except (OSError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def write_import_prompt(project_dir: Path, pptx: Path) -> dict:
+    prompt = {
+        "pptxFileName": pptx.name,
+        "requestId": str(uuid.uuid4()),
+        "requestedAt": utc_timestamp(),
+    }
+    atomic_write_json(sync_state_dir(project_dir) / "import-prompt.json", prompt, "import-prompt")
+    return prompt
+
+
+def remove_import_prompt(project_dir: Path, request_id: str | None) -> None:
+    if request_id is None:
+        return
+    path = sync_state_dir(project_dir) / "import-prompt.json"
+    try:
+        prompt = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(prompt, dict) and prompt.get("requestId") == request_id:
+            path.unlink()
+    except (OSError, json.JSONDecodeError):
+        pass
+
+
+def import_approval_is_fresh(project_dir: Path, pptx: Path, request_id: str | None) -> bool:
+    if not request_id:
+        return False
+    try:
+        approval = json.loads((sync_state_dir(project_dir) / "import-approved.json").read_text(encoding="utf-8"))
+        if not isinstance(approval, dict) or approval.get("promptRequestId") != request_id:
+            return False
+        if approval.get("pptxFileName") != pptx.name:
+            return False
+        approved = datetime.fromisoformat(approval.get("approvedAt", "").replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - approved.astimezone(timezone.utc)).total_seconds()
+        return -5 <= age <= 300
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
+        return False
+
+
 def write_reopen_request(project_dir: Path, pptx: Path) -> dict:
     """Atomically publish a host-side PowerPoint reopen request."""
     requested_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -337,6 +425,11 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     attempted_sync_qmd = None
     attempted_sync_pptx = None
     paused_event_keys = set()
+    import_prompt_episode = None
+    import_prompt_request_id = None
+    import_prompt_write_failed_episode = None
+    qmd_dirty_blocked_episode = None
+    sync_state_judgment = None
 
     def emit_event(status, result):
         print(json.dumps({
@@ -356,6 +449,20 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
         }
         event.update(details)
         print(json.dumps(event, ensure_ascii=False), flush=True)
+
+    def publish_sync_state(status):
+        nonlocal sync_state_judgment
+        if status == sync_state_judgment:
+            return
+        sync_state_judgment = status
+        try:
+            atomic_write_json(sync_state_dir(project_dir) / "sync-state.json", {
+                "judgment": status,
+                "updatedAt": utc_timestamp(),
+            }, "sync-state")
+        except OSError:
+            # UI state is advisory and must not stop synchronization.
+            pass
 
     def emit_sync_paused_once(status, result, fingerprints):
         key = (status, tuple(sorted(fingerprints.items())))
@@ -402,6 +509,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     result = compare_checkpoint(record, current)
                     status = result["status"]
                     fingerprints = current
+                    publish_sync_state(status)
                     is_sync_paused = sync and sync_pause_path(project_dir).exists()
                     if not is_sync_paused:
                         paused_event_keys.clear()
@@ -416,11 +524,21 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         remove_reopen_prompt(project_dir, qmd_prompt_request_id)
                         qmd_prompt_request_id = None
                         qmd_open_blocked_episode = None
+                    if is_sync_paused and import_prompt_episode is not None:
+                        remove_import_prompt(project_dir, import_prompt_request_id)
+                        import_prompt_episode = None
+                        import_prompt_request_id = None
+                        import_prompt_write_failed_episode = None
                     if (qmd_open_blocked_episode is not None
                             and qmd_open_blocked_episode != current_episode):
                         remove_reopen_prompt(project_dir, qmd_prompt_request_id)
                         qmd_prompt_request_id = None
                         qmd_open_blocked_episode = None
+                    if import_prompt_episode is not None and import_prompt_episode != current_episode:
+                        remove_import_prompt(project_dir, import_prompt_request_id)
+                        import_prompt_episode = None
+                        import_prompt_request_id = None
+                        import_prompt_write_failed_episode = None
                     if sync_is_stable and status == "conflict" and not conflict_episode_active:
                         changed_sides = []
                         if not result["matches"]["qmd"] or not result["matches"]["assets"]:
@@ -463,7 +581,15 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             # The Excel/PowerPoint lock file is adjacent to the paired PPTX.
                             pptx_lock = pptx.with_name("~$" + pptx.name)
                             episode = (status, tuple(sorted(fingerprints.items())))
-                            if pptx_lock.exists():
+                            vscode_document = read_fresh_vscode_document(project_dir, qmd)
+                            if vscode_document is not None and vscode_document.get("isDirty") is True:
+                                if qmd_dirty_blocked_episode != episode:
+                                    emit_sync_event("sync_blocked", status, result,
+                                                    reason="qmd_dirty",
+                                                    message="VS Code の QMD に未保存の変更があるため同期を保留しています。保存すると再開します。")
+                                    qmd_dirty_blocked_episode = episode
+                                sync_block_episode = episode
+                            elif pptx_lock.exists():
                                 if sync_block_episode != episode:
                                     emit_sync_event(
                                         "sync_blocked", status, result,
@@ -543,7 +669,16 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         if fingerprints["pptx"] != attempted_sync_pptx:
                             pptx_lock = pptx.with_name("~$" + pptx.name)
                             episode = (status, tuple(sorted(fingerprints.items())))
-                            if pptx_lock.exists():
+                            vscode_document = read_fresh_vscode_document(project_dir, qmd)
+                            qmd_is_dirty = vscode_document is not None and vscode_document.get("isDirty") is True
+                            if qmd_is_dirty:
+                                if qmd_dirty_blocked_episode != episode:
+                                    emit_sync_event("sync_blocked", status, result,
+                                                    reason="qmd_dirty",
+                                                    message="VS Code の QMD に未保存の変更があるため同期を保留しています。保存すると再開します。")
+                                    qmd_dirty_blocked_episode = episode
+                                sync_block_episode = episode
+                            elif pptx_lock.exists():
                                 if sync_block_episode != episode:
                                     emit_sync_event(
                                         "sync_blocked", status, result,
@@ -554,6 +689,26 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             elif sync_pause_path(project_dir).exists():
                                 emit_sync_paused_once(status, result, fingerprints)
                             else:
+                                # An open, clean VS Code buffer requires an explicit import approval.
+                                if vscode_document is not None:
+                                    if import_prompt_episode != episode:
+                                        import_prompt_episode = episode
+                                        try:
+                                            prompt = write_import_prompt(project_dir, pptx)
+                                        except OSError as exc:
+                                            import_prompt_request_id = None
+                                            import_prompt_write_failed_episode = episode
+                                            emit_sync_event("sync_import_prompt_failed", status, result,
+                                                            reason=str(exc))
+                                        else:
+                                            import_prompt_request_id = prompt["requestId"]
+                                            emit_sync_event("sync_import_prompt_requested", status, result,
+                                                            **prompt)
+                                    if (import_prompt_write_failed_episode == episode
+                                            or not import_approval_is_fresh(
+                                                project_dir, pptx, import_prompt_request_id)):
+                                        time.sleep(interval_ms / 1000)
+                                        continue
                                 sync_block_episode = None
                                 phase = "import"
                                 failure_reason = None
@@ -594,6 +749,14 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     )
                                 else:
                                     attempted_sync_pptx = fingerprints["pptx"]
+                                    if import_prompt_request_id is not None:
+                                        remove_import_prompt(project_dir, import_prompt_request_id)
+                                        try:
+                                            (sync_state_dir(project_dir) / "import-approved.json").unlink()
+                                        except FileNotFoundError:
+                                            pass
+                                        import_prompt_request_id = None
+                                        import_prompt_episode = None
                                     if failure_reason is not None:
                                         if phase == "render":
                                             try:

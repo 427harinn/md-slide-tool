@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -343,6 +343,16 @@ prs.save(path)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
+    def _write_vscode_state(self, dirty=False):
+        path = self.project / ".md-slide-tool" / "vscode-state.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"documents": [{
+            "relativePath": "deck.qmd",
+            "isDirty": dirty,
+            "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }]}), encoding="utf-8")
+        return path
+
     def _assert_sync_state(self, expected):
         result = subprocess.run(
             ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
@@ -663,6 +673,86 @@ prs.save(path)
         self.assertNotEqual(after_assets["elements"], before_assets["elements"])
         self.assertEqual(after_assets["elements"][0]["x"], before_assets["elements"][0]["x"] + 457200)
         self._assert_status("in_sync")
+
+    def test_open_clean_qmd_prompts_before_pptx_import_and_matching_approval_imports(self):
+        self._write_vscode_state(dirty=False)
+        before_qmd = self.qmd.read_bytes()
+        self._edit_pptx()
+        changed = self._next("pptx_changed")
+        prompt_event = self._next_type("sync_import_prompt_requested")
+        self.assertEqual(prompt_event["judgment"], "pptx_changed")
+        prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(prompt["requestId"], prompt_event["requestId"])
+        self.assertEqual(prompt["pptxFileName"], "deck.pptx")
+        self.assertEqual(self.qmd.read_bytes(), before_qmd)
+        self._assert_no_type("sync_started", 0.25)
+
+        (self.project / ".md-slide-tool" / "import-approved.json").write_text(json.dumps({
+            "pptxFileName": "deck.pptx",
+            "promptRequestId": prompt["requestId"],
+            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }), encoding="utf-8")
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self.assertFalse((self.project / ".md-slide-tool" / "import-prompt.json").exists())
+        self.assertFalse((self.project / ".md-slide-tool" / "import-approved.json").exists())
+        self.assertIn(r"Edited in PowerPoint\.", self.qmd.read_text(encoding="utf-8"))
+
+    def test_dirty_qmd_blocks_both_directions_once_and_clean_state_resumes(self):
+        state_path = self._write_vscode_state(dirty=True)
+        self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nSaved QMD edit.\n", encoding="utf-8")
+        blocked = self._next_type("sync_blocked")
+        self.assertEqual(blocked["reason"], "qmd_dirty")
+        self.assertEqual(blocked["judgment"], "qmd_changed")
+        self._assert_no_type("sync_blocked", 0.25)
+        state_path.unlink()
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+
+        self._write_vscode_state(dirty=True)
+        self._edit_pptx()
+        blocked = self._next_type("sync_blocked")
+        self.assertEqual(blocked["reason"], "qmd_dirty")
+        self.assertEqual(blocked["judgment"], "pptx_changed")
+        self._assert_no_type("sync_import_prompt_requested", 0.2)
+        self._write_vscode_state(dirty=False)
+        prompt = self._next_type("sync_import_prompt_requested")
+        approval = self.project / ".md-slide-tool" / "import-approved.json"
+        prompt_data = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        approval.write_text(json.dumps({
+            "pptxFileName": "deck.pptx",
+            "promptRequestId": prompt_data["requestId"],
+            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }), encoding="utf-8")
+        self.assertEqual(prompt["requestId"], prompt_data["requestId"])
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+
+    def test_pause_suppresses_prompt_for_open_clean_qmd(self):
+        self._write_vscode_state(dirty=False)
+        self._run_pause_command("pause")
+        self._edit_pptx()
+        self._next_type("sync_paused")
+        self._assert_no_type("sync_import_prompt_requested", 0.3)
+        self.assertFalse((self.project / ".md-slide-tool" / "import-prompt.json").exists())
+
+    def test_import_prompt_write_failure_holds_import_without_fallback_or_reissue(self):
+        self._write_vscode_state(dirty=False)
+        prompt_path = self.project / ".md-slide-tool" / "import-prompt.json"
+        prompt_path.mkdir(parents=True)
+        self._edit_pptx()
+        failed = self._next_type("sync_import_prompt_failed")
+        self.assertEqual(failed["judgment"], "pptx_changed")
+        self.assertTrue(failed["reason"])
+        self._assert_no_type("sync_started", 0.3)
+        prompt_path.rmdir()
+        self._assert_no_type("sync_import_prompt_failed", 0.3)
+        self._assert_no_type("sync_import_prompt_requested", 0.1)
+        self._assert_no_type("sync_started", 0.3)
 
     def test_watch_sync_end_to_end_qmd_pptx_conflict_and_pause_resume(self):
         # Initial render and watcher readiness are established by setUp.

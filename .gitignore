@@ -142,6 +142,7 @@ vite.config.ts.timestamp-*
 /.quarto/
 **/*.quarto_ipynb
 vscode-extension/*.vsix
+extensions/vscode/*.vsix
 
 /# md files
 *.md
