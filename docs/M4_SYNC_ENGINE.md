@@ -188,3 +188,19 @@ QMD と PPTX の両方がチェックポイントから変わって `conflict` �
 候補内容が変わる場合は T-424 の VS Code prompt または既存の自動 import 経路へ進み、実際の import 入力にも snapshot を使う。未承認なら QMD、assets、checkpoint は変更しない。次回保存では最新 snapshot から再判定する。pause 中は prompt を出さず、QMD open-dirty gate も従来どおり import 前に適用する。
 
 承認後も PPTX lock が残る間は再 render しない。import transaction で QMD、assets、import に必要な metadata と checkpoint を更新し、checkpoint の PPTX fingerprint には snapshot（現在ディスク上の PPTX）の値を記録して `in_sync` にする。PPTX は読み取り元のまま保つ。PowerPoint を閉じた後は、次の通常フローで従来どおり render する。
+
+
+## M5a: 内容指紋による競合の再判定
+
+M5a は byte fingerprint が `conflict` を返した場合だけ、T-427 の内容比較を用いて判定をやり直す。チェックポイントには `contentHash` と `frontMatterHash` を記録する。`contentHash` は QMD の Pandoc AST 正規化表現、assets の正規化表現、QMD から参照する画像ファイルのバイトハッシュ、および front matter の SHA-256 を組み合わせた指紋である。`frontMatterHash` は front matter のバイト列の SHA-256 だけを保存し、front matter の文字列自体は保存しない。PPTX 試行取り込みでは front matter を生成できないため、PPTX 側の内容指紋にはチェックポイントの `frontMatterHash` を使う。これにより、front matter だけを変えた QMD 編集は QMD 側の変更として検出しつつ、PPTX byte-only save を誤って別内容と判定しない。render、import、snapshot checkpoint advance の各成功経路は、同じ候補状態の QMD/assets/参照画像から両ハッシュを計算し、document lock 内で対象状態の一致を再確認してから checkpoint を置き換える。AST や front matter の JSON／文字列自体はチェックポイントへ保存しない。
+
+| 現在の PPTX 内容 | 現在の QMD 内容 | 判定と動作 |
+|---|---|---|
+| checkpoint と同じ | checkpoint と異なる | `qmd_changed`。通常の QMD → PPTX フローへ進む（PPTX open 時の既存 block を維持） |
+| checkpoint と異なる | checkpoint と同じ | `pptx_changed`。通常の PPTX → QMD フローへ進む（VS Code 承認、dirty、pause の既存ゲートを維持） |
+| checkpoint と異なる | checkpoint と異なるが、両側が互いに同じ | すでに内容が揃っているため、現ファイル群の byte fingerprint と contentHash で checkpoint を進めて `in_sync` にする。import/render は行わない |
+| checkpoint と異なる | checkpoint と異なり、両側も異なる | 本物の `conflict`。自動書き込みを行わず停止 |
+
+どちらかの内容指紋が計算できない場合も再判定しないで従来の競合扱いとする。古いチェックポイントに `contentHash` または `frontMatterHash` が存在しない場合は安全のため再判定せず、その checkpoint を移行目的で書き換えない。再判定に使う PPTX 試行取り込みは T-427 の一時 snapshot／一時領域で行い、実 QMD、assets、PPTX を変更しない。
+
+競合から `qmd_changed`、`pptx_changed`、または `in_sync` に再分類できた場合は `sync_conflict_resolved` を出し、結果の judgment を含める。再分類後の処理は対応する既存フローに合流する。本物の競合、旧 checkpoint、比較失敗は従来の `sync_conflict` を出す。M5a は差分 UI、勝者選択、競合解決画面を追加しない。

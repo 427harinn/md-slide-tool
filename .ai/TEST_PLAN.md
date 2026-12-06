@@ -235,3 +235,25 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 ### HUMAN_REQUIRED
 
 自動テストと設計レビューの後、T-412〜T-414 の実機実験を Windows + Docker Desktop + VS Code Dev Container + PowerPoint で行う。実施時は状態ごとの手順、期待結果、観測結果を記録し、未検証項目を PASS と扱わない。
+
+
+### M5a: Content-equivalent conflict recheck
+
+Run in the Dev Container with the full `npm test` harness. Add watch integration fixtures that begin from a successful checkpoint, then create these stable byte-level conflicts:
+
+1. Edit QMD content and rewrite PPTX bytes without changing its imported content. Expect `sync_conflict_resolved` (`qmd_changed`), existing render handling, then `in_sync`.
+2. Edit PPTX content and rewrite QMD bytes without changing its normalized content. Expect `sync_conflict_resolved` (`pptx_changed`), existing import approval/dirty/pause handling, then `in_sync`.
+3. Apply the same content edit on both sides. Expect checkpoint advancement and `in_sync`, with no import or render.
+4. Apply different edits on both sides. Expect one `sync_conflict`, no `sync_conflict_resolved`, and unchanged QMD/PPTX/assets/checkpoint bytes.
+5. Remove `contentHash` (and separately `frontMatterHash`) from an otherwise valid checkpoint, then make a byte-level conflict. Expect legacy conflict handling and no checkpoint migration/write.
+6. Force content fingerprint calculation to fail on either side. Expect legacy conflict handling and no writes; separately force snapshot checkpoint hashing to fail and verify `sync_failed` with `phase=checkpoint`, no checkpoint advance, and a live watcher that retries after recovery.
+7. Change only QMD front matter while making a byte-only PPTX save. Expect reclassification as `qmd_changed` and render; verify the trial PPTX comparison uses the checkpointed front matter hash rather than treating absent PPTX front matter as a QMD change.
+
+Also assert every successful render/import and snapshot checkpoint advance writes both `contentHash` and `frontMatterHash` computed from the same candidate QMD/assets/referenced-image bytes; checkpoint advancement must validate those bytes under the document lock. Run existing T-422–T-427 regressions and all of `npm test`. Any test that requires PowerPoint/Windows UI remains HUMAN_REQUIRED and must be reported separately.
+
+### M5a execution record (2026-12-06)
+
+- Dev Container `npm test`: PASS, 113 tests, 155.619 seconds. Harness PID 269786 exited; test-owned watcher processes were stopped by fixture teardown.
+- Focused M5a and watcher regressions: PASS. `python -m py_compile` and `git diff --check`: PASS.
+- Independent Test Agent could not run the Dev Container harness in its available environment (host Python shim, Docker/WSL access denied); its coverage audit is recorded in the task handoff. Independent Review and Architecture gates passed.
+- Windows + desktop PowerPoint verification remains for the next grouped real-world test; it is not claimed as passed here.

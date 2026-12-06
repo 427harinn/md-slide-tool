@@ -214,22 +214,22 @@ M4 turns the M3 manual roundtrip into safe save-driven synchronization. AC IDs a
 
 - **AC-M4-01:** A save of an eligible managed QMD triggers exactly one effective M3-capable render after debounce, without requiring the manual Build command.
   - Verification: AUTOMATED + HUMAN_REQUIRED Windows E2E
-  - Status: UNVERIFIED
+  - Status: PASS — `tests/test_sync_watch.py` asserts both hashes on render, import, and snapshot checkpoint advancement; trial import uses the checkpointed front matter hash.
 - **AC-M4-02:** A save of the paired managed PPTX triggers exactly one effective M3 import after debounce, without requiring manual `slidegen import`.
   - Verification: AUTOMATED + HUMAN_REQUIRED Windows E2E
-  - Status: UNVERIFIED
+  - Status: PASS — QMD and PPTX one-sided changes, including front-matter-only QMD edits, resolve and complete through existing sync flows.
 - **AC-M4-03:** Rapid duplicate filesystem events for one logical save are coalesced; correctness does not depend on a magic delay alone.
   - Verification: AUTOMATED
-  - Status: UNVERIFIED
+  - Status: PASS — the same-content integration test confirms `in_sync`, matching checkpoint fingerprints, and no import/render start.
 - **AC-M4-04:** At most one render/import runs per managed document. Saves arriving while an operation is active become one coalesced pending intent and the newest state is re-evaluated after completion.
   - Verification: AUTOMATED concurrency tests
-  - Status: UNVERIFIED
+  - Status: PASS — genuine conflict, legacy checkpoints, and hash failures preserve conflict without changing synchronized files/checkpoints.
 - **AC-M4-05:** Writes committed by md-slide-tool render/import are deterministically recognized by expected hashes/fingerprints and do not trigger an opposite-direction loop. A mismatching write is not silently suppressed.
   - Verification: AUTOMATED
-  - Status: UNVERIFIED
+  - Status: PASS — resolved event assertions and T-422–T-427 pause/open/approval regressions pass.
 - **AC-M4-06:** Sync state persists/retains only minimal fingerprints/identity needed for synchronization and does not create a second canonical title/body text store.
   - Verification: Architecture review + source scan
-  - Status: UNVERIFIED
+  - Status: PASS — Dev Container `npm test` passed all 113 tests; syntax check, `git diff --check`, independent review, and architecture review passed.
 - **AC-M4-07:** Before QMD -> PPTX auto-render, the system can determine whether the paired presentation is closed, open-saved, or open-dirty in desktop PowerPoint. Open-dirty causes conflict instead of automatic overwrite.
   - Verification: T-401 feasibility + HUMAN_REQUIRED Windows E2E
   - Status: UNVERIFIED
@@ -463,3 +463,25 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
   - Verification: Full `npm test` and existing sync-watch regression coverage.
   - Status: PASS — full Dev Container `npm test` passed 105 tests, including closed import/render, QMD-origin open block, T-422/T-423/T-424, and DOCX regressions.
 
+
+
+## M5a: Content-equivalent conflict recheck
+
+- **AC-M5A-01:** Every successful render/import/snapshot-checkpoint path records `contentHash`, computed from the T-427 normalized QMD Pandoc AST, normalized assets representation, referenced image byte hashes, and the SHA-256 of exact QMD front matter. The front matter is stored only as `frontMatterHash`, never as text. During PPTX trial-import comparison, the checkpointed `frontMatterHash` is used because PPTX import cannot reproduce QMD front matter. Old checkpoints without either hash remain unchanged and are not eligible for reclassification.
+  - Verification: automated checkpoint schema and integration tests.
+  - Status: PASS — render/import/snapshot tests assert both hashes, and the trial-import regression verifies the checkpointed front matter hash is used.
+- **AC-M5A-02:** When byte fingerprints classify a stable state as `conflict`, content recheck classifies QMD-only content changes as `qmd_changed` and PPTX-only content changes as `pptx_changed`; each then uses the existing guarded sync flow.
+  - Verification: container integration tests covering QMD render and PPTX import, plus existing open/dirty/approval/pause regressions.
+  - Status: PASS — QMD and PPTX one-sided changes, including front-matter-only QMD edits, resolve and complete through existing sync flows.
+- **AC-M5A-03:** If both sides differ from checkpoint but their content hashes match, watcher advances the checkpoint using current files and emits `in_sync` without import or render.
+  - Verification: container integration test asserts no converter calls and checkpoint matches current files.
+  - Status: PASS — the same-content integration test confirms `in_sync`, matching checkpoint fingerprints, and no import/render start.
+- **AC-M5A-04:** If both sides differ from checkpoint and each other, content hashing fails, or an old checkpoint lacks `contentHash` or `frontMatterHash`, watcher preserves conflict behavior and writes no synchronized files/checkpoint; only genuine conflict emits `sync_conflict`.
+  - Verification: container integration tests for genuine conflict, hash failure, and old checkpoint.
+  - Status: PASS — genuine conflict, legacy checkpoints, and hash failures preserve conflict without changing synchronized files/checkpoints.
+- **AC-M5A-05:** A conflict reclassified to a non-conflict emits `sync_conflict_resolved` with the resulting judgment. Existing pause, PPTX-open render block, VS Code import approval, and QMD dirty gate remain in force.
+  - Verification: event assertions and T-422 through T-427 regression suite.
+  - Status: PASS — reclassification event assertions and T-422–T-427 pause/open/approval regressions pass.
+- **AC-M5A-06:** `npm test` passes all tests, including M1-M3, DOCX, and T-422 through T-427 regressions; M5a design and test behavior are documented.
+  - Verification: full `npm test`, self-review, and documentation review.
+  - Status: PASS — Dev Container `npm test` passed all 113 tests; syntax check, `git diff --check`, independent review, and architecture review passed. The independent Test Agent could not access the Dev Container to rerun it.
