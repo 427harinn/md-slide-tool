@@ -145,7 +145,8 @@ def slide_is_title_role(slide, document_id):
     return slide.name == expected
 
 
-def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTransaction):
+def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTransaction,
+                write_back_pptx: bool = True, defer_render: bool = False):
     props = read_custom_properties(pptx_path)
     if props.get("md-slide-tool.managed") != "1" or props.get("md-slide-tool.format-version") != "1":
         raise ValueError("unmanaged/unsupported PPTX; render with an M3-capable version first")
@@ -319,28 +320,40 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
         prs.save(str(staged_pptx))
         write_custom_properties(staged_pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(new_qmd)})
         new_pptx = staged_pptx.read_bytes()
-    tx.stage(pptx_path, new_pptx)
+    checkpoint_pptx = new_pptx
+    if write_back_pptx:
+        tx.stage(pptx_path, new_pptx)
+    else:
+        # Open-PowerPoint sync imports the validated snapshot without changing
+        # either the snapshot or the user's open presentation on disk.
+        checkpoint_pptx = pptx_path.read_bytes()
     tx.stage(qmd_path, new_qmd)
     new_assets_bytes = (json.dumps(new_assets, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tx.stage(assets_path, new_assets_bytes)
     for target, blob in extracted_writes.items():
         tx.stage(target, blob)
     tx.stage(checkpoint_path(qmd_path.parent, document_id), checkpoint_bytes(
-        document_id, "import", fingerprint_bytes(new_qmd, new_pptx, new_assets_bytes)))
+        document_id, "import", fingerprint_bytes(new_qmd, checkpoint_pptx, new_assets_bytes)))
+    if defer_render:
+        pending = qmd_path.parent / ".md-slide-tool" / "pending-render" / document_id
+        tx.stage(pending, b"\n")
     return len(rebuilt), len(layout_entries)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pptx", required=True)
+    parser.add_argument("--qmd")
     parser.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--read-only-pptx", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--defer-render", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     pptx_path = Path(args.pptx).resolve(strict=True)
     if not args.locked:
         entry = Path(__file__).resolve().parent / "m3_entry.py"
         return subprocess.call([sys.executable, str(entry), "import", str(pptx_path)])
-    qmd_path = pptx_path.with_suffix(".qmd")
-    assets_path = pptx_path.with_suffix(".assets.json")
+    qmd_path = Path(args.qmd).resolve(strict=True) if args.qmd else pptx_path.with_suffix(".qmd")
+    assets_path = qmd_path.with_name(qmd_path.stem + ".assets.json")
     if not qmd_path.is_file():
         raise ValueError("same-stem QMD is required")
     props = read_custom_properties(pptx_path)
@@ -348,7 +361,11 @@ def main():
     if not valid_document_id(doc_id):
         raise ValueError("unmanaged PPTX; render with an M3-capable version first")
     tx = FileTransaction(qmd_path.parent, doc_id, paired_qmd_path=qmd_path)
-    slides, images = reconstruct(pptx_path, qmd_path, assets_path, tx)
+    slides, images = reconstruct(
+        pptx_path, qmd_path, assets_path, tx,
+        write_back_pptx=not args.read_only_pptx,
+        defer_render=args.defer_render,
+    )
     tx.commit()
     print(f"Imported {slides} slides and {images} images from {pptx_path}")
 

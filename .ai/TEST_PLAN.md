@@ -182,7 +182,7 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 ### T-418 PPTX → QMD 自動同期（`slidegen watch --sync`）
 
 - 有効な managed project で PPTX の本文と画像配置を編集し、安定した `pptx_changed` 後に既存 import → render が動作することを確認する。QMD の本文、`assets.json` の画像 geometry が更新され、最終 `slidegen status` が `in_sync` となる。
-- PPTX を編集する前から `~$<PPTXファイル名>` を置き、`sync_blocked` / `pptx_open` が同じ変更 episode で1回だけ出て、import が実行されないことを確認する。lock を外した後も `pptx_changed` なら import → render が実行される。
+- PPTX → QMD の open-lock 動作は T-427 により superseded。QMD → PPTX の open-lock block は T-417 と既存 `qmd_changed` watch regression で引き続き確認する。
 - import を未対応 shape で失敗させ、`sync_failed` に `phase: import` と理由が含まれ、同じ fingerprint で再試行しないことを確認する。render failure も `phase: render` を示し、同一 episode で再試行しないことを確認する。
 - `conflict` は同期しない。`--sync` なしの watcher、T-417 の QMD → PPTX 同期を維持する。
 - VS Code の open-dirty QMD 検出および PowerPoint dirty 検出は本タスクでは導入・保証しない。後者はロックファイルがある間だけ停止する。
@@ -196,6 +196,21 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 - 停止中に conflict が発生した場合は従来通り `sync_conflict` を一度出し、自動同期しないことを確認する。
 - resume 後は保留中の変更が再評価され、既存経路で render または import → render され、status が `in_sync` となることを Dev Container の実レンダー統合テストおよび実際の `watch --sync` 操作で確認する。
 - `npm test` と既存 M1〜M3 / DOCX regression を実行する。Quarto / Bash 不在で real-render test が skip された場合は Dev Container での実動結果を別に記録し、skip を実動確認の PASS と扱わない。
+
+### T-427 開いた PPTX からの snapshot import
+
+- Dev Container 統合テストで、隣接 lock があるまま PPTX を変更し、T-424 prompt を受けて承認した後、snapshot から QMD/assets が更新されること、render が起きないこと、元 PPTX bytes と lock が保たれること、checkpoint の PPTX fingerprint が snapshot に一致して `in_sync` となることを確認する。
+- byte-only resave fixture を使い、QMD が checkpoint と一致する場合は prompt/import なしで `sync_checkpoint_advanced` のみが出て、PPTX checkpoint だけが進むことを確認する。
+- 承認を出さず QMD/checkpoint が不変であることを確認し、その後別内容の安定保存で再度 prompt が出て、最新内容が import 候補になることを確認する。
+- QMD と PPTX の両側変更では `conflict` が優先され、snapshot の事前比較が checkpoint・prompt・ファイルを書き換えないことを確認する。
+- 壊れた／不安定な snapshot は prompt、import、checkpoint 更新を行わず、その回の失敗を抑止せず次 poll で再試行可能であることを確認する。
+- ロックなしの import → render、QMD → PPTX の open block、pause、QMD dirty gate、T-422/T-423/T-424 経路の既存回帰を含め、最後に `npm test` 全件を実行する。
+
+### T-427 実行記録（2026-12-06）
+
+- Dev Container `tests/test_sync_watch.py -k open_pptx`：7 tests PASS（実 render を含む）。
+- 比較器回帰 `tests/test_sync_watch.py -k import_equivalence`：5 tests PASS（inline/fenced code、emphasis、raw HTML を含む）。
+- Dev Container `npm test`：105 tests PASS。テスト harness PID 167769 は終了確認済み。既存の manual-check watcher/Core プロセスには触れていない。
 
 ### 実機実験
 
