@@ -102,6 +102,29 @@ async function handlePromptInner(projectDir: string): Promise<void> {
   } catch (error) {
     console.warn("md-slide: could not approve import", error);
     await fs.rm(temporary, { force: true }).catch(() => undefined);
+    return;
+  }
+  scheduleEditorRefresh(document);
+}
+
+async function scheduleEditorRefresh(document: vscode.TextDocument): Promise<void> {
+  const filePath = document.uri.fsPath;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const open = vscode.workspace.textDocuments.find(
+      candidate => candidate.uri.toString() === document.uri.toString());
+    if (!open || open.isDirty) return;
+    let diskText: string;
+    try {
+      diskText = await fs.readFile(filePath, "utf8");
+    } catch {
+      return;
+    }
+    if (diskText === open.getText()) return;
+    if (vscode.window.activeTextEditor?.document.uri.toString() === open.uri.toString()) {
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+      return;
+    }
   }
 }
 
