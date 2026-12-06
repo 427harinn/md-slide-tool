@@ -53,14 +53,13 @@ function Get-ValidatedTime([object] $Value, [ref] $Parsed) {
     return [DateTimeOffset]::TryParse([string] $Value, [ref] $Parsed.Value)
 }
 
-function Get-MatchingPresentation([object] $Application, [string] $FileName) {
+function Get-MatchingPresentation([object] $Application, [string] $TargetPath) {
+    $expectedPath = [IO.Path]::GetFullPath($TargetPath)
     foreach ($presentation in $Application.Presentations) {
         try {
-            $name = [string] $presentation.Name
             $fullName = [string] $presentation.FullName
-            if ($name -eq $FileName -or
-                ($fullName.Length -ge $FileName.Length -and
-                 $fullName.Substring($fullName.Length - $FileName.Length) -ieq $FileName)) {
+            if (-not [string]::IsNullOrWhiteSpace($fullName) -and
+                [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($fullName), $expectedPath)) {
                 return $presentation
             }
         }
@@ -127,7 +126,8 @@ while ($true) {
                     if ($confirmation -eq 6) {
                         try {
                             $application = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
-                            $presentation = Get-MatchingPresentation $application $fileName
+                            $targetPath = [IO.Path]::GetFullPath((Join-Path $projectPath $fileName))
+                            $presentation = Get-MatchingPresentation $application $targetPath
                             if ($null -eq $presentation) {
                                 throw "Presentation not found: $fileName"
                             }
