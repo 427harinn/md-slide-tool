@@ -109,3 +109,12 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **状態**：調査・記録済み（2026-12-06）。結果は [`docs/M4_T425_PARTIAL_RENDER_INVESTIGATION.md`](../docs/M4_T425_PARTIAL_RENDER_INVESTIGATION.md)。1 / 5 / 20 枚の全体 render 中央値は約1.43 / 1.48 / 1.52秒。Quarto / Pandoc に公式のスライド単位 render 指定は見つからず、限定条件の PPTX package part 差し替え実験は成立したが、本番導入の短縮効果は確認できず見送りを推奨する。
 - **やったこと**：Dev Container の使い捨て `/tmp` fixture で render を計測し、stable slide ID による差し替え、media / relationship / assets / layout 参照を検証した。実験スクリプトはリポジトリに残していない。本体コードは変更していない。
 - **次の候補**：T-426 として、ホストヘルパーの2秒ポーリングを500ミリ秒にした際の end-to-end 遅延と CPU / I/O を測定する。
+
+### T-427: 開いたまま取り込み（PowerPoint を閉じずに保存のたびに取り込む）
+
+- **状態**：実装・自動検証済み（2026-12-06）。Dev Container の T-427 実 render 7件、比較器回帰5件、`npm test` 105件が PASS。独立 Review / Architecture PASS。
+- **やること**：ロック中の PPTX を一時 snapshot にコピーし、コピー安定性・ZIP・python-pptx 読み込みを検証する。事前 import で同一内容の再保存を判定し、QMD が checkpoint と一致する場合だけ PPTX checkpoint を静かに進める。実変更は T-424 の承認／自動 import を snapshot 入力で行い、ロック中の render を省く。
+- **範囲外**：QMD → PPTX の open 時動作、T-423 helper、競合解決 UI、PR 作成、push。
+- **検証**：ロックありの変更承認、byte-only 再保存、未承認後の新変更、画像差し替え、両側競合、壊れた snapshot の再試行、およびロックなし・T-422/T-423/T-424 回帰をコンテナ統合テストと `npm test` で確認済み（105件 PASS）。
+- **ドキュメント**：`docs/M4_SYNC_ENGINE.md` に「開いている PPTX の読み取りは snapshot 経由で許可、上書きは禁止」を記載する。
+- **未実施事項**：Windows PowerPoint 実機で開いたままの保存・ロック維持・未保存編集保持を確認する。PR 作成・push は行わない。

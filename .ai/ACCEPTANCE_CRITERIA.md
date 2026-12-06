@@ -422,10 +422,10 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 
 ### T-418 scoped acceptance criteria
 
-- **AC-T418-01:** `slidegen watch <file> --sync` runs the existing M3 import and then existing render path for each new stable `pptx_changed` episode; imported text and image layout are reflected in QMD/assets, and the pair returns to `in_sync`.
+- **AC-T418-01:** With the PPTX closed, `slidegen watch <file> --sync` runs the existing M3 import and render path for each new stable `pptx_changed` episode; imported text and image layout are reflected in QMD/assets, and the pair returns to `in_sync`. Open-PPTX behavior is superseded by AC-T427-01.
   - Verification: Dev Container real-render integration test checks event sequence, imported QMD/assets changes, and final `slidegen status`.
-- **AC-T418-02:** An adjacent PPTX lock file blocks PPTX import and emits one `sync_blocked` event with `reason: "pptx_open"` per stable changed episode. Removing the lock resumes import if the pair remains `pptx_changed`.
-  - Verification: Dev Container real-render integration test checks one notification, no import while locked, then import/render after unlock.
+- **AC-T418-02 (superseded by AC-T427-01 for reverse sync):** An adjacent PPTX lock blocks QMD → PPTX render. PPTX → QMD import uses the T-427 snapshot flow while locked.
+  - Verification: QMD-origin lock block remains covered by `tests/test_sync_watch.py`; locked reverse import is covered by T-427.
 - **AC-T418-03:** Import or render failure emits `sync_failed` with `phase` (`import` or `render`) and a reason, and the same change episode is not retried.
   - Verification: Dev Container integration tests inject an unsupported PPTX element for import failure and a failed render fixture; both check silence for the same episode.
 - **AC-T418-04:** Conflict does not invoke import/render; `--sync`-less watcher, QMD-origin sync, `slidegen render`, and DOCX behavior remain unchanged.
@@ -441,4 +441,25 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
   - Verification: `npm test` runs the scenario in `tests/test_sync_watch.py`; it is not a substitute for the separate QMD open-dirty HUMAN_REQUIRED gate.
 - **AC-T421-02:** The complete npm suite and `tests/m2-render-regression.sh` preserve M1–M3 and DOCX render behavior.
   - Verification: Dev Container test output and regression script output are recorded in the T-421 completion report.
+
+### T-427 open-PPTX import acceptance criteria
+
+- **AC-T427-01:** With an adjacent PPTX lock and a stable valid snapshot, a genuine PPTX-only content change follows the existing T-424 approval or auto-import path using the snapshot. Approval imports QMD/assets, does not alter the locked PPTX bytes, skips render while the lock remains, and advances the checkpoint to the snapshot fingerprint so the pair is `in_sync`. Once the lock is removed, the deferred normalizing render runs and the pair remains `in_sync`.
+  - Verification: Dev Container `tests/test_sync_watch.py` integration test.
+  - Status: PASS — `test_open_pptx_imports_approved_snapshot_without_rewriting_open_file` verifies snapshot import, locked PPTX byte preservation, checkpoint/status, then exactly one deferred render after unlock.
+- **AC-T427-02:** If snapshot import produces QMD/assets identical to current content while QMD still matches its checkpoint, the watcher emits `sync_checkpoint_advanced`, emits no import prompt, changes no QMD/assets/PPTX bytes, and advances only the PPTX checkpoint to the snapshot fingerprint.
+  - Verification: Dev Container `tests/test_sync_watch.py` integration test using a byte-different resave.
+  - Status: PASS — `test_open_pptx_byte_only_resave_advances_checkpoint_without_prompt` verifies parsed QMD/assets/image equivalence, no prompt/import, and the snapshot PPTX checkpoint hash.
+- **AC-T427-03:** Without approval, a genuine locked-PPTX change changes neither QMD/assets nor checkpoint. A later stable save is evaluated from its newest snapshot and prompts again with the accumulated current content.
+  - Verification: Dev Container `tests/test_sync_watch.py` integration test.
+  - Status: PASS — `test_open_pptx_unapproved_change_is_held_and_new_save_prompts_for_latest_content` verifies no writes before approval and that a distinct save receives a new prompt and imports the latest content.
+- **AC-T427-04:** If QMD also differs from its checkpoint, the watcher preserves `conflict` behavior and does not preflight-advance the checkpoint, prompt, or write either side.
+  - Verification: Dev Container `tests/test_sync_watch.py` integration test.
+  - Status: PASS — `test_open_pptx_and_qmd_changes_remain_conflict_without_checkpoint_advance` verifies no prompt or checkpoint/file writes.
+- **AC-T427-05:** A snapshot that changes during copying or fails size/mtime stability, ZIP, or python-pptx validation causes no prompt, import, or checkpoint write; polling can retry and process a later valid snapshot.
+  - Verification: Dev Container `tests/test_sync_watch.py` integration test with a corrupt snapshot.
+  - Status: PASS — `test_invalid_open_pptx_snapshot_is_retried_on_next_valid_save` verifies corrupt input is ignored and a later valid snapshot is processed.
+- **AC-T427-06:** With no PPTX lock, the existing import → render path is unchanged. Forward QMD → PPTX sync remains blocked while open; pause suppresses prompts; the existing T-424 dirty-QMD gate still precedes import.
+  - Verification: Full `npm test` and existing sync-watch regression coverage.
+  - Status: PASS — full Dev Container `npm test` passed 105 tests, including closed import/render, QMD-origin open block, T-422/T-423/T-424, and DOCX regressions.
 

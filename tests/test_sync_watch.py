@@ -16,7 +16,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from m3_checkpoint import checkpoint_bytes, fingerprint_paths
 from m3_core import qmd_body_sha256, write_custom_properties
-from m3_entry import StableJudgment
+from m3_entry import (
+    StableJudgment, _qmd_import_content, preflight_snapshot_import,
+    read_fresh_vscode_document,
+)
 from m3_transaction import _atomic_lock
 from pptx import Presentation
 
@@ -47,6 +50,37 @@ class StableJudgmentTests(unittest.TestCase):
         self.assertFalse(debounce.observe("qmd_changed", {"qmd": "q1", "pptx": "p0", "assets": "a0"}))
         self.assertFalse(debounce.observe("qmd_changed", {"qmd": "q2", "pptx": "p0", "assets": "a0"}))
         self.assertTrue(debounce.observe("qmd_changed", {"qmd": "q2", "pptx": "p0", "assets": "a0"}))
+
+
+class QmdImportContentTests(unittest.TestCase):
+    @staticmethod
+    def _qmd(body):
+        return b"---\ntitle: Deck\n---\n\n" + body.encode("utf-8")
+
+    def test_import_equivalence_does_not_erase_inline_code_differences(self):
+        source = self._qmd("Literal code: `value.`\n")
+        changed = self._qmd("Literal code: `value\\.`\n")
+        self.assertNotEqual(_qmd_import_content(source), _qmd_import_content(changed))
+
+    def test_import_equivalence_keeps_emphasis_distinct_from_escaped_literal(self):
+        emphasized = self._qmd("This is *word*.\n")
+        literal = self._qmd("This is \\*word\\*.\n")
+        self.assertNotEqual(_qmd_import_content(emphasized), _qmd_import_content(literal))
+
+    def test_import_equivalence_does_not_rewrite_image_like_fenced_code(self):
+        source = self._qmd('```text\n![alt](image.png) {element-id="one"}\n```\n')
+        changed = self._qmd('```text\n![alt](image.png){element-id="one"}\n```\n')
+        self.assertNotEqual(_qmd_import_content(source), _qmd_import_content(changed))
+
+    def test_import_equivalence_does_not_normalize_image_like_raw_html(self):
+        source = self._qmd('<pre>\n![alt](image.png) {element-id="one"}\n</pre>\n')
+        changed = self._qmd('<pre>\n![alt](image.png){element-id="one"}\n</pre>\n')
+        self.assertNotEqual(_qmd_import_content(source), _qmd_import_content(changed))
+
+    def test_import_equivalence_preserves_blank_lines_inside_fenced_code(self):
+        source = self._qmd("```text\nfirst\n\n\nsecond\n```\n")
+        changed = self._qmd("```text\nfirst\n\nsecond\n```\n")
+        self.assertNotEqual(_qmd_import_content(source), _qmd_import_content(changed))
 
 
 class SyncWatchIntegrationTests(unittest.TestCase):
@@ -228,7 +262,8 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         )
         self.qmd.write_text(
             self.qmd.read_text(encoding="utf-8")
-            + "\nOriginal body.\n\n![Original caption](picture.png)\n",
+            + "\nOriginal body: [literal] (text), with punctuation!\n\n"
+              "![Original caption: (literal), yes!](picture.png)\n",
             encoding="utf-8",
         )
         shutil.copyfile(ROOT / "templates" / "pptx" / "template" / "template.pptx", self.reference)
@@ -247,6 +282,7 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
         self.checkpoint = self.project / ".md-slide-tool" / "checkpoints" / f"{document_id}.json"
         self.events = queue.Queue()
+        self.event_history = []
         self.process = subprocess.Popen(
             ["node", str(ROOT / "cli" / "slidegen.js"), "watch", str(self.qmd),
              "--interval-ms", "50", "--emit-initial", "--sync"],
@@ -274,7 +310,9 @@ class SyncRenderIntegrationTests(unittest.TestCase):
     def _read_events(self):
         assert self.process.stdout is not None
         for line in self.process.stdout:
-            self.events.put(json.loads(line))
+            event = json.loads(line)
+            self.event_history.append(event)
+            self.events.put(event)
 
     def _assert_silent(self, seconds=0.18):
         with self.assertRaises(queue.Empty):
@@ -326,6 +364,52 @@ prs.save(path)
             text=True, capture_output=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _save_pptx_body(self, text):
+        script = """
+from pptx import Presentation
+import sys
+path, text = sys.argv[1:]
+prs = Presentation(path)
+body = next(shape for slide in prs.slides for shape in slide.shapes
+            if shape.is_placeholder and int(shape.placeholder_format.type) == 7)
+body.text = text
+prs.save(path)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(self.pptx), text],
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _replace_pptx_picture_bytes(self, color):
+        from PIL import Image
+        replacement = self.project / "replacement.png"
+        Image.new("RGB", (320, 180), color).save(replacement)
+        replacement_bytes = replacement.read_bytes()
+        script = """
+from pptx import Presentation
+import sys
+path, replacement = sys.argv[1:]
+prs = Presentation(path)
+picture = next(shape for slide in prs.slides for shape in slide.shapes if shape.shape_type == 13)
+image_part, rid = picture.part.get_or_add_image_part(replacement)
+picture._pic.blipFill.blip.rEmbed = rid
+prs.save(path)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(self.pptx), str(replacement)],
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return replacement_bytes
+
+    def _issue_import_approval(self, prompt):
+        (self.project / ".md-slide-tool" / "import-approved.json").write_text(json.dumps({
+            "pptxFileName": "deck.pptx",
+            "promptRequestId": prompt["requestId"],
+            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }), encoding="utf-8")
 
     def _assert_status(self, expected):
         result = subprocess.run(
@@ -695,10 +779,264 @@ prs.save(path)
         started = self._next_type("sync_started")
         self.assertEqual(started["phase"], "import")
         self._next_type("sync_succeeded")
-        self._next("in_sync")
+        self._assert_status("in_sync")
         self.assertFalse((self.project / ".md-slide-tool" / "import-prompt.json").exists())
         self.assertFalse((self.project / ".md-slide-tool" / "import-approved.json").exists())
         self.assertIn(r"Edited in PowerPoint\.", self.qmd.read_text(encoding="utf-8"))
+
+    def test_open_pptx_imports_approved_snapshot_without_rewriting_open_file(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        qmd_before = self.qmd.read_bytes()
+        self._save_pptx_body("Saved while PowerPoint remains open.")
+        saved_snapshot_source = self.pptx.read_bytes()
+        checkpoint_before = self.checkpoint.read_bytes()
+
+        changed = self._next("pptx_changed")
+        prompt_event = self._next_type("sync_import_prompt_requested")
+        self.assertEqual(prompt_event["judgment"], "pptx_changed")
+        prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(prompt["requestId"], prompt_event["requestId"])
+        self.assertEqual(self.qmd.read_bytes(), qmd_before)
+        self.assertEqual(self.checkpoint.read_bytes(), checkpoint_before)
+
+        self._issue_import_approval(prompt)
+        started = self._next_type("sync_started")
+        self.assertEqual(started["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        self._next("in_sync")
+
+        self.assertTrue(lock.exists())
+        self.assertEqual(self.pptx.read_bytes(), saved_snapshot_source)
+        self.assertIn("Saved while PowerPoint remains open", self.qmd.read_text(encoding="utf-8"))
+        self.assertNotEqual(self.checkpoint.read_bytes(), checkpoint_before)
+        self.assertEqual(json.loads(self.checkpoint.read_text(encoding="utf-8"))["fingerprints"]["pptx"],
+                         fingerprint_paths(self.qmd, self.pptx, self.assets)["pptx"])
+        self._assert_status("in_sync")
+
+        # The open import defers normalization. Removing the lock allows the
+        # pending normal render to run once without another PPTX save.
+        lock.unlink()
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        self.assertNotEqual(self.pptx.read_bytes(), saved_snapshot_source)
+        self._assert_status("in_sync")
+        self._assert_no_type("sync_started", 0.25)
+
+    def test_open_pptx_byte_only_resave_advances_checkpoint_without_prompt(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        pause_marker = self.project / ".md-slide-tool" / "sync-paused"
+        pause_marker.write_text("", encoding="utf-8")
+        before_pptx = self.pptx.read_bytes()
+        before_qmd = self.qmd.read_bytes()
+        before_assets = self.assets.read_bytes()
+        before_checkpoint = self.checkpoint.read_bytes()
+        script = "from pptx import Presentation; import sys; Presentation(sys.argv[1]).save(sys.argv[1])"
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(self.pptx)], text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved_bytes = self.pptx.read_bytes()
+        self.assertNotEqual(saved_bytes, before_pptx, "fixture save must change package bytes")
+
+        self._next("pptx_changed")
+        paused = self._next_type("sync_paused")
+        self.assertEqual(paused["judgment"], "pptx_changed")
+        work_dir = self.project / ".md-slide-tool" / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        snapshot = self.project / "preflight-snapshot.pptx"
+        shutil.copy2(self.pptx, snapshot)
+        candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+            snapshot, self.qmd, work_dir,
+        )
+        image_comparison = {
+            image_path: (candidate_bytes, (self.project / image_path).read_bytes()
+                         if (self.project / image_path).is_file() else None)
+            for image_path, candidate_bytes in candidate_images.items()
+        }
+        self.maxDiff = None
+        self.assertEqual(_qmd_import_content(candidate_qmd), _qmd_import_content(before_qmd),
+                         "no-op save changed Markdown content")
+        self.assertEqual(json.loads(candidate_assets), json.loads(before_assets),
+                         "no-op save changed semantic assets")
+        self.assertTrue(
+            all(candidate == current for candidate, current in image_comparison.values()),
+            f"no-op save changed imported images: {list(image_comparison)}",
+        )
+
+        pause_marker.unlink()
+        advanced = self._next_type("sync_checkpoint_advanced")
+        self.assertEqual(advanced["judgment"], "pptx_changed")
+        self._next("in_sync")
+        self._assert_no_type("sync_import_prompt_requested", 0.35)
+        self._assert_no_type("sync_started", 0.15)
+        self.assertEqual(self.qmd.read_bytes(), before_qmd)
+        self.assertEqual(self.assets.read_bytes(), before_assets)
+        self.assertEqual(self.pptx.read_bytes(), saved_bytes)
+        self.assertNotEqual(self.checkpoint.read_bytes(), before_checkpoint)
+        self.assertEqual(json.loads(self.checkpoint.read_text(encoding="utf-8"))["fingerprints"]["pptx"],
+                         fingerprint_paths(self.qmd, self.pptx, self.assets)["pptx"])
+        self.assertTrue(lock.exists())
+        self._assert_status("in_sync")
+
+    def test_open_pptx_picture_replacement_with_stable_identity_requires_approval(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        before_assets = json.loads(self.assets.read_text(encoding="utf-8"))
+        image_element = next(element for element in before_assets["elements"] if element["type"] == "image")
+        element_id = image_element["elementId"]
+        before_geometry = {key: image_element[key] for key in ("x", "y", "width", "height")}
+        original_image = (self.project / "picture.png").read_bytes()
+        before_qmd = self.qmd.read_bytes()
+        before_assets_bytes = self.assets.read_bytes()
+        before_checkpoint = self.checkpoint.read_bytes()
+        replacement_bytes = self._replace_pptx_picture_bytes("crimson")
+        self.assertNotEqual(replacement_bytes, original_image)
+        saved_pptx_bytes = self.pptx.read_bytes()
+        after_save = Presentation(self.pptx)
+        picture = next(shape for slide in after_save.slides for shape in slide.shapes if shape.shape_type == 13)
+        self.assertEqual(picture.name, element_id)
+        self.assertEqual(
+            {"x": picture.left, "y": picture.top, "width": picture.width, "height": picture.height},
+            before_geometry,
+        )
+
+        self._next("pptx_changed")
+        prompt_event = self._next_type("sync_import_prompt_requested")
+        prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(prompt["requestId"], prompt_event["requestId"])
+        self._assert_no_type("sync_checkpoint_advanced", 0.25)
+        self._assert_no_type("sync_started", 0.15)
+        self.assertEqual(self.qmd.read_bytes(), before_qmd)
+        self.assertEqual(self.assets.read_bytes(), before_assets_bytes)
+        self.assertEqual(self.checkpoint.read_bytes(), before_checkpoint)
+
+        self._issue_import_approval(prompt)
+        self.assertEqual(self._next_type("sync_started")["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        imported_assets = json.loads(self.assets.read_text(encoding="utf-8"))
+        imported_element = next(element for element in imported_assets["elements"] if element["elementId"] == element_id)
+        imported_image = self.project / imported_element["path"]
+        self.assertEqual(imported_image.read_bytes(), replacement_bytes)
+        self.assertEqual(imported_element["x"], before_geometry["x"])
+        self.assertEqual(imported_element["y"], before_geometry["y"])
+        self.assertEqual(imported_element["width"], before_geometry["width"])
+        self.assertEqual(imported_element["height"], before_geometry["height"])
+        self.assertEqual(self.pptx.read_bytes(), saved_pptx_bytes)
+        self.assertTrue(lock.exists())
+        self._assert_status("in_sync")
+
+    def test_open_pptx_unapproved_change_is_held_and_new_save_prompts_for_latest_content(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        qmd_before = self.qmd.read_bytes()
+        assets_before = self.assets.read_bytes()
+        checkpoint_before = self.checkpoint.read_bytes()
+
+        self._save_pptx_body("First saved change remains pending.")
+        self._next("pptx_changed")
+        first_prompt_event = self._next_type("sync_import_prompt_requested")
+        first_prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(first_prompt["requestId"], first_prompt_event["requestId"])
+        self._assert_no_type("sync_started", 0.3)
+        self.assertEqual(self.qmd.read_bytes(), qmd_before)
+        self.assertEqual(self.assets.read_bytes(), assets_before)
+        self.assertEqual(self.checkpoint.read_bytes(), checkpoint_before)
+
+        self._write_vscode_state(dirty=False)
+        state = read_fresh_vscode_document(self.project, self.qmd)
+        self.assertIsNotNone(state, "fresh clean VS Code state must be visible before second save")
+        self.assertIs(state.get("isDirty"), False)
+        self._save_pptx_body("Second saved change is the latest pending content.")
+        try:
+            second_prompt_event = self._next_type("sync_import_prompt_requested")
+        except AssertionError as exc:
+            self.fail(
+                f"second save did not issue a prompt; fresh state={state!r}, "
+                f"prompt_exists={(self.project / '.md-slide-tool' / 'import-prompt.json').exists()}, "
+                f"events={self.event_history!r}, error={exc}"
+            )
+        second_prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(second_prompt["requestId"], first_prompt["requestId"])
+        self.assertEqual(second_prompt["requestId"], second_prompt_event["requestId"])
+        self.assertEqual(self.qmd.read_bytes(), qmd_before)
+        self.assertEqual(self.assets.read_bytes(), assets_before)
+        self.assertEqual(self.checkpoint.read_bytes(), checkpoint_before)
+        latest_pptx_bytes = self.pptx.read_bytes()
+        self._issue_import_approval(second_prompt)
+        self.assertEqual(self._next_type("sync_started")["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+
+        self.assertEqual(self.pptx.read_bytes(), latest_pptx_bytes)
+        qmd_text = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Second saved change is the latest pending content", qmd_text)
+        self.assertNotIn("First saved change remains pending", qmd_text)
+        self.assertEqual(json.loads(self.assets.read_text(encoding="utf-8")), json.loads(assets_before))
+        self.assertTrue(lock.exists())
+        self._assert_status("in_sync")
+
+    def test_open_pptx_and_qmd_changes_remain_conflict_without_checkpoint_advance(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        qmd_before = self.qmd.read_bytes()
+        pptx_before = self.pptx.read_bytes()
+        assets_before = self.assets.read_bytes()
+        checkpoint_before = self.checkpoint.read_bytes()
+
+        self.qmd.write_text(qmd_before.decode("utf-8") + "\nQMD changed alongside PowerPoint.\n", encoding="utf-8")
+        self._save_pptx_body("PPTX changed alongside QMD.")
+        conflict = self._next_type("sync_conflict")
+        self.assertEqual(conflict["judgment"], "conflict")
+        self.assertEqual(conflict["changed_sides"], ["qmd", "pptx"])
+        self._assert_no_type("sync_checkpoint_advanced", 0.25)
+        self._assert_no_type("sync_import_prompt_requested", 0.2)
+        self._assert_no_type("sync_started", 0.15)
+        self.assertNotEqual(self.qmd.read_bytes(), qmd_before)
+        self.assertNotEqual(self.pptx.read_bytes(), pptx_before)
+        self.assertEqual(self.assets.read_bytes(), assets_before)
+        self.assertEqual(self.checkpoint.read_bytes(), checkpoint_before)
+        self.assertTrue(lock.exists())
+
+    def test_invalid_open_pptx_snapshot_is_retried_on_next_valid_save(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        valid_pptx = self.pptx.read_bytes()
+        qmd_before = self.qmd.read_bytes()
+        assets_before = self.assets.read_bytes()
+        checkpoint_before = self.checkpoint.read_bytes()
+
+        self.pptx.write_bytes(b"not a ZIP package")
+        self._next("pptx_changed")
+        self._assert_no_type("sync_import_prompt_requested", 0.35)
+        self._assert_no_type("sync_started", 0.15)
+        self.assertEqual(self.qmd.read_bytes(), qmd_before)
+        self.assertEqual(self.assets.read_bytes(), assets_before)
+        self.assertEqual(self.checkpoint.read_bytes(), checkpoint_before)
+
+        self.pptx.write_bytes(valid_pptx)
+        self._next("in_sync")
+        self._save_pptx_body("Valid save after corrupt intermediate package.")
+        self._next("pptx_changed")
+        prompt_event = self._next_type("sync_import_prompt_requested")
+        prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(prompt["requestId"], prompt_event["requestId"])
+        self._issue_import_approval(prompt)
+        self.assertEqual(self._next_type("sync_started")["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+        self.assertIn("Valid save after corrupt intermediate package", self.qmd.read_text(encoding="utf-8"))
+        self.assertTrue(lock.exists())
+        self._assert_status("in_sync")
 
     def test_dirty_qmd_blocks_both_directions_once_and_clean_state_resumes(self):
         state_path = self._write_vscode_state(dirty=True)
@@ -838,25 +1176,28 @@ prs.save(path)
         self._next("in_sync")
         self._assert_status("in_sync")
 
-    def test_pptx_lock_blocks_import_once_then_imports_after_unlock(self):
+    def test_pptx_lock_allows_snapshot_import_then_runs_deferred_render_after_unlock(self):
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")
         self._edit_pptx()
-        blocked = self._next_type("sync_blocked")
-        self.assertEqual(blocked["judgment"], "pptx_changed")
-        self.assertEqual(blocked["reason"], "pptx_open")
-        self.assertIn("保存して閉じて", blocked["message"])
-        self._assert_no_type("sync_reopen_prompt_requested", 0.15)
-        self.assertFalse(self.reopen_prompt.exists())
-        self._assert_no_type("sync_blocked", 0.25)
-        lock.unlink()
+        saved_pptx = self.pptx.read_bytes()
         started = self._next_type("sync_started")
+        self.assertEqual(started["judgment"], "pptx_changed")
         self.assertEqual(started["phase"], "import")
         self._next_type("sync_succeeded")
+        self.assertTrue(lock.exists())
+        self.assertEqual(self.pptx.read_bytes(), saved_pptx)
+        self.assertIn(r"Edited in PowerPoint\.", self.qmd.read_text(encoding="utf-8"))
+        self._assert_status("in_sync")
+        self._assert_no_type("sync_reopen_prompt_requested", 0.15)
+        self.assertFalse(self.reopen_prompt.exists())
+
+        lock.unlink()
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self.assertNotEqual(self.pptx.read_bytes(), saved_pptx)
         self.assertFalse(self.reopen_request.exists())
         self._assert_no_type("sync_reopen_requested", 0.1)
-        self._next("in_sync")
-        self.assertIn(r"Edited in PowerPoint\.", self.qmd.read_text(encoding="utf-8"))
         self._assert_status("in_sync")
 
     def test_failed_pptx_import_is_not_retried_for_same_change_episode(self):

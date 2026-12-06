@@ -4,18 +4,26 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import signal
+import shutil
 import time
+import tempfile
 import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m3_core import new_document_id, valid_document_id, read_custom_properties
+from m3_core import new_document_id, valid_document_id, read_custom_properties, split_front_matter
 from m3_transaction import _atomic_lock, bootstrap_key, recover_transactions, recover_bootstrap_transactions
-from m3_checkpoint import compare_checkpoint, fingerprint_paths, load_checkpoint
+from m3_checkpoint import (
+    checkpoint_bytes, checkpoint_path, compare_checkpoint, fingerprint_bytes,
+    fingerprint_paths, load_checkpoint,
+)
+from pptx import Presentation
 
 
 def assets_path(qmd: Path) -> Path:
@@ -28,6 +36,254 @@ def sync_pause_path(project_dir: Path) -> Path:
 
 def sync_state_dir(project_dir: Path) -> Path:
     return project_dir / ".md-slide-tool"
+
+
+def _stat_signature(path: Path) -> tuple[int, int]:
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns
+
+
+def capture_open_pptx_snapshot(pptx: Path, work_dir: Path) -> Path | None:
+    """Copy and validate a stable, last-saved PPTX while PowerPoint owns it."""
+    try:
+        before = _stat_signature(pptx)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        snapshot_dir = Path(tempfile.mkdtemp(prefix="pptx-snapshot-", dir=work_dir))
+        snapshot = snapshot_dir / pptx.name
+        shutil.copyfile(pptx, snapshot)
+        after = _stat_signature(pptx)
+        if before != after or snapshot.stat().st_size != before[0]:
+            shutil.rmtree(snapshot_dir, ignore_errors=True)
+            return None
+        with zipfile.ZipFile(snapshot) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("snapshot ZIP has a corrupt member")
+        Presentation(str(snapshot))
+        return snapshot
+    except Exception:
+        if "snapshot_dir" in locals():
+            shutil.rmtree(snapshot_dir, ignore_errors=True)
+        return None
+
+
+def _copy_import_assets_for_trial(qmd: Path, trial_dir: Path) -> None:
+    """Copy only existing image files referenced by the paired assets file."""
+    assets = qmd.with_name(qmd.stem + ".assets.json")
+    if not assets.is_file():
+        return
+    try:
+        record = json.loads(assets.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    elements = record.get("elements", []) if isinstance(record, dict) else []
+    if not isinstance(elements, list):
+        return
+    source_root = qmd.parent.resolve()
+    for element in elements:
+        if not isinstance(element, dict) or not isinstance(element.get("path"), str):
+            continue
+        source = (qmd.parent / element["path"]).resolve()
+        try:
+            relative = source.relative_to(source_root)
+        except ValueError:
+            continue
+        if not source.is_file():
+            continue
+        target = trial_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def remove_open_pptx_snapshot(snapshot: Path | None) -> None:
+    if snapshot is not None:
+        shutil.rmtree(snapshot.parent, ignore_errors=True)
+
+
+def _normalize_import_ast(ast: dict) -> dict:
+    """Merge Pandoc's spaced image attribute spelling into its Image node."""
+    attribute_pattern = re.compile(r'^\{element-id="([^"{}]+)"\}$')
+
+    def inline_literal(node) -> str | None:
+        if not isinstance(node, dict):
+            return None
+        if node.get("t") == "Str" and isinstance(node.get("c"), str):
+            return node["c"]
+        if node.get("t") == "Quoted":
+            quoted = node.get("c")
+            if (isinstance(quoted, list) and len(quoted) == 2
+                    and quoted[0] == {"t": "DoubleQuote"}
+                    and isinstance(quoted[1], list)):
+                parts = []
+                for child in quoted[1]:
+                    if not isinstance(child, dict) or child.get("t") != "Str" \
+                            or not isinstance(child.get("c"), str):
+                        return None
+                    parts.append(child["c"])
+                return '"' + "".join(parts) + '"'
+        return None
+
+    def visit(value):
+        if isinstance(value, list):
+            index = 0
+            while index + 2 < len(value):
+                image = value[index]
+                separator = value[index + 1]
+                element_id = None
+                remove_count = 0
+                if (isinstance(image, dict) and image.get("t") == "Image"
+                        and isinstance(image.get("c"), list) and len(image["c"]) == 3
+                        and isinstance(separator, dict) and separator.get("t") == "Space"):
+                    marker_text = ""
+                    token_count = 0
+                    for token in value[index + 2:index + 10]:
+                        literal = inline_literal(token)
+                        if literal is None:
+                            break
+                        marker_text += literal
+                        token_count += 1
+                        match = attribute_pattern.fullmatch(marker_text)
+                        if match:
+                            element_id = match.group(1)
+                            remove_count = token_count + 1  # separator plus marker tokens
+                            break
+                        if len(marker_text) > 80 or "}" in marker_text:
+                            break
+                if element_id:
+                    image_attributes, _alt, target = image["c"]
+                    if (isinstance(image_attributes, list) and len(image_attributes) == 3
+                            and isinstance(image_attributes[2], list)
+                            and isinstance(target, list) and len(target) == 2
+                            and not any(item[0] == "element-id"
+                                        for item in image_attributes[2]
+                                        if isinstance(item, list) and item)):
+                        image_attributes[2].append(["element-id", element_id])
+                        if target[1] in ("fig:", "#fig:"):
+                            target[1] = ""
+                        del value[index + 1:index + 1 + remove_count]
+                        continue
+                index += 1
+            for child in value:
+                visit(child)
+        elif isinstance(value, dict):
+            if value.get("t") == "Image" and isinstance(value.get("c"), list) \
+                    and len(value["c"]) == 3:
+                image_attributes, _alt, target = value["c"]
+                has_element_id = (
+                    isinstance(image_attributes, list) and len(image_attributes) == 3
+                    and isinstance(image_attributes[2], list)
+                    and any(isinstance(item, list) and len(item) == 2
+                            and item[0] == "element-id" and item[1]
+                            for item in image_attributes[2])
+                )
+                if (has_element_id and isinstance(target, list) and len(target) == 2
+                        and target[1] in ("fig:", "#fig:")):
+                    target[1] = ""
+            for child in value.values():
+                visit(child)
+
+    visit(ast)
+    return ast
+
+
+def _qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
+    """Return front matter and a canonical Markdown AST (or exact body fallback)."""
+    front, body = split_front_matter(raw)
+    pandoc = shutil.which("pandoc")
+    if pandoc:
+        try:
+            parsed = subprocess.run(
+                [pandoc, "--from=markdown+header_attributes+link_attributes", "--to=json"],
+                input=body,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            )
+            if parsed.returncode == 0:
+                ast = _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
+                return front, json.dumps(
+                    ast, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                ).encode("utf-8")
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            pass
+    # A missing or unusable parser must never turn a real difference into a
+    # silent checkpoint advance. Exact comparison may prompt on formatting-only
+    # changes, which is the safe fallback.
+    return front, body
+
+
+def pending_normalization_path(project_dir: Path, document_id: str) -> Path:
+    return project_dir / ".md-slide-tool" / "pending-render" / document_id
+
+
+def clear_pending_normalization(project_dir: Path, document_id: str) -> None:
+    try:
+        pending_normalization_path(project_dir, document_id).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def preflight_snapshot_import(snapshot: Path, qmd: Path,
+                              work_dir: Path) -> tuple[bytes, bytes, dict[str, bytes]]:
+    """Run a real import in an isolated workspace and return candidate QMD/assets."""
+    with tempfile.TemporaryDirectory(prefix="pptx-import-preview-", dir=work_dir) as temp_name:
+        trial_dir = Path(temp_name)
+        trial_qmd = trial_dir / qmd.name
+        trial_assets = trial_qmd.with_name(trial_qmd.stem + ".assets.json")
+        trial_pptx = trial_qmd.with_suffix(".pptx")
+        shutil.copy2(qmd, trial_qmd)
+        assets = qmd.with_name(qmd.stem + ".assets.json")
+        if assets.is_file():
+            shutil.copy2(assets, trial_assets)
+        _copy_import_assets_for_trial(qmd, trial_dir)
+        shutil.copy2(snapshot, trial_pptx)
+        importer = Path(__file__).resolve().parent / "import-pptx.py"
+        result = subprocess.run(
+            [sys.executable, str(importer), "--pptx", str(trial_pptx),
+             "--qmd", str(trial_qmd), "--locked", "--read-only-pptx"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or "snapshot import preflight failed")
+        candidate_assets = trial_assets.read_bytes()
+        candidate_record = json.loads(candidate_assets.decode("utf-8"))
+        candidate_images = {}
+        for element in candidate_record.get("elements", []):
+            image_path = element.get("path")
+            if not isinstance(image_path, str):
+                continue
+            source = (trial_dir / image_path).resolve()
+            try:
+                source.relative_to(trial_dir.resolve())
+            except ValueError:
+                continue
+            if source.is_file():
+                candidate_images[image_path] = source.read_bytes()
+        return trial_qmd.read_bytes(), candidate_assets, candidate_images
+
+
+def advance_snapshot_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
+                                snapshot: Path, assets: Path, document_id: str,
+                                expected_qmd: str | None,
+                                expected_assets: str | None) -> bool:
+    """Advance only the checkpoint, provided QMD/assets still match preflight."""
+    lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+    with _atomic_lock(lock_path):
+        current = fingerprint_paths(qmd, pptx, assets)
+        if current["qmd"] != expected_qmd or current["assets"] != expected_assets:
+            return False
+        data = checkpoint_bytes(document_id, "import", fingerprint_bytes(
+            qmd.read_bytes(), snapshot.read_bytes(), assets.read_bytes(),
+        ))
+        target = checkpoint_path(project_dir, document_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = target.parent / f".{target.name}.{uuid.uuid4()}.tmp"
+        try:
+            temp_path.write_bytes(data)
+            os.replace(temp_path, target)
+        finally:
+            try:
+                temp_path.unlink()
+            except FileNotFoundError:
+                pass
+    return True
 
 
 def utc_timestamp() -> str:
@@ -424,6 +680,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     conflict_episode_active = False
     attempted_sync_qmd = None
     attempted_sync_pptx = None
+    attempted_pending_render = None
     paused_event_keys = set()
     import_prompt_episode = None
     import_prompt_request_id = None
@@ -632,6 +889,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     failure_reason = f"render exited with status {render_code}"
                                 if sync_block_episode != episode:
                                     if render_code == 0:
+                                        clear_pending_normalization(project_dir, document_id)
                                         emit_sync_event("sync_succeeded", status, result)
                                         if qmd_open_blocked_episode == episode:
                                             try:
@@ -678,105 +936,221 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                                     message="VS Code の QMD に未保存の変更があるため同期を保留しています。保存すると再開します。")
                                     qmd_dirty_blocked_episode = episode
                                 sync_block_episode = episode
-                            elif pptx_lock.exists():
-                                if sync_block_episode != episode:
-                                    emit_sync_event(
-                                        "sync_blocked", status, result,
-                                        reason="pptx_open",
-                                        message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
-                                    )
-                                sync_block_episode = episode
                             elif sync_pause_path(project_dir).exists():
                                 emit_sync_paused_once(status, result, fingerprints)
                             else:
-                                # An open, clean VS Code buffer requires an explicit import approval.
-                                if vscode_document is not None:
-                                    if import_prompt_episode != episode:
-                                        import_prompt_episode = episode
+                                pptx_is_open = pptx_lock.exists()
+                                snapshot = None
+                                skip_import = False
+                                if pptx_is_open:
+                                    work_dir = sync_state_dir(project_dir) / "work"
+                                    snapshot = capture_open_pptx_snapshot(pptx, work_dir)
+                                    if snapshot is None:
+                                        # PowerPoint may be midway through a save. Retry on
+                                        # the next poll without prompting or advancing state.
+                                        skip_import = True
+                                    else:
                                         try:
-                                            prompt = write_import_prompt(project_dir, pptx)
-                                        except OSError as exc:
-                                            import_prompt_request_id = None
-                                            import_prompt_write_failed_episode = episode
-                                            emit_sync_event("sync_import_prompt_failed", status, result,
-                                                            reason=str(exc))
-                                        else:
-                                            import_prompt_request_id = prompt["requestId"]
-                                            emit_sync_event("sync_import_prompt_requested", status, result,
-                                                            **prompt)
-                                    if (import_prompt_write_failed_episode == episode
-                                            or not import_approval_is_fresh(
-                                                project_dir, pptx, import_prompt_request_id)):
+                                            candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+                                                snapshot, qmd, work_dir,
+                                            )
+                                            same_content = (
+                                                _qmd_import_content(candidate_qmd)
+                                                == _qmd_import_content(qmd.read_bytes())
+                                                and json.loads(candidate_assets.decode("utf-8"))
+                                                == json.loads(assets.read_text(encoding="utf-8"))
+                                            )
+                                            if same_content:
+                                                for image_path, candidate_bytes in candidate_images.items():
+                                                    current_image = (project_dir / image_path).resolve()
+                                                    try:
+                                                        current_image.relative_to(project_dir.resolve())
+                                                    except ValueError:
+                                                        same_content = False
+                                                        break
+                                                    if (not current_image.is_file()
+                                                            or current_image.read_bytes() != candidate_bytes):
+                                                        same_content = False
+                                                        break
+                                        except Exception:
+                                            # A structurally invalid presentation proceeds
+                                            # through the existing import error/prompt flow.
+                                            same_content = False
+                                        if same_content:
+                                            if sync_pause_path(project_dir).exists():
+                                                emit_sync_paused_once(status, result, fingerprints)
+                                            else:
+                                                try:
+                                                    advanced = advance_snapshot_checkpoint(
+                                                        project_dir, qmd, pptx, snapshot, assets,
+                                                        document_id, fingerprints["qmd"],
+                                                        fingerprints["assets"],
+                                                    )
+                                                except (OSError, ValueError) as exc:
+                                                    emit_sync_event(
+                                                        "sync_failed", status, result,
+                                                        phase="checkpoint", reason=str(exc),
+                                                    )
+                                                    advanced = False
+                                                if advanced:
+                                                    attempted_sync_pptx = fingerprints["pptx"]
+                                                    sync_block_episode = None
+                                                    emit_sync_event(
+                                                        "sync_checkpoint_advanced", status, result,
+                                                        operation="import",
+                                                    )
+                                            skip_import = True
+                                            remove_open_pptx_snapshot(snapshot)
+
+                                if not skip_import and sync_pause_path(project_dir).exists():
+                                    emit_sync_paused_once(status, result, fingerprints)
+                                    remove_open_pptx_snapshot(snapshot)
+                                    skip_import = True
+                                if not skip_import:
+                                    # An open, clean VS Code buffer requires an explicit import approval.
+                                    if vscode_document is not None:
+                                        if import_prompt_episode != episode:
+                                            import_prompt_episode = episode
+                                            try:
+                                                prompt = write_import_prompt(project_dir, pptx)
+                                            except OSError as exc:
+                                                import_prompt_request_id = None
+                                                import_prompt_write_failed_episode = episode
+                                                emit_sync_event("sync_import_prompt_failed", status, result,
+                                                                reason=str(exc))
+                                            else:
+                                                import_prompt_request_id = prompt["requestId"]
+                                                emit_sync_event("sync_import_prompt_requested", status, result,
+                                                                **prompt)
+                                        if (import_prompt_write_failed_episode == episode
+                                                or not import_approval_is_fresh(
+                                                    project_dir, pptx, import_prompt_request_id)):
+                                            remove_open_pptx_snapshot(snapshot)
+                                            time.sleep(interval_ms / 1000)
+                                            continue
+                                    if sync_pause_path(project_dir).exists():
+                                        emit_sync_paused_once(status, result, fingerprints)
+                                        remove_open_pptx_snapshot(snapshot)
                                         time.sleep(interval_ms / 1000)
                                         continue
-                                sync_block_episode = None
-                                phase = "import"
-                                failure_reason = None
-                                emit_sync_event("sync_started", status, result, phase=phase)
-                                try:
-                                    import_code = run_locked(
-                                        qmd, ["import", str(pptx)],
-                                        render_stdout=sys.stderr,
-                                        require_pptx_closed=True,
-                                    )
-                                    if import_code != 0:
-                                        failure_reason = f"import exited with status {import_code}"
-                                    else:
-                                        phase = "render"
-                                        if pptx_lock.exists():
-                                            raise PptxOpenForSyncError("paired PPTX is open")
-                                        render_code = run_locked(
-                                            qmd, ["render"], render_stdout=sys.stderr,
-                                            require_pptx_closed=True,
+                                    sync_block_episode = None
+                                    phase = "import"
+                                    failure_reason = None
+                                    emit_sync_event("sync_started", status, result, phase=phase)
+                                    try:
+                                        import_input = snapshot if snapshot is not None else pptx
+                                        import_code = run_locked(
+                                            qmd, ["import", str(import_input)],
+                                            render_stdout=sys.stderr,
+                                            require_pptx_closed=not pptx_is_open,
+                                            read_only_pptx=pptx_is_open,
+                                            defer_render=pptx_is_open,
                                         )
-                                        if render_code != 0:
-                                            failure_reason = f"render exited with status {render_code}"
-                                except PptxOpenForSyncError:
-                                    if sync_block_episode != episode:
-                                        emit_sync_event(
-                                            "sync_blocked", status, result,
-                                            reason="pptx_open",
-                                            message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
-                                        )
-                                    sync_block_episode = episode
-                                except Exception as exc:
-                                    attempted_sync_pptx = fingerprints["pptx"]
-                                    failure_reason = str(exc)
-                                    emit_sync_event(
-                                        "sync_failed", status, result,
-                                        phase=phase,
-                                        reason=failure_reason,
-                                    )
-                                else:
-                                    attempted_sync_pptx = fingerprints["pptx"]
-                                    if import_prompt_request_id is not None:
-                                        remove_import_prompt(project_dir, import_prompt_request_id)
-                                        try:
-                                            (sync_state_dir(project_dir) / "import-approved.json").unlink()
-                                        except FileNotFoundError:
-                                            pass
-                                        import_prompt_request_id = None
-                                        import_prompt_episode = None
-                                    if failure_reason is not None:
-                                        if phase == "render":
-                                            try:
-                                                after_render = fingerprint_paths(qmd, pptx, assets)
-                                                after_record = load_checkpoint(project_dir, document_id)
-                                                after_status = compare_checkpoint(after_record, after_render)["status"]
-                                                if after_status == "qmd_changed":
-                                                    attempted_sync_qmd = after_render["qmd"]
-                                            except (OSError, ValueError):
-                                                pass
+                                        if import_code != 0:
+                                            failure_reason = f"import exited with status {import_code}"
+                                        elif not pptx_is_open:
+                                            phase = "render"
+                                            if pptx_lock.exists():
+                                                raise PptxOpenForSyncError("paired PPTX is open")
+                                            render_code = run_locked(
+                                                qmd, ["render"], render_stdout=sys.stderr,
+                                                require_pptx_closed=True,
+                                            )
+                                            if render_code != 0:
+                                                failure_reason = f"render exited with status {render_code}"
+                                    except PptxOpenForSyncError:
+                                        if sync_block_episode != episode:
+                                            emit_sync_event(
+                                                "sync_blocked", status, result,
+                                                reason="pptx_open",
+                                                message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
+                                            )
+                                        sync_block_episode = episode
+                                    except Exception as exc:
+                                        attempted_sync_pptx = fingerprints["pptx"]
+                                        failure_reason = str(exc)
                                         emit_sync_event(
                                             "sync_failed", status, result,
                                             phase=phase,
                                             reason=failure_reason,
                                         )
                                     else:
-                                        emit_sync_event(
-                                            "sync_succeeded", status, result,
-                                            phase="render",
-                                        )
+                                        attempted_sync_pptx = fingerprints["pptx"]
+                                        if import_prompt_request_id is not None:
+                                            remove_import_prompt(project_dir, import_prompt_request_id)
+                                            try:
+                                                (sync_state_dir(project_dir) / "import-approved.json").unlink()
+                                            except FileNotFoundError:
+                                                pass
+                                            import_prompt_request_id = None
+                                            import_prompt_episode = None
+                                        if failure_reason is not None:
+                                            if phase == "render":
+                                                try:
+                                                    after_render = fingerprint_paths(qmd, pptx, assets)
+                                                    after_record = load_checkpoint(project_dir, document_id)
+                                                    after_status = compare_checkpoint(after_record, after_render)["status"]
+                                                    if after_status == "qmd_changed":
+                                                        attempted_sync_qmd = after_render["qmd"]
+                                                except (OSError, ValueError):
+                                                    pass
+                                            emit_sync_event(
+                                                "sync_failed", status, result,
+                                                phase=phase,
+                                                reason=failure_reason,
+                                            )
+                                        else:
+                                            if phase == "render":
+                                                clear_pending_normalization(project_dir, document_id)
+                                            emit_sync_event(
+                                                "sync_succeeded", status, result,
+                                                phase=phase,
+                                            )
+                                    remove_open_pptx_snapshot(snapshot)
+
+                    if (sync_is_stable and not is_sync_paused
+                            and not sync_pause_path(project_dir).exists() and status == "in_sync"
+                            and pending_normalization_path(project_dir, document_id).exists()):
+                        pending_fingerprint = tuple(sorted(fingerprints.items()))
+                        pptx_lock = pptx.with_name("~$" + pptx.name)
+                        if not pptx_lock.exists() and pending_fingerprint != attempted_pending_render:
+                            episode = (status, pending_fingerprint)
+                            vscode_document = read_fresh_vscode_document(project_dir, qmd)
+                            if vscode_document is not None and vscode_document.get("isDirty") is True:
+                                if qmd_dirty_blocked_episode != episode:
+                                    emit_sync_event(
+                                        "sync_blocked", status, result,
+                                        reason="qmd_dirty",
+                                        message="VS Code の QMD に未保存の変更があるため同期を保留しています。保存すると再開します。",
+                                    )
+                                    qmd_dirty_blocked_episode = episode
+                            else:
+                                emit_sync_event("sync_started", status, result, phase="render")
+                                try:
+                                    render_code = run_locked(
+                                        qmd, ["render"], render_stdout=sys.stderr,
+                                        require_pptx_closed=True,
+                                    )
+                                    if render_code != 0:
+                                        raise RuntimeError(f"render exited with status {render_code}")
+                                except PptxOpenForSyncError:
+                                    emit_sync_event(
+                                        "sync_blocked", status, result,
+                                        reason="pptx_open",
+                                        message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
+                                    )
+                                except Exception as exc:
+                                    attempted_pending_render = pending_fingerprint
+                                    emit_sync_event(
+                                        "sync_failed", status, result,
+                                        phase="render", reason=str(exc),
+                                    )
+                                else:
+                                    clear_pending_normalization(project_dir, document_id)
+                                    attempted_pending_render = None
+                                    emit_sync_event(
+                                        "sync_succeeded", status, result, phase="render",
+                                    )
             time.sleep(interval_ms / 1000)
     finally:
         signal.signal(signal.SIGINT, previous_handler)
@@ -784,7 +1158,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
 
 
 def run_locked(qmd: Path, operation: list[str], render_stdout=None,
-               require_pptx_closed: bool = False, render_started=None) -> int:
+               require_pptx_closed: bool = False, render_started=None,
+               read_only_pptx: bool = False, defer_render: bool = False) -> int:
     qmd = qmd.resolve(strict=True)
     if not qmd.is_file() or qmd.suffix.lower() != ".qmd":
         raise ValueError("paired input must be a QMD file")
@@ -810,10 +1185,13 @@ def run_locked(qmd: Path, operation: list[str], render_stdout=None,
         importer = Path(__file__).resolve().parent / "import-pptx.py"
         if require_pptx_closed and pptx_lock.exists():
             raise PptxOpenForSyncError("paired PPTX is open")
-        return subprocess.call(
-            [sys.executable, str(importer), "--pptx", operation[1], "--locked"],
-            stdout=render_stdout,
-        )
+        command = [sys.executable, str(importer), "--pptx", operation[1],
+                   "--qmd", str(qmd), "--locked"]
+        if read_only_pptx:
+            command.append("--read-only-pptx")
+        if defer_render:
+            command.append("--defer-render")
+        return subprocess.call(command, stdout=render_stdout)
 
     if doc_id is None:
         # Keep bootstrap through reread, render, and paired-file commit. The
