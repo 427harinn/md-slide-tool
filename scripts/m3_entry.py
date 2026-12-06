@@ -238,8 +238,9 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     debounce = StableJudgment()
     sync_state = StableSyncState()
     lock_was_seen = False
-    sync_block_active = False
+    sync_block_episode = None
     attempted_sync_qmd = None
+    attempted_sync_pptx = None
 
     def emit_event(status, result):
         print(json.dumps({
@@ -283,8 +284,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     sync_is_stable = sync and sync_state.last_state == (
                         status, tuple(sorted(fingerprints.items()))
                     )
-                    if sync_is_stable and status != "qmd_changed":
-                        sync_block_active = False
+                    if sync_is_stable and status not in ("qmd_changed", "pptx_changed"):
+                        sync_block_episode = None
 
                     if lock_was_seen and debounce.settled_status is None:
                         # If a transaction overlaps startup, use its first unlocked
@@ -306,16 +307,17 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         if fingerprints["qmd"] != attempted_sync_qmd:
                             # The Excel/PowerPoint lock file is adjacent to the paired PPTX.
                             pptx_lock = pptx.with_name("~$" + pptx.name)
+                            episode = (status, tuple(sorted(fingerprints.items())))
                             if pptx_lock.exists():
-                                if not sync_block_active:
+                                if sync_block_episode != episode:
                                     emit_sync_event(
                                         "sync_blocked", status, result,
                                         reason="pptx_open",
                                         message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                     )
-                                sync_block_active = True
+                                sync_block_episode = episode
                             else:
-                                sync_block_active = False
+                                sync_block_episode = None
                                 try:
                                     # Keep stdout machine-readable JSON Lines; existing
                                     # renderer progress remains visible on stderr.
@@ -327,13 +329,13 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         ),
                                     )
                                 except PptxOpenForSyncError:
-                                    if not sync_block_active:
+                                    if sync_block_episode != episode:
                                         emit_sync_event(
                                             "sync_blocked", status, result,
                                             reason="pptx_open",
                                             message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
                                         )
-                                    sync_block_active = True
+                                    sync_block_episode = episode
                                 except Exception as exc:
                                     attempted_sync_qmd = fingerprints["qmd"]
                                     render_code = 1
@@ -341,7 +343,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                 else:
                                     attempted_sync_qmd = fingerprints["qmd"]
                                     failure_reason = f"render exited with status {render_code}"
-                                if not sync_block_active:
+                                if sync_block_episode != episode:
                                     if render_code == 0:
                                         emit_sync_event("sync_succeeded", status, result)
                                     else:
@@ -360,6 +362,80 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                         emit_sync_event(
                                             "sync_failed", status, result,
                                             reason=failure_reason,
+                                        )
+
+                    if sync_is_stable and status == "pptx_changed":
+                        if fingerprints["pptx"] != attempted_sync_pptx:
+                            pptx_lock = pptx.with_name("~$" + pptx.name)
+                            episode = (status, tuple(sorted(fingerprints.items())))
+                            if pptx_lock.exists():
+                                if sync_block_episode != episode:
+                                    emit_sync_event(
+                                        "sync_blocked", status, result,
+                                        reason="pptx_open",
+                                        message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
+                                    )
+                                sync_block_episode = episode
+                            else:
+                                sync_block_episode = None
+                                phase = "import"
+                                failure_reason = None
+                                emit_sync_event("sync_started", status, result, phase=phase)
+                                try:
+                                    import_code = run_locked(
+                                        qmd, ["import", str(pptx)],
+                                        render_stdout=sys.stderr,
+                                        require_pptx_closed=True,
+                                    )
+                                    if import_code != 0:
+                                        failure_reason = f"import exited with status {import_code}"
+                                    else:
+                                        phase = "render"
+                                        if pptx_lock.exists():
+                                            raise PptxOpenForSyncError("paired PPTX is open")
+                                        render_code = run_locked(
+                                            qmd, ["render"], render_stdout=sys.stderr,
+                                            require_pptx_closed=True,
+                                        )
+                                        if render_code != 0:
+                                            failure_reason = f"render exited with status {render_code}"
+                                except PptxOpenForSyncError:
+                                    if sync_block_episode != episode:
+                                        emit_sync_event(
+                                            "sync_blocked", status, result,
+                                            reason="pptx_open",
+                                            message="PPTX が開かれているため同期を停止しました。PowerPoint で保存して閉じてください。",
+                                        )
+                                    sync_block_episode = episode
+                                except Exception as exc:
+                                    attempted_sync_pptx = fingerprints["pptx"]
+                                    failure_reason = str(exc)
+                                    emit_sync_event(
+                                        "sync_failed", status, result,
+                                        phase=phase,
+                                        reason=failure_reason,
+                                    )
+                                else:
+                                    attempted_sync_pptx = fingerprints["pptx"]
+                                    if failure_reason is not None:
+                                        if phase == "render":
+                                            try:
+                                                after_render = fingerprint_paths(qmd, pptx, assets)
+                                                after_record = load_checkpoint(project_dir, document_id)
+                                                after_status = compare_checkpoint(after_record, after_render)["status"]
+                                                if after_status == "qmd_changed":
+                                                    attempted_sync_qmd = after_render["qmd"]
+                                            except (OSError, ValueError):
+                                                pass
+                                        emit_sync_event(
+                                            "sync_failed", status, result,
+                                            phase=phase,
+                                            reason=failure_reason,
+                                        )
+                                    else:
+                                        emit_sync_event(
+                                            "sync_succeeded", status, result,
+                                            phase="render",
                                         )
             time.sleep(interval_ms / 1000)
     finally:
@@ -392,7 +468,12 @@ def run_locked(qmd: Path, operation: list[str], render_stdout=None,
             command = ["bash", str(shell), str(qmd), active_id]
             return subprocess.call(command, stdout=render_stdout)
         importer = Path(__file__).resolve().parent / "import-pptx.py"
-        return subprocess.call([sys.executable, str(importer), "--pptx", operation[1], "--locked"])
+        if require_pptx_closed and pptx_lock.exists():
+            raise PptxOpenForSyncError("paired PPTX is open")
+        return subprocess.call(
+            [sys.executable, str(importer), "--pptx", operation[1], "--locked"],
+            stdout=render_stdout,
+        )
 
     if doc_id is None:
         # Keep bootstrap through reread, render, and paired-file commit. The
@@ -415,6 +496,9 @@ def run_locked(qmd: Path, operation: list[str], render_stdout=None,
             bootstrap_context.__exit__(*sys.exc_info())
             document_context.__exit__(*sys.exc_info())
     with _atomic_lock(lock_base / "document" / doc_id / "owner.lock"):
+        pptx_lock = qmd.with_suffix(".pptx").with_name("~$" + qmd.with_suffix(".pptx").name)
+        if require_pptx_closed and pptx_lock.exists():
+            raise PptxOpenForSyncError("paired PPTX is open")
         recover_transactions(project_dir, doc_id, qmd)
         return invoke(doc_id)
 

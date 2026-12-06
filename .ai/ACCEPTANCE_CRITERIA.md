@@ -400,6 +400,21 @@ AC-M4-26 through AC-M4-34 were introduced while exploring a layered publication-
   - Verification: real-render integration test checks one block event and resume after lock removal.
 - **AC-T417-03:** A failed render produces `sync_failed` with a reason and is not retried for the same stable QMD fingerprint; a later distinct stable QMD fingerprint can start a new attempt.
   - Verification: real-render integration test checks failure and silence for the same episode.
-- **AC-T417-04:** Without `--sync`, watch behavior is unchanged. With `--sync`, `pptx_changed` and `conflict` never invoke render.
-  - Verification: existing watcher integration test plus source-path review; no render path is called except in the stable `qmd_changed` branch.
+- **AC-T417-04:** Without `--sync`, watch behavior is unchanged. `conflict` does not invoke render; `pptx_changed` auto-sync is specified by AC-T418.
+  - Verification: existing watcher integration test plus source-path review.
+
+### T-418 scoped acceptance criteria
+
+- **AC-T418-01:** `slidegen watch <file> --sync` runs the existing M3 import and then existing render path for each new stable `pptx_changed` episode; imported text and image layout are reflected in QMD/assets, and the pair returns to `in_sync`.
+  - Verification: Dev Container real-render integration test checks event sequence, imported QMD/assets changes, and final `slidegen status`.
+- **AC-T418-02:** An adjacent PPTX lock file blocks PPTX import and emits one `sync_blocked` event with `reason: "pptx_open"` per stable changed episode. Removing the lock resumes import if the pair remains `pptx_changed`.
+  - Verification: Dev Container real-render integration test checks one notification, no import while locked, then import/render after unlock.
+- **AC-T418-03:** Import or render failure emits `sync_failed` with `phase` (`import` or `render`) and a reason, and the same change episode is not retried.
+  - Verification: Dev Container integration tests inject an unsupported PPTX element for import failure and a failed render fixture; both check silence for the same episode.
+- **AC-T418-04:** Conflict does not invoke import/render; `--sync`-less watcher, QMD-origin sync, `slidegen render`, and DOCX behavior remain unchanged.
+  - Verification: existing watcher and regression suites plus source-path review.
+- **AC-T418-05:** The required QMD open-dirty protection remains an acceptance gate; it is not waived by this implementation and T-418 is not fully accepted until unsaved VS Code QMD editor text is verified safe from overwrite.
+  - Verification: HUMAN_REQUIRED Windows + VS Code integration.
+  - Status: HUMAN_REQUIRED (UNVERIFIED; this task does not implement or verify QMD open-dirty detection).
+  - Evidence: Existing QMD open-dirty requirement remains unresolved. Desktop PowerPoint dirty-state detection / host-side COM is explicitly out of scope per the T-418 instruction; this implementation uses only the specified adjacent PPTX lock-file gate.
 

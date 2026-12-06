@@ -58,8 +58,10 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 
 ### T-418: PPTX → QMD 自動同期の実装
 
+- **状態**：実装・自動検証済み（2026-12-05）。`npm test` 81件 PASS。QMD open-dirty 受入 gate は未完了であり、T-418 全体の受入完了とは扱わない。
 - **やること**：PPTX 保存時に PPTX のみ変更と判定した場合、M3 import 後に PPTX を再ビルドする。
-- **完了の目安**：import / 再ビルドが transaction recovery と整合し、QMD 側の未保存編集を失わない。QMD open-dirty の扱いと import 対象の確定に依存する。
+- **完了の目安**：import / 再ビルドが既存 transaction recovery と整合し、QMD 側の未保存編集を失わない。QMD open-dirty の扱いと import 対象の確定に依存する。
+- **未解決 gate**：今回の実装はQMD open-dirtyを検出しないため、QMD側の未保存編集を失わない受入条件は未確認。判断・検証完了までゲートを未完了として保持する。import対象は既存M3対応範囲に限定する。
 
 ### T-419: 両側変更の競合検出と停止の実装
 
