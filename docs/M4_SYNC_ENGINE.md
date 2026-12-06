@@ -80,7 +80,7 @@ Docker / Dev Container 内の watch はアプリを起動しない。Windows ホ
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\host\reopen-powerpoint.ps1 "C:\path\to\deck-folder"
 ```
 
-ヘルパーは2秒間隔で依頼を監視する。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。それ以外は拡張子の関連付けで PPTX を開き、起動の成否にかかわらず依頼を消費する。処理ログは標準出力へ1行ずつ出す。Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
+ヘルパーは2秒間隔で依頼を監視する。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。形式・期限・対象ファイル・ロックの検証を通過し、実際に PPTX を開く直前に Windows PowerShell の `WScript.Shell.Popup` で「同期が完了しました。PowerPoint で '<ファイル名>' を開き直しますか？」と確認する。Yes を選んだ場合だけ拡張子の関連付けで PPTX を開く。No または60秒のタイムアウトでは開かず、依頼を消費する。起動の成否にかかわらず依頼を消費し、処理ログは標準出力へ1行ずつ出す。ダイアログ表示と Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
 
 ## 両側変更時の扱い
 

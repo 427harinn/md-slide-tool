@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidateNotNullOrEmpty()]
     [string] $ProjectFolder
@@ -55,12 +55,26 @@ while ($true) {
                     Write-Log "PPTX is already open; consuming request $requestId"
                 }
                 else {
-                    try {
-                        Start-Process -FilePath $pptxPath -ErrorAction Stop | Out-Null
-                        Write-Log "Opened $fileName for request $requestId"
+                    $shell = New-Object -ComObject WScript.Shell
+                    $message = "同期が完了しました。PowerPoint で '$fileName' を開き直しますか？"
+                    $confirmation = $shell.Popup($message, 60, 'PowerPoint', 36)
+                    if ($confirmation -eq 6) {
+                        try {
+                            Start-Process -FilePath $pptxPath -ErrorAction Stop | Out-Null
+                            Write-Log "Opened $fileName for request $requestId"
+                        }
+                        catch {
+                            Write-Log "Failed to open $fileName for request ${requestId}: $($_.Exception.Message)"
+                        }
                     }
-                    catch {
-                        Write-Log "Failed to open $fileName for request ${requestId}: $($_.Exception.Message)"
+                    elseif ($confirmation -eq 7) {
+                        Write-Log "Declined by user; consuming request $requestId"
+                    }
+                    elseif ($confirmation -eq -1) {
+                        Write-Log "Confirmation timed out; consuming request $requestId"
+                    }
+                    else {
+                        Write-Log "Unexpected confirmation result '$confirmation'; consuming request $requestId"
                     }
                 }
             }
