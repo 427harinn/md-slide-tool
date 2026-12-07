@@ -94,6 +94,34 @@ def _normalize_import_ast(ast: dict) -> dict:
     return ast
 
 
+def _normalize_soft_breaks_for_comparison(ast: dict) -> dict:
+    """Treat paragraph soft breaks like spaces in comparison-only ASTs."""
+    def normalize_inlines(value):
+        if isinstance(value, list):
+            for index, child in enumerate(value):
+                if isinstance(child, dict) and child.get("t") == "SoftBreak":
+                    value[index] = {"t": "Space"}
+                else:
+                    normalize_inlines(child)
+        elif isinstance(value, dict):
+            for child in value.values():
+                normalize_inlines(child)
+
+    def visit_blocks(value):
+        if isinstance(value, list):
+            for child in value:
+                visit_blocks(child)
+        elif isinstance(value, dict):
+            if value.get("t") in ("Para", "Plain"):
+                normalize_inlines(value.get("c"))
+            else:
+                for child in value.values():
+                    visit_blocks(child)
+
+    visit_blocks(ast)
+    return ast
+
+
 def _qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
     """Return front matter and a canonical Markdown AST (or exact body fallback)."""
     front, body = split_front_matter(raw)
@@ -106,7 +134,9 @@ def _qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
             )
             if parsed.returncode == 0:
-                ast = _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
+                ast = _normalize_soft_breaks_for_comparison(
+                    _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
+                )
                 return front, json.dumps(
                     ast, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                 ).encode("utf-8")
@@ -130,7 +160,9 @@ def _strict_qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
     if parsed.returncode != 0:
         raise RuntimeError(parsed.stderr.decode("utf-8", errors="replace").strip()
                            or "Pandoc failed to calculate contentHash")
-    ast = _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
+    ast = _normalize_soft_breaks_for_comparison(
+        _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
+    )
     return front, json.dumps(ast, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":")).encode("utf-8")
 

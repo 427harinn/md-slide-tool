@@ -282,6 +282,20 @@ Run in the Dev Container with the full `npm test` harness. Add watch integration
 
 Also assert every successful render/import and snapshot checkpoint advance writes both `contentHash` and `frontMatterHash` computed from the same candidate QMD/assets/referenced-image bytes; checkpoint advancement must validate those bytes under the document lock. Run existing T-422–T-427 regressions and all of `npm test`. Any test that requires PowerPoint/Windows UI remains HUMAN_REQUIRED and must be reported separately.
 
+#### Issue #100: SoftBreak comparison normalization
+
+- Use deterministic Pandoc AST fixtures to prove paragraph `SoftBreak` and `Space` produce the same content hash, while `LineBreak`, header/list structure, and other block boundaries remain distinct.
+- Verify conflict slide comparison suppresses a soft-break-only difference while preserving hard breaks, list structure, and fenced-code line differences; the displayed QMD text remains unchanged.
+- In a real-render watcher fixture, render a QMD paragraph with a soft break, model an unchanged PowerPoint save that imports it with a space, and assert `in_sync` without an import prompt or conflict. Add a genuine one-sided text edit and assert it follows normal detection/sync behavior.
+- Run the complete `npm test` harness with Pandoc available and unavailable. Report pass/skip counts and skip reasons for each run; a Pandoc-absent run with real-render skips is not a full-suite pass.
+
+#### Issue #100 execution record (2026-12-07)
+
+- Dev Container `npm test` (Pandoc/Quarto/Bash available): PASS — 143 Python tests and 12 VS Code extension tests, 0 skipped; 349.682 seconds.
+- Pandoc-absent host equivalent: PASS for available checks — Python 89 total, 54 real-render integration tests skipped because Quarto/Bash/Pandoc are absent, 35 executed successfully; VS Code extension 12/12 PASS. This run is not a full-suite pass.
+- Focused real-render soft-break roundtrip plus one-sided edit: PASS. The imported PPTX candidate has the same normalized content hash as the soft-break QMD, no prompt/conflict/import occurs on no-edit save, and a real QMD edit follows the regular render path.
+- `py_compile`, `git diff --check`, independent Review and Architecture gates: PASS. GitHub CI and Windows desktop PowerPoint UI were not run; push remains reserved for the manager.
+
 ### M5a execution record (2026-12-06)
 
 - Dev Container `npm test`: PASS, 113 tests, 155.619 seconds. Harness PID 269786 exited; test-owned watcher processes were stopped by fixture teardown.

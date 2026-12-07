@@ -326,7 +326,10 @@ def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
         p = p_by_id.get(slide_id)
         q_lines = ([f"## {q[0]}"] + q[1]) if q else []
         p_lines = ([f"## {p[0]}"] + p[1]) if p else []
-        text_differs = q_lines != p_lines
+        q_content = _qmd_import_content("\n".join(q[1]).encode("utf-8"))[1] if q else None
+        p_content = _qmd_import_content("\n".join(p[1]).encode("utf-8"))[1] if p else None
+        text_differs = (q is None or p is None or q[0] != p[0]
+                        or q_content != p_content)
         image_differs = q_images.get(slide_id, []) != p_images.get(slide_id, [])
         if not text_differs and not image_differs:
             continue
@@ -820,6 +823,12 @@ def recheck_conflict_content(project_dir: Path, qmd: Path, pptx: Path,
             return None
         qmd_changed = qmd_hash != baseline
         pptx_changed = pptx_hash != baseline
+        if not qmd_changed and not pptx_changed:
+            if sync_pause_path(project_dir).exists():
+                return None
+            if advance_content_checkpoint(project_dir, qmd, pptx, assets, document_id,
+                                          record, fingerprints, qmd_hash):
+                return "in_sync"
         if not pptx_changed and qmd_changed:
             return "qmd_changed"
         if not qmd_changed and pptx_changed:
@@ -1544,6 +1553,19 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         byte_conflict_stable if was_byte_conflict else
                         sync and sync_state.last_state == (status, tuple(sorted(fingerprints.items())))
                     )
+                    if (sync_is_stable and not was_byte_conflict and not buffer_apply_waiting
+                            and status in ("qmd_changed", "pptx_changed")
+                            and not pptx.with_name("~$" + pptx.name).exists()
+                            and record is not None and record.get("contentHash")
+                            and record.get("frontMatterHash")):
+                        content_status = recheck_conflict_content(
+                            project_dir, qmd, pptx, assets, document_id, record, fingerprints,
+                        )
+                        if content_status == "in_sync":
+                            status = "in_sync"
+                            result = {**result, "status": status}
+                            sync_state.observe(status, fingerprints)
+                            sync_is_stable = True
                     buffer_excluded_slide_ids = set()
                     if sync_is_stable:
                         if applied_path.is_file() and not buffer_apply_waiting:

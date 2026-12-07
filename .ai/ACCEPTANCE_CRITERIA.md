@@ -491,6 +491,9 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-M5A-06:** `npm test` passes all tests, including M1-M3, DOCX, and T-422 through T-427 regressions; M5a design and test behavior are documented.
   - Verification: full `npm test`, self-review, and documentation review.
   - Status: PASS — Dev Container `npm test` passed all 113 tests; syntax check, `git diff --check`, independent review, and architecture review passed. The independent Test Agent could not access the Dev Container to rerun it.
+- **AC-M5A-07 (Issue #100):** Content comparison maps Pandoc `SoftBreak` nodes inside `Para`/`Plain` blocks to `Space` without changing QMD bytes. `LineBreak`, headings, list/block structure, blank-line paragraph boundaries, and fenced code remain distinct. Checkpoint hashing, conflict recheck, and slide-level conflict comparison treat only ordinary paragraph soft-break differences as equivalent; a real one-sided edit remains detectable.
+  - Verification: deterministic AST/hash and slide-diff tests plus a Pandoc-enabled real-render watcher roundtrip; run the full suite with Pandoc available and unavailable, recording skips and reasons separately.
+  - Status: PASS for automated coverage — Dev Container `npm test` passed 143 Python and 12 extension tests with Pandoc/Quarto/Bash available, 0 skipped (349.682 seconds). Pandoc-absent host run passed all 35 executed Python tests and 12 extension tests; 54 real-render integration tests skipped because Quarto, Bash, and Pandoc are unavailable on the host. This is not a full-suite pass.
 
 ## M5b: 本物の競合の差分表示と解決
 

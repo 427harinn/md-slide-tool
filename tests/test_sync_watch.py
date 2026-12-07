@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 from datetime import datetime, timezone
@@ -25,7 +26,8 @@ from m3_entry import (
     build_conflict_slides, _compose_conflict_choice, atomic_write_json, sync_state_dir,
     retire_stale_buffer_diff_state,
 )
-from m3_content import content_hash_for_files, front_matter_hash_from_bytes
+import m3_content
+from m3_content import content_hash_for_files, content_hash_from_bytes, front_matter_hash_from_bytes
 from m3_transaction import _atomic_lock
 from pptx import Presentation
 
@@ -88,8 +90,124 @@ class QmdImportContentTests(unittest.TestCase):
         changed = self._qmd("```text\nfirst\n\nsecond\n```\n")
         self.assertNotEqual(_qmd_import_content(source), _qmd_import_content(changed))
 
+    def test_content_hash_collapses_softbreaks_but_preserves_linebreaks_and_structure(self):
+        assets = b'{"elements":[]}'
+
+        def ast_for(body):
+            if body == b"soft\nline\n":
+                blocks = [{"t": "Para", "c": [
+                    {"t": "Str", "c": "soft"}, {"t": "SoftBreak"},
+                    {"t": "Str", "c": "line"},
+                ]}]
+            elif body == b"soft line\n":
+                blocks = [{"t": "Para", "c": [
+                    {"t": "Str", "c": "soft"}, {"t": "Space"},
+                    {"t": "Str", "c": "line"},
+                ]}]
+            elif body == b"hard\nline\n":
+                blocks = [{"t": "Para", "c": [
+                    {"t": "Str", "c": "hard"}, {"t": "LineBreak"},
+                    {"t": "Str", "c": "line"},
+                ]}]
+            elif body == b"hard line\n":
+                blocks = [{"t": "Para", "c": [
+                    {"t": "Str", "c": "hard"}, {"t": "Space"},
+                    {"t": "Str", "c": "line"},
+                ]}]
+            elif body == b"- list\n":
+                blocks = [{"t": "BulletList", "c": [[{"t": "Plain", "c": [
+                    {"t": "Str", "c": "list"},
+                ]}]]}]
+            elif body == b"heading\nline\n":
+                blocks = [{"t": "Header", "c": [2, ["", [], []], [
+                    {"t": "Str", "c": "heading"}, {"t": "SoftBreak"},
+                    {"t": "Str", "c": "line"},
+                ]]}]
+            elif body == b"heading line\n":
+                blocks = [{"t": "Header", "c": [2, ["", [], []], [
+                    {"t": "Str", "c": "heading"}, {"t": "Space"},
+                    {"t": "Str", "c": "line"},
+                ]]}]
+            else:
+                blocks = [{"t": "Para", "c": [{"t": "Str", "c": "list"}]}]
+            return {"pandoc-api-version": [1, 23], "meta": {}, "blocks": blocks}
+
+        def parse_qmd(*_args, input, **_kwargs):
+            return SimpleNamespace(returncode=0, stderr=b"",
+                                   stdout=json.dumps(ast_for(input)).encode())
+
+        with patch("m3_content.shutil.which", return_value="pandoc"), \
+                patch("m3_content.subprocess.run", side_effect=parse_qmd):
+            def digest(body):
+                return m3_content.content_hash_from_bytes(
+                    b"---\ntitle: Deck\n---\n" + body, assets, {},
+                )
+
+            self.assertEqual(digest(b"soft\nline\n"), digest(b"soft line\n"))
+            self.assertNotEqual(digest(b"hard\nline\n"), digest(b"hard line\n"))
+            self.assertNotEqual(digest(b"- list\n"), digest(b"list\n"))
+            self.assertNotEqual(digest(b"heading\nline\n"), digest(b"heading line\n"))
+
 
 class ConflictDiffTests(unittest.TestCase):
+    def test_slide_diff_ignores_softbreak_only_text_difference(self):
+        slide_id = "slide-11111111-1111-4111-8111-111111111111"
+        qmd = (f"---\ntitle: Deck\n---\n\n## Same {{slide-id=\"{slide_id}\"}}\n\n"
+               "first\nsecond\n").encode()
+        pptx = (f"---\ntitle: Deck\n---\n\n## Same {{slide-id=\"{slide_id}\"}}\n\n"
+                "first second\n").encode()
+        assets = b'{"elements":[]}'
+        hard_break = (f"---\ntitle: Deck\n---\n\n## Same {{slide-id=\"{slide_id}\"}}\n\n"
+                      "first  \nsecond\n").encode()
+        self.assertTrue(build_conflict_slides(hard_break, pptx, assets, assets, {}, {}))
+
+        list_text = (f"---\ntitle: Deck\n---\n\n## Same {{slide-id=\"{slide_id}\"}}\n\n"
+                     "- first\n- second\n").encode()
+        self.assertTrue(build_conflict_slides(list_text, pptx, assets, assets, {}, {}))
+
+        fenced_lines = (f"---\ntitle: Deck\n---\n\n## Same {{slide-id=\"{slide_id}\"}}\n\n"
+                        "```text\nfirst\nsecond\n```\n").encode()
+        fenced_joined = (f"---\ntitle: Deck\n---\n\n## Same {{slide-id=\"{slide_id}\"}}\n\n"
+                         "```text\nfirst second\n```\n").encode()
+
+        def parse_qmd(*_args, input, **_kwargs):
+            source = input.decode("utf-8")
+            blocks = []
+            content = source
+            if content.startswith("```text"):
+                blocks.append({"t": "CodeBlock", "c": [["", [], []],
+                    content.removeprefix("```text\n").removesuffix("\n```\n")
+                ]})
+            elif content.startswith("- "):
+                blocks.append({"t": "BulletList", "c": [[{"t": "Plain", "c": [
+                    {"t": "Str", "c": "first"},
+                ]}], [{"t": "Plain", "c": [{"t": "Str", "c": "second"}]}]]})
+            else:
+                if "\n" in content.strip():
+                    left, right = content.strip().split("\n", 1)
+                    separator = "LineBreak" if left.endswith("  ") else "SoftBreak"
+                elif " " in content.strip():
+                    left, right = content.strip().split(" ", 1)
+                    separator = "Space"
+                else:
+                    left, right, separator = content.strip(), None, "Space"
+                inlines = [{"t": "Str", "c": left.rstrip()}]
+                if right is not None:
+                    inlines.extend([{"t": separator}, {"t": "Str", "c": right.strip()}])
+                blocks.append({"t": "Para", "c": inlines})
+            return SimpleNamespace(returncode=0, stderr=b"", stdout=json.dumps({
+                "pandoc-api-version": [1, 23], "meta": {}, "blocks": blocks,
+            }).encode())
+
+        with patch("m3_content.shutil.which", return_value="pandoc"), \
+                patch("m3_content.subprocess.run", side_effect=parse_qmd):
+            self.assertEqual(build_conflict_slides(qmd, pptx, assets, assets, {}, {}), [])
+            self.assertTrue(build_conflict_slides(hard_break, pptx, assets, assets, {}, {}))
+            self.assertTrue(build_conflict_slides(list_text, pptx, assets, assets, {}, {}))
+            self.assertTrue(build_conflict_slides(
+                fenced_lines, fenced_joined, assets, assets, {}, {},
+            ))
+
     def test_slide_diff_includes_text_images_and_one_sided_slides(self):
         sid_text = "slide-11111111-1111-4111-8111-111111111111"
         sid_image = "slide-22222222-2222-4222-8222-222222222222"
@@ -330,8 +448,10 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         )
         self.qmd.write_text(
             self.qmd.read_text(encoding="utf-8")
-            + "\nOriginal body: [literal] (text), with punctuation!\n\n"
-              "![Original caption: (literal), yes!](picture.png)\n",
+            + ("\nOriginal\nbody: [literal] (text), with punctuation!\n\n"
+               if self._testMethodName == "test_softbreak_roundtrip_stays_in_sync_and_real_edit_is_detected"
+               else "\nOriginal body: [literal] (text), with punctuation!\n\n")
+            + "![Original caption: (literal), yes!](picture.png)\n",
             encoding="utf-8",
         )
         shutil.copyfile(ROOT / "templates" / "pptx" / "template" / "template.pptx", self.reference)
@@ -694,6 +814,50 @@ prs.save(path)
         self.assertEqual(request["pptxFileName"], "deck.pptx")
         self._next("in_sync")
         self._assert_no_type("sync_reopen_requested", 0.2)
+
+    def test_softbreak_roundtrip_stays_in_sync_and_real_edit_is_detected(self):
+        original_text = "Original\nbody: [literal] (text), with punctuation!"
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        source = self.qmd.read_text(encoding="utf-8")
+        self.assertIn(original_text, source)
+        # Model a no-edit PowerPoint save with new package bytes. Imported
+        # paragraph text stores the QMD SoftBreak as a regular space.
+        work_dir = self.project / ".md-slide-tool" / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        candidate_qmd, _candidate_assets, _candidate_images = preflight_snapshot_import(
+            self.pptx, self.qmd, work_dir, allow_stale_qmd=True,
+        )
+        self.assertEqual(
+            content_hash_for_files(self.qmd, self.assets),
+            content_hash_from_bytes(candidate_qmd, _candidate_assets, _candidate_images),
+        )
+        self._rewrite_pptx_bytes_without_content_change()
+        self._assert_no_type("pptx_changed", 0.5)
+        self._assert_no_type("sync_started", 0.1)
+        self._assert_no_type("sync_conflict", 0.1)
+        status = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("Status: in_sync", status.stdout)
+        self.assertIn(original_text, self.qmd.read_text(encoding="utf-8"))
+
+        # A genuine QMD edit alongside a byte-only PPTX save must still use
+        # the usual QMD-to-PPTX flow.
+        self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nReal QMD change.\n",
+                            encoding="utf-8")
+        self._rewrite_pptx_bytes_without_content_change()
+        self.assertEqual(self._next_type("sync_started")["judgment"], "qmd_changed")
+        self._next_type("sync_succeeded")
+        self._next_type("sync_reopen_requested")
+        status = subprocess.run(
+            ["node", str(ROOT / "cli" / "slidegen.js"), "status", str(self.qmd)],
+            cwd=ROOT, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn("Status: in_sync", status.stdout)
+        self.assertIn("Real QMD change.", self.qmd.read_text(encoding="utf-8"))
 
     def test_open_pptx_lock_blocks_once_then_syncs_when_removed(self):
         lock = self.project / "~$deck.pptx"
