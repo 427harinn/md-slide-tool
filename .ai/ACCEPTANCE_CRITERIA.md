@@ -524,3 +524,14 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-M5B-09:** Real VS Code dirty-buffer WorkspaceEdit behavior and PowerPoint COM prompts are validated on Windows.
   - Verification: manual VS Code / PowerPoint check.
   - Status: HUMAN_REQUIRED.
+
+## Issue #106: Refresh VS Code QMD after approved import
+
+- **AC-106-01:** While the document remains open and clean and disk content equals the editor buffer, the scheduled refresh keeps polling so it can observe the later watcher write.
+  - Verification: AUTOMATED pure decision test.
+- **AC-106-02:** Once disk content differs from a clean editor buffer, refresh reverts the document; dirty or closed documents stop without reverting; reaching the existing 60-attempt limit stops polling.
+  - Verification: AUTOMATED pure decision tests for each outcome.
+- **AC-106-03:** The VS Code extension package version is 0.2.3, with no Python watcher changes.
+  - Verification: AUTOMATED package/source diff review.
+- **AC-106-04:** The complete repository test suite passes with Pandoc available and unavailable; any skipped integration tests and their reasons are explicitly reported.
+  - Verification: AUTOMATED.

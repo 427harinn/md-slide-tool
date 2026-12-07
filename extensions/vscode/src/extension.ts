@@ -5,8 +5,8 @@ import * as path from "node:path";
 import {
   BufferDiffRecord, claimConflictNotification, ConflictRecord, createBufferDiffTextEdits,
   dirtyQmdPromptAction, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL, DIRTY_QMD_SAVE_LABEL,
-  createBufferDiffApplied, isConflictNotificationChoice, shownConflictIdsForSession,
-  parseBufferDiff, parseConflict, revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh,
+  createBufferDiffApplied, editorRefreshAction, isConflictNotificationChoice, shownConflictIdsForSession,
+  parseBufferDiff, parseConflict, scheduleConflictEditorRefresh,
   shouldOpenBufferDiff, shouldPromptForDirtyQmd, writeBufferDiffApplied,
   writeConflictResolution, writeVscodeBuffer,
 } from "./conflict";
@@ -127,19 +127,21 @@ async function scheduleEditorRefresh(document: vscode.TextDocument): Promise<voi
     await new Promise(resolve => setTimeout(resolve, 1000));
     const open = vscode.workspace.textDocuments.find(
       candidate => candidate.uri.toString() === document.uri.toString());
-    if (!open || open.isDirty) return;
+    if (!open) return;
     let diskText: string;
     try {
       diskText = await fs.readFile(filePath, "utf8");
     } catch {
       return;
     }
-    if (diskText === open.getText()) return;
-    const reverted = await revertChangedCleanEditorBuffer(
-      open.getText(), diskText, open.isDirty,
-      () => vscode.commands.executeCommand("workbench.action.files.revert", open.uri),
+    const action = editorRefreshAction(
+      true, open.isDirty, open.getText(), diskText, attempt + 1,
     );
-    if (reverted || open.isDirty) return;
+    if (action === "stop") return;
+    if (action === "revert") {
+      await vscode.commands.executeCommand("workbench.action.files.revert", open.uri);
+      return;
+    }
   }
 }
 

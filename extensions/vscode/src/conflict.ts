@@ -44,6 +44,15 @@ export function shouldRevertEditorBuffer(bufferText: string, diskText: string, i
   return !isDirty && bufferText !== diskText;
 }
 
+export type EditorRefreshAction = "wait" | "revert" | "stop";
+
+export function editorRefreshAction(isOpen: boolean, isDirty: boolean, bufferText: string,
+  diskText: string, attempts: number, maxAttempts = 60): EditorRefreshAction {
+  if (!isOpen || isDirty) return "stop";
+  if (shouldRevertEditorBuffer(bufferText, diskText, isDirty)) return "revert";
+  return attempts >= maxAttempts ? "stop" : "wait";
+}
+
 export async function revertChangedCleanEditorBuffer(bufferText: string, diskText: string, isDirty: boolean,
   revert: () => PromiseLike<unknown>): Promise<boolean> {
   if (!shouldRevertEditorBuffer(bufferText, diskText, isDirty)) return false;

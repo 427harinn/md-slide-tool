@@ -306,3 +306,7 @@ Also assert every successful render/import and snapshot checkpoint advance write
 - Focused retry/read-error tests: PASS - transient directory read error and invalid UTF-8 keep the watcher alive, preserve the conflict, and allow a later valid resolution.
 - `python -m py_compile scripts/m3_entry.py tests/test_sync_watch.py`, `git diff --check`, extension `npm test`, and VSIX packaging: PASS. VSIX `md-slide-sync-0.2.0.vsix` rebuilt.
 - Independent Test / Review / Architecture gates: PASS for automated scope. Windows VS Code and desktop PowerPoint interaction remains HUMAN_REQUIRED in H-M5B-01.
+
+## Issue #106: VS Code editor refresh after import
+
+Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (continue waiting), changed disk with a clean buffer (revert), dirty buffer (stop), closed document (stop), and the 60-attempt limit (stop). Run extension tests and the full `npm test` suite with Pandoc available and unavailable; record skipped test counts and causes for both runs, and do not call a run fully passing if required integration coverage was skipped.

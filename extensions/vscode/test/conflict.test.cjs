@@ -8,7 +8,7 @@ const {
   dirtyQmdPromptAction,
   applyBufferDiffToText, createBufferDiffApplied, parseBufferDiff, parseConflict,
   createBufferDiffTextEdits,
-  revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh, shouldOpenBufferDiff,
+  editorRefreshAction, revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh, shouldOpenBufferDiff,
   shouldPromptForDirtyQmd,
   shownConflictIdsForSession, writeBufferDiffApplied, writeConflictResolution, writeVscodeBuffer,
 } = require("../out/conflict.js");
@@ -33,6 +33,14 @@ test("editor refresh invokes revert only for changed clean buffer", async () => 
   assert.equal(await revertChangedCleanEditorBuffer("old buffer", "new disk", true, revert), false);
   assert.equal(await revertChangedCleanEditorBuffer("same", "same", false, revert), false);
   assert.equal(reverts, 1);
+});
+
+test("editor refresh waits for disk changes and stops at safety conditions", () => {
+  assert.equal(editorRefreshAction(true, false, "same", "same", 1), "wait");
+  assert.equal(editorRefreshAction(true, false, "old buffer", "new disk", 1), "revert");
+  assert.equal(editorRefreshAction(true, true, "dirty buffer", "new disk", 1), "stop");
+  assert.equal(editorRefreshAction(false, false, "old buffer", "new disk", 1), "stop");
+  assert.equal(editorRefreshAction(true, false, "same", "same", 60), "stop");
 });
 
 test("conflict apply schedules refresh for its matching open QMD", () => {
