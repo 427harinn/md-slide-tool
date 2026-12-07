@@ -23,6 +23,7 @@ from m3_entry import (
     StableJudgment, _qmd_import_content, preflight_snapshot_import,
     read_fresh_vscode_document, normalized_assets_bytes, recheck_conflict_content,
     build_conflict_slides, _compose_conflict_choice, atomic_write_json, sync_state_dir,
+    retire_stale_buffer_diff_state,
 )
 from m3_content import content_hash_for_files, front_matter_hash_from_bytes
 from m3_transaction import _atomic_lock
@@ -133,6 +134,20 @@ class ConflictDiffTests(unittest.TestCase):
         )
         self.assertIn(b"PPTX first.", composed)
         self.assertIn(b"PPTX new.", composed)  # unchanged slides default to QMD if present; new slides are carried from PPTX.
+
+
+class BufferDiffStateTests(unittest.TestCase):
+    def test_stale_episode_retires_episode_applied_and_diff_together(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            state_dir = sync_state_dir(project)
+            for name in ("buffer-diff-episode.json", "buffer-diff-applied.json", "buffer-diff.json"):
+                atomic_write_json(state_dir / name, {"pptxFingerprint": "old-fingerprint"}, "test")
+
+            self.assertTrue(retire_stale_buffer_diff_state(project, "new-fingerprint"))
+            self.assertFalse((state_dir / "buffer-diff-episode.json").exists())
+            self.assertFalse((state_dir / "buffer-diff-applied.json").exists())
+            self.assertFalse((state_dir / "buffer-diff.json").exists())
 
 class SyncWatchIntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -1414,6 +1429,26 @@ prs.save(path)
         self._next_type("sync_succeeded")
         self._next("in_sync")
 
+        self._write_vscode_state(dirty=True)
+        self._edit_pptx()
+        blocked = self._next_type("sync_blocked")
+        self.assertEqual(blocked["reason"], "qmd_dirty")
+        self.assertEqual(blocked["judgment"], "pptx_changed")
+        self._assert_no_type("sync_import_prompt_requested", 0.2)
+        self._write_vscode_state(dirty=False)
+        prompt = self._next_type("sync_import_prompt_requested")
+        approval = self.project / ".md-slide-tool" / "import-approved.json"
+        prompt_data = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        approval.write_text(json.dumps({
+            "pptxFileName": "deck.pptx",
+            "promptRequestId": prompt_data["requestId"],
+            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }), encoding="utf-8")
+        self.assertEqual(prompt["requestId"], prompt_data["requestId"])
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+
     def test_qmd_dirty_state_is_stable_and_buffer_capture_requires_matching_fingerprint(self):
         state_path = self._write_vscode_state(dirty=True)
         qmd_before = self.qmd.read_bytes()
@@ -1570,47 +1605,50 @@ prs.save(path)
         self._assert_no_type("sync_started", 0.3)
         self.assertTrue(state_path.exists())
 
-        # Any observed new PPTX fingerprint permanently retires the episode,
-        # even if the original PPTX bytes are restored later.
+        # Let the watcher observe one transient PPTX fingerprint, then restore
+        # the episode's original PPTX before the two-sample debounce completes.
         original_pptx = self.pptx.read_bytes()
         episode_path = state_dir / "buffer-diff-episode.json"
-        self._save_pptx_body("Transient PPTX change.")
-        deadline = time.time() + 8
-        while time.time() < deadline:
-            current = json.loads((state_dir / "sync-state.json").read_text(encoding="utf-8"))
-            if current.get("judgment") == "pptx_changed" and not episode_path.exists():
-                break
-            time.sleep(0.05)
-        self.assertFalse(episode_path.exists(), "new stable PPTX fingerprint must retire the old episode")
-        self.pptx.write_bytes(original_pptx)
-        deadline = time.time() + 8
-        while time.time() < deadline:
-            current = json.loads((state_dir / "sync-state.json").read_text(encoding="utf-8"))
-            if current.get("judgment") == "in_sync" and current.get("pptxFingerprint") == fingerprint:
-                break
-            time.sleep(0.05)
-        self.assertEqual(current.get("judgment"), "in_sync")
-        self.assertFalse(episode_path.exists(), "restoring the prior fingerprint must not resurrect the episode")
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = state_dir / "locks" / "document" / document_id / "owner.lock"
+        episode["pptxFingerprint"] = fingerprint
+        with _atomic_lock(lock_path):
+            self._save_pptx_body("Alternate checkpoint body.")
+            self._replace_pptx_picture_bytes("green")
+            self.checkpoint.write_bytes(checkpoint_bytes(
+                document_id, "render", fingerprint_paths(self.qmd, self.pptx, self.assets),
+            ))
+            self.pptx.write_bytes(original_pptx)
+            self.qmd.write_text(
+                self.qmd.read_text(encoding="utf-8").replace("title: Deck", "title: QMD conflict"),
+                encoding="utf-8",
+            )
+            from PIL import Image
+            Image.new("RGB", (320, 180), "red").save(self.image)
+            self._save_pptx_body("Transient conflict body.")
+            transient_pptx = self.pptx.read_bytes()
+            self.pptx.write_bytes(original_pptx)
+            atomic_write_json(episode_path, episode, "buffer-diff-episode")
+            self.pptx.write_bytes(transient_pptx)
 
-        self._write_vscode_state(dirty=True)
-        self._edit_pptx()
-        blocked = self._next_type("sync_blocked")
-        self.assertEqual(blocked["reason"], "qmd_dirty")
-        self.assertEqual(blocked["judgment"], "pptx_changed")
-        self._assert_no_type("sync_import_prompt_requested", 0.2)
-        self._write_vscode_state(dirty=False)
-        prompt = self._next_type("sync_import_prompt_requested")
-        approval = self.project / ".md-slide-tool" / "import-approved.json"
-        prompt_data = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
-        approval.write_text(json.dumps({
-            "pptxFileName": "deck.pptx",
-            "promptRequestId": prompt_data["requestId"],
-            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        }), encoding="utf-8")
-        self.assertEqual(prompt["requestId"], prompt_data["requestId"])
-        self._next_type("sync_started")
-        self._next_type("sync_succeeded")
-        self._next("in_sync")
+        transient_fingerprint = hashlib.sha256(transient_pptx).hexdigest()
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            current = json.loads((state_dir / "sync-state.json").read_text(encoding="utf-8"))
+            if current.get("pptxFingerprint") == transient_fingerprint:
+                break
+            time.sleep(0.005)
+        self.assertEqual(current.get("pptxFingerprint"), transient_fingerprint,
+                         "watcher must publish the first observation of the transient fingerprint")
+        self.assertFalse(episode_path.exists(), "the first mismatch observation must retire the episode")
+        self.pptx.write_bytes(original_pptx)
+        self._next_type("sync_conflict")
+        conflict = json.loads((state_dir / "conflict.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            {slide["slideId"] for slide in conflict["slides"]},
+            set(episode["appliedSlideIds"]),
+            "the returned PPTX fingerprint must produce a fresh conflict with every selected slide",
+        )
 
     def test_pause_suppresses_prompt_for_open_clean_qmd(self):
         self._write_vscode_state(dirty=False)

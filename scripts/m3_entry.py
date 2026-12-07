@@ -412,6 +412,24 @@ def remove_buffer_diff_state(project_dir: Path, *, remove_buffer: bool = False) 
             pass
 
 
+def retire_stale_buffer_diff_state(project_dir: Path, pptx_fingerprint: str | None) -> bool:
+    """Retire all buffer-diff artifacts as soon as their PPTX state is stale."""
+    if not isinstance(pptx_fingerprint, str):
+        return False
+    state_dir = sync_state_dir(project_dir)
+    for name in ("buffer-diff-episode.json", "buffer-diff-applied.json", "buffer-diff.json"):
+        try:
+            value = json.loads((state_dir / name).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if (isinstance(value, dict)
+                and isinstance(value.get("pptxFingerprint"), str)
+                and value["pptxFingerprint"] != pptx_fingerprint):
+            remove_buffer_diff_state(project_dir)
+            return True
+    return False
+
+
 def consume_buffer_diff_applied(project_dir: Path, qmd: Path,
                                 pptx_fingerprint: str, document_id: str) -> dict | None:
     """Accept only decisions still represented by saved QMD text and the same PPTX."""
@@ -487,10 +505,7 @@ def buffer_diff_episode_matches(project_dir: Path, qmd: Path, pptx_fingerprint: 
         if episode.get("pptxFingerprint") != pptx_fingerprint:
             # An observed new PPTX state permanently retires this decision,
             # even if the old bytes later return.
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+            remove_buffer_diff_state(project_dir)
             return None
         raw = _ensure_conflict_slide_ids(qmd.read_bytes(), document_id)
         _prefix, sections = _qmd_slide_sections(raw)
@@ -1456,6 +1471,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     result = compare_checkpoint(record, current)
                     status = result["status"]
                     fingerprints = current
+                    if retire_stale_buffer_diff_state(project_dir, fingerprints.get("pptx")):
+                        buffer_diff_attempted = None
                     applied_path = sync_state_dir(project_dir) / "buffer-diff-applied.json"
                     vscode_document = read_fresh_vscode_document(project_dir, qmd)
                     buffer_apply_waiting = applied_path.is_file() and (
