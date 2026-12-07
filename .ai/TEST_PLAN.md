@@ -318,3 +318,13 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Dev Container `npm test` with Pandoc absent: command exited 0; Python reported 138 tests with 51 skipped and extension reported 12 passed. The skips are real-render integration tests marked `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`; because Pandoc was deliberately absent, this is not recorded as a full-suite pass.
 - GitHub CI: not run because the required branch push is explicitly reserved for the manager.
 - Independent Review and Architecture: PASS. Windows VS Code / PowerPoint manual verification remains outside this automated run.
+
+
+## Issue #107: Reopen approval carried through a conflict
+
+- In a real-render watcher integration fixture, start from a checkpoint, make a QMD edit while the deck lock exists, and wait for the `qmd_changed` blocked prompt. Write a fresh matching T-423 approval, then model helper save-and-close by changing PPTX bytes and removing the lock before the watcher resumes.
+- Confirm the state becomes a conflict, apply a valid conflict resolution, wait for pending render success, and assert exactly one `sync_reopen_requested`, a matching `reopen-request.json`, and that the matching approval remains available for the host helper. No second prompt request is expected.
+- Resolve a separate conflict with the deck already closed and no reopen approval; assert successful render without `reopen-request.json` or `sync_reopen_requested`.
+- On Windows, seed the helper with the integration request and matching fresh approval, mock `Start-Process`, and assert it opens the paired PPTX without displaying a dialog and consumes both request and approval files.
+- Keep the existing open-at-resolution #104 approval test, T-422 confirmation, and #105 auto-open exclusion tests passing.
+- Run `npm test` with Pandoc available and unavailable. Record Python/extension pass and skip counts with reasons; Pandoc-absent real-render skips do not qualify as a full pass.

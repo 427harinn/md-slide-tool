@@ -1036,14 +1036,15 @@ def remove_reopen_prompt(project_dir: Path, request_id: str | None) -> None:
         pass
 
 
-def reopen_approval_is_fresh(project_dir: Path, pptx: Path, request_id: str | None) -> bool:
+def reopen_approval_is_fresh(project_dir: Path, pptx: Path, request_id: str | None,
+                             reason: str = "conflict_resolved") -> bool:
     if not request_id:
         return False
     try:
         approval = json.loads((sync_state_dir(project_dir) / "reopen-approved.json").read_text(encoding="utf-8"))
         if (not isinstance(approval, dict) or approval.get("pptxFileName") != pptx.name
                 or approval.get("promptRequestId") != request_id
-                or approval.get("reason") != "conflict_resolved"):
+                or approval.get("reason") != reason):
             return False
         approved = datetime.fromisoformat(approval.get("approvedAt", "").replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - approved.astimezone(timezone.utc)).total_seconds()
@@ -1297,6 +1298,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     sync_block_episode = None
     qmd_open_blocked_episode = None
     qmd_prompt_request_id = None
+    qmd_reopen_approval_request_id = None
     conflict_reopen_prompt_request_id = None
     conflict_reopen_prompt_pending = None
     conflict_episode_active = False
@@ -1585,6 +1587,17 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         import_prompt_write_failed_episode = None
                     if (qmd_open_blocked_episode is not None
                             and qmd_open_blocked_episode != current_episode):
+                        # A T-423 approval belongs to the blocked QMD episode. If
+                        # PowerPoint closes after saving while both sides changed,
+                        # preserve that approval through conflict resolution and its
+                        # eventual normalization render.
+                        if (status == "conflict"
+                                and qmd_open_blocked_episode[0] == "qmd_changed"
+                                and reopen_approval_is_fresh(
+                                    project_dir, pptx, qmd_prompt_request_id,
+                                    reason="qmd_changed",
+                                )):
+                            qmd_reopen_approval_request_id = qmd_prompt_request_id
                         remove_reopen_prompt(project_dir, qmd_prompt_request_id)
                         qmd_prompt_request_id = None
                         qmd_open_blocked_episode = None
@@ -2146,9 +2159,18 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     emit_sync_event(
                                         "sync_succeeded", status, result, phase="render",
                                     )
+                                    approved_request_id = None
                                     if reopen_approval_is_fresh(
                                         project_dir, pptx, conflict_reopen_prompt_request_id,
+                                        reason="conflict_resolved",
                                     ):
+                                        approved_request_id = conflict_reopen_prompt_request_id
+                                    elif reopen_approval_is_fresh(
+                                        project_dir, pptx, qmd_reopen_approval_request_id,
+                                        reason="qmd_changed",
+                                    ):
+                                        approved_request_id = qmd_reopen_approval_request_id
+                                    if approved_request_id is not None:
                                         try:
                                             request = write_reopen_request(project_dir, pptx)
                                         except OSError as exc:
@@ -2161,6 +2183,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                                 "sync_reopen_requested", status, result, **request,
                                             )
                                     conflict_reopen_prompt_request_id = None
+                                    qmd_reopen_approval_request_id = None
                     if (effective_blocked_reason is None and not applied_path.is_file()):
                         try:
                             (sync_state_dir(project_dir) / "buffer-diff.json").unlink()

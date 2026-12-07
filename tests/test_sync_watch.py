@@ -1943,6 +1943,77 @@ prs.save(path)
         self.assertEqual(reopened["requestId"], request["requestId"])
         self._assert_status("in_sync")
 
+    def test_qmd_reopen_approval_survives_conflict_and_reopens_after_render(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self.qmd.write_text(
+            self.qmd.read_text(encoding="utf-8") + "\nQMD change blocked by PowerPoint.\n",
+            encoding="utf-8",
+        )
+        self._next_type("sync_blocked")
+        prompt = self._next_type("sync_reopen_prompt_requested")
+        self.assertEqual(prompt["reason"], "qmd_changed")
+        approval_path = self.project / ".md-slide-tool" / "reopen-approved.json"
+        approval_path.write_text(json.dumps({
+            "pptxFileName": "deck.pptx",
+            "promptRequestId": prompt["requestId"],
+            "reason": "qmd_changed",
+            "approvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }), encoding="utf-8")
+
+        # Model the helper saving the open deck after approval. Its save creates
+        # the second side of the conflict before the deck lock is released.
+        self._edit_pptx()
+        lock.unlink()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(
+            encoding="utf-8"))
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide["slideId"]: "qmd" for slide in conflict["slides"]},
+        }), encoding="utf-8")
+
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertFalse(resolved["render_deferred"])
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        reopened = self._next_type("sync_reopen_requested")
+        request = json.loads(self.reopen_request.read_text(encoding="utf-8"))
+        self.assertEqual(request["pptxFileName"], "deck.pptx")
+        self.assertEqual(reopened["requestId"], request["requestId"])
+        self.assertFalse(request.get("autoOpen", False))
+        # The helper consumes this approval after receiving the request; deleting
+        # it in the watcher would race the helper and cause a second dialog.
+        self.assertTrue(approval_path.is_file())
+        self.assertEqual(json.loads(approval_path.read_text(encoding="utf-8"))["promptRequestId"],
+                         prompt["requestId"])
+        self._assert_status("in_sync")
+
+    def test_closed_conflict_resolution_without_reopen_approval_does_not_reopen(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n",
+                                encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(
+            encoding="utf-8"))
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide["slideId"]: "qmd" for slide in conflict["slides"]},
+        }), encoding="utf-8")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertFalse(resolved["render_deferred"])
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_no_type("sync_reopen_requested", 0.2)
+        self.assertFalse(self.reopen_request.exists())
+        self.assertFalse((self.project / ".md-slide-tool" / "reopen-approved.json").exists())
+        self._assert_status("in_sync")
+
     def test_open_conflict_extra_pptx_save_returns_to_import_approval(self):
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")

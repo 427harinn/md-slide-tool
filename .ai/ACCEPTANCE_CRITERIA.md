@@ -539,3 +539,13 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-106-04:** The complete repository test suite passes with Pandoc available and unavailable; any skipped integration tests and their reasons are explicitly reported.
   - Verification: AUTOMATED.
   - Status: UNVERIFIED — Pandoc-present `npm test` passed (138 Python, 12 extension); no-Pandoc `npm test` exited 0 but skipped 51 real-render integration tests because Pandoc was unavailable. CI has not run on this unpushed commit.
+
+
+## Issue #107: Carry QMD reopen approval through conflict resolution
+
+- **AC-107-01:** A fresh T-423 approval for the QMD-origin `qmd_changed` episode remains associated with that episode if PowerPoint closes and both sides then form a conflict. After the conflict is resolved and the deferred render succeeds with the deck closed, the watcher writes one `reopen-request.json` for the paired PPTX without another prompt. The matching `reopen-approved.json` remains available until the host helper handles the request, then is consumed without another prompt. The existing 300-second freshness limit remains enforced.
+  - Verification: Dev Container watcher integration test checks the blocked QMD change, approval, post-close conflict, resolution, successful pending render, and matching reopen request. A Windows PowerShell helper probe verifies the request is opened through the approval path and both state files are consumed without a confirmation dialog.
+- **AC-107-02:** A conflict resolved while the deck is closed does not reopen it without a matching fresh approval. Existing #104 open-at-resolution prompt/approval/deferred-render flow, T-422 confirmation, and #105 auto-open exclusions remain unchanged.
+  - Verification: negative closed-deck integration test plus existing T-422, T-423, pending-render, and auto-open regression tests.
+- **AC-107-03:** Pandoc-present and Pandoc-absent test runs report suite totals and skip counts/reasons; a run with required integration tests skipped is not called a full-suite pass.
+  - Verification: full test harness in both environments and recorded outputs.
