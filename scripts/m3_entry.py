@@ -1488,9 +1488,10 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                         buffer_diff_attempted = None
                     applied_path = sync_state_dir(project_dir) / "buffer-diff-applied.json"
                     vscode_document = read_fresh_vscode_document(project_dir, qmd)
-                    buffer_apply_waiting = applied_path.is_file() and (
+                    qmd_is_dirty = (
                         vscode_document is not None and vscode_document.get("isDirty") is True
                     )
+                    buffer_apply_waiting = applied_path.is_file() and qmd_is_dirty
                     if buffer_apply_waiting:
                         effective_blocked_reason = "qmd_dirty"
                         waiting_episode = (status, tuple(sorted(fingerprints.items())))
@@ -1556,6 +1557,9 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     if (sync_is_stable and not was_byte_conflict and not buffer_apply_waiting
                             and status in ("qmd_changed", "pptx_changed")
                             and not pptx.with_name("~$" + pptx.name).exists()
+                            and not qmd_is_dirty
+                            and effective_blocked_reason is None
+                            and not (sync_state_dir(project_dir) / "vscode-buffer.json").is_file()
                             and record is not None and record.get("contentHash")
                             and record.get("frontMatterHash")):
                         content_status = recheck_conflict_content(
