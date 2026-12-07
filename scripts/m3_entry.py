@@ -688,6 +688,7 @@ def apply_qmd_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, asse
             raise ValueError("whole-conflict resolution files are unavailable") from exc
         if (not isinstance(stored_conflict, dict) or not isinstance(stored_resolution, dict)
                 or stored_conflict.get("conflictId") != conflict_id
+                or stored_conflict.get("slides") != []
                 or stored_resolution != resolution):
             return False
         if fingerprint_paths(qmd, pptx, assets) != expected_fingerprints:

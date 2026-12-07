@@ -25,6 +25,7 @@ from m3_entry import (
     read_fresh_vscode_document, normalized_assets_bytes, recheck_conflict_content,
     build_conflict_slides, _compose_conflict_choice, atomic_write_json, sync_state_dir,
     retire_stale_buffer_diff_state, validate_conflict_whole_resolution,
+    apply_qmd_conflict_resolution,
 )
 import m3_content
 from m3_content import content_hash_for_files, content_hash_from_bytes, front_matter_hash_from_bytes
@@ -161,6 +162,41 @@ class ConflictDiffTests(unittest.TestCase):
                 {"conflictId": "conflict-1", "slides": [{"slideId": "slide-1"}]}, resolution,
             )
         validate_conflict_whole_resolution({"conflictId": "conflict-1", "slides": []}, resolution)
+
+    def test_whole_resolution_rechecks_stored_slides_without_external_tools(self):
+        conflict_id = "conflict-locked-recheck"
+        resolution = {
+            "conflictId": conflict_id,
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "source": "qmd",
+        }
+        stored_conflict = {
+            "conflictId": conflict_id,
+            "slides": [{"slideId": "slide-1"}],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            state_dir = project / ".md-slide-tool"
+            state_dir.mkdir()
+            conflict_path = state_dir / "conflict.json"
+            resolution_path = state_dir / "conflict-whole-resolution.json"
+            conflict_path.write_text(json.dumps(stored_conflict), encoding="utf-8")
+            resolution_path.write_text(json.dumps(resolution), encoding="utf-8")
+            conflict_before = conflict_path.read_bytes()
+            resolution_before = resolution_path.read_bytes()
+
+            with patch("m3_entry.read_content_inputs", return_value=(b"qmd", b"assets", {})), \
+                    patch("m3_entry.checkpoint_content_hashes_or_legacy", return_value=("hash", "front")):
+                accepted = apply_qmd_conflict_resolution(
+                    project, project / "deck.qmd", project / "deck.pptx",
+                    project / "deck.assets.json", DOCUMENT_ID,
+                    {"conflictId": conflict_id, "slides": []}, resolution, {}, False,
+                )
+
+            self.assertFalse(accepted)
+            self.assertEqual(conflict_path.read_bytes(), conflict_before)
+            self.assertEqual(resolution_path.read_bytes(), resolution_before)
+            self.assertTrue(json.loads(conflict_path.read_text(encoding="utf-8"))["slides"])
 
     def test_slide_diff_ignores_softbreak_only_text_difference(self):
         slide_id = "slide-11111111-1111-4111-8111-111111111111"
@@ -2309,6 +2345,44 @@ prs.save(path)
         self.assertEqual((self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(),
                           self.checkpoint.read_bytes()), before)
         self._assert_no_type("sync_started", 0.15)
+
+    def test_whole_resolution_rechecks_stored_conflict_slides_under_lock(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD conflict.\n",
+                                encoding="utf-8")
+            self._edit_pptx()
+        self._next_type("sync_conflict")
+
+        conflict_path = self.project / ".md-slide-tool" / "conflict.json"
+        stored_conflict = json.loads(conflict_path.read_text(encoding="utf-8"))
+        self.assertTrue(stored_conflict["slides"])
+        before = (self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(),
+                  self.checkpoint.read_bytes())
+
+        # Model a conflict episode replacement between initial validation and lock acquisition:
+        # the caller has an empty-diff record, while the lock-protected state has a slide diff.
+        resolution = {
+            "conflictId": stored_conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "source": "qmd",
+        }
+        resolution_path = self.project / ".md-slide-tool" / "conflict-whole-resolution.json"
+        resolution_path.write_text(json.dumps(resolution), encoding="utf-8")
+        accepted = apply_qmd_conflict_resolution(
+            self.project, self.qmd, self.pptx, self.assets, document_id,
+            {**stored_conflict, "slides": []}, resolution,
+            fingerprint_paths(self.qmd, self.pptx, self.assets), False,
+        )
+
+        self.assertFalse(accepted)
+        self.assertEqual((self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(),
+                          self.checkpoint.read_bytes()), before)
+        self.assertTrue(conflict_path.exists())
+        self.assertTrue(resolution_path.exists())
+        self.assertTrue(json.loads(conflict_path.read_text(encoding="utf-8"))["slides"])
+        self._assert_no_type("sync_started", 0.2)
 
     def test_conflict_resolution_retries_after_qmd_dirty_gate_clears(self):
         document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
