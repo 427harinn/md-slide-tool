@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { decideStatusLogSignals, formatStatusLogRow, type TerminalState } from "./statusLog";
 import {
   BufferDiffRecord, claimConflictNotification, ConflictRecord, createBufferDiffTextEdits,
   dirtyQmdPromptAction, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL, DIRTY_QMD_SAVE_LABEL,
@@ -21,12 +22,89 @@ type ProjectState = {
   promptBusy: boolean;
   conflictBusy: boolean;
   bufferPromptBusy: boolean;
+  terminalState?: TerminalState;
   bufferDiffId?: string;
   bufferDiffPanel?: vscode.WebviewPanel;
   blockedPromptFingerprint?: string;
 };
 
 const states = new Map<string, ProjectState>();
+const terminalUpdateQueues = new Map<string, Promise<void>>();
+
+class StatusPseudoTerminal implements vscode.Pseudoterminal {
+  private readonly writeEmitter = new vscode.EventEmitter<string>();
+  readonly onDidWrite = this.writeEmitter.event;
+
+  open(): void { this.writeEmitter.fire("md-slide-tool 状態ターミナル\r\n"); }
+  close(): void { this.writeEmitter.dispose(); }
+  writeLine(line: string): void { this.writeEmitter.fire(`${line}\r\n`); }
+}
+
+let statusPty: StatusPseudoTerminal | undefined;
+let statusTerminal: vscode.Terminal | undefined;
+
+function ensureStatusTerminal(show = false): StatusPseudoTerminal {
+  if (!statusTerminal) {
+    statusPty = new StatusPseudoTerminal();
+    statusTerminal = vscode.window.createTerminal({ name: "md-slide-tool", pty: statusPty });
+  }
+  if (show) statusTerminal.show(true);
+  return statusPty!;
+}
+
+function appendStatusSignals(projectDir: string, current: TerminalState): void {
+  const state = states.get(projectDir);
+  if (!state) return;
+  const signals = decideStatusLogSignals(state.terminalState, current);
+  for (const signal of signals) {
+    ensureStatusTerminal().writeLine(formatStatusLogRow(signal, path.basename(projectDir), timestamp()));
+  }
+  const activeConflict = current.judgment === "conflict" || current.conflict;
+  state.terminalState = {
+    ...current,
+    conflictReported: activeConflict && (state.terminalState?.conflictReported === true
+      || signals.some(signal => signal.message === "競合を検知")),
+  };
+}
+
+async function readAndUpdateTerminalLog(projectDir: string): Promise<void> {
+  const previous = states.get(projectDir)?.terminalState;
+  let judgment: string | undefined;
+  let blockedReason: string | undefined;
+  try {
+    const parsed: unknown = JSON.parse(await fs.readFile(path.join(stateDirectory(projectDir), "sync-state.json"), "utf8"));
+    if (parsed && typeof parsed === "object") {
+      const record = parsed as { judgment?: unknown; blockedReason?: unknown };
+      if (typeof record.judgment === "string") judgment = record.judgment;
+      else judgment = previous?.judgment;
+      if (typeof record.blockedReason === "string") blockedReason = record.blockedReason;
+    }
+  } catch {
+    // Keep the last valid sync state while still observing conflict/reopen marker edges.
+    judgment = previous?.judgment;
+    blockedReason = previous?.blockedReason;
+  }
+  const present = async (fileName: string): Promise<boolean> => fs.access(
+    path.join(stateDirectory(projectDir), fileName),
+  ).then(() => true, () => false);
+  const [reopenRequest, conflict] = await Promise.all([
+    present("reopen-request.json"), present("conflict.json"),
+  ]);
+  appendStatusSignals(projectDir, { judgment, blockedReason, reopenRequest, conflict });
+}
+
+function updateTerminalLog(projectDir: string): Promise<void> {
+  const previous = terminalUpdateQueues.get(projectDir) ?? Promise.resolve();
+  const task = previous.then(() => readAndUpdateTerminalLog(projectDir));
+  let queued: Promise<void>;
+  queued = task.catch(error => {
+    console.warn("md-slide: could not update status terminal", error);
+  }).finally(() => {
+    if (terminalUpdateQueues.get(projectDir) === queued) terminalUpdateQueues.delete(projectDir);
+  });
+  terminalUpdateQueues.set(projectDir, queued);
+  return queued;
+}
 
 function stateDirectory(projectDir: string): string {
   return path.join(projectDir, ".md-slide-tool");
@@ -464,6 +542,7 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/import-prompt.json"));
   const syncWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/sync-state.json"));
   const conflictWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/conflict.json"));
+  const reopenWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/reopen-request.json"));
   const bufferDiffWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/buffer-diff.json"));
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   item.text = "$(sync) md-slide: waiting";
@@ -484,7 +563,7 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
       void updateStatus(projectDir, context);
       void handleBufferDiff(projectDir, context);
     }, 5000),
-    watchers: [watcher, syncWatcher, conflictWatcher, bufferDiffWatcher],
+    watchers: [watcher, syncWatcher, conflictWatcher, reopenWatcher, bufferDiffWatcher],
     statusItem: item,
     promptBusy: false,
     conflictBusy: false,
@@ -497,11 +576,20 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   conflictWatcher.onDidChange(() => { void handleConflict(projectDir, context); });
   syncWatcher.onDidCreate(() => { void updateStatus(projectDir, context); });
   syncWatcher.onDidChange(() => { void updateStatus(projectDir, context); });
+  syncWatcher.onDidCreate(() => { void updateTerminalLog(projectDir); });
+  syncWatcher.onDidChange(() => { void updateTerminalLog(projectDir); });
+  conflictWatcher.onDidCreate(() => { void updateTerminalLog(projectDir); });
+  conflictWatcher.onDidChange(() => { void updateTerminalLog(projectDir); });
+  conflictWatcher.onDidDelete(() => { void updateTerminalLog(projectDir); });
+  reopenWatcher.onDidCreate(() => { void updateTerminalLog(projectDir); });
+  reopenWatcher.onDidChange(() => { void updateTerminalLog(projectDir); });
+  reopenWatcher.onDidDelete(() => { void updateTerminalLog(projectDir); });
   bufferDiffWatcher.onDidCreate(() => { void handleBufferDiff(projectDir, context); });
   bufferDiffWatcher.onDidChange(() => { void handleBufferDiff(projectDir, context); });
   bufferDiffWatcher.onDidDelete(() => invalidateBufferDiff(projectDir));
   void writeState(projectDir);
   void updateStatus(projectDir, context);
+  void updateTerminalLog(projectDir);
   void handlePrompt(projectDir);
   void handleBufferDiff(projectDir, context);
 }
@@ -521,6 +609,23 @@ function refreshOpenProjects(context: vscode.ExtensionContext): void {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  ensureStatusTerminal(true);
+  context.subscriptions.push({ dispose: () => {
+    statusTerminal?.dispose();
+    statusTerminal = undefined;
+    statusPty = undefined;
+  } });
+  context.subscriptions.push(vscode.window.onDidCloseTerminal(closed => {
+    if (closed === statusTerminal) {
+      statusTerminal = undefined;
+      statusPty = undefined;
+    }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("md-slide.showTerminal", () => {
+    const pty = ensureStatusTerminal(true);
+    for (const state of states.values()) void updateTerminalLog(state.projectDir);
+    return pty;
+  }));
   context.subscriptions.push(vscode.commands.registerCommand(
     "md-slide.openConflict",
     (projectDir: unknown) => {

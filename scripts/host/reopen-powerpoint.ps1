@@ -5,11 +5,35 @@
 )
 
 $ErrorActionPreference = 'Stop'
-$projectPath = (Resolve-Path -LiteralPath $ProjectFolder).Path
-$stateFolder = Join-Path $projectPath '.md-slide-tool'
-$promptPath = Join-Path $stateFolder 'reopen-prompt.json'
-$requestPath = Join-Path $stateFolder 'reopen-request.json'
-$approvedPath = Join-Path $stateFolder 'reopen-approved.json'
+$script:inputPath = (Resolve-Path -LiteralPath $ProjectFolder).Path
+$script:singleProjectMode = Test-Path -LiteralPath (Join-Path $script:inputPath '.md-slide-tool') -PathType Container
+$script:processedRequests = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$script:processingRequests = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+function Set-ProjectContext([string] $Path) {
+    try {
+        $script:projectPath = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path
+    }
+    catch {
+        if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
+            [void] (Write-Log "Deck disappeared before processing: $Path")
+        }
+        return $false
+    }
+    $script:stateFolder = Join-Path $script:projectPath '.md-slide-tool'
+    $script:promptPath = Join-Path $script:stateFolder 'reopen-prompt.json'
+    $script:requestPath = Join-Path $script:stateFolder 'reopen-request.json'
+    $script:approvedPath = Join-Path $script:stateFolder 'reopen-approved.json'
+    return $true
+}
+
+function Get-RequestKey([string] $Path, [string] $RequestId) {
+    return ([IO.Path]::GetFullPath($Path) + '|' + $RequestId)
+}
+
+if ($script:singleProjectMode) {
+    [void] (Set-ProjectContext $script:inputPath)
+}
 
 function Write-Log([string] $Message) {
     $timestamp = [DateTimeOffset]::Now.ToString('o')
@@ -35,9 +59,9 @@ function Write-Approved([string] $FileName, [string] $PromptRequestId, [string] 
     }
     $tempPath = Join-Path $stateFolder ('.reopen-approved-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     $json = ConvertTo-Json -InputObject $approval -Compress
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
     try {
-        [IO.File]::WriteAllText($tempPath, $json + "`n", $utf8NoBom)
+        [IO.File]::WriteAllText($tempPath, $json + "`n", $utf8Bom)
         if (Test-Path -LiteralPath $approvedPath -PathType Leaf) {
             Remove-Item -LiteralPath $approvedPath -Force
         }
@@ -83,9 +107,19 @@ function Get-MatchingPresentation([object] $Application, [string] $TargetPath) {
     return $null
 }
 
-Write-Log "Watching $stateFolder"
+if ($script:singleProjectMode) { Write-Log "Watching $script:stateFolder" }
+else { Write-Log "Watching repository $script:inputPath" }
 
 while ($true) {
+    if ($script:singleProjectMode) {
+        $projectFolders = @($script:inputPath)
+    }
+    else {
+        $projectFolders = @(Get-ChildItem -LiteralPath $script:inputPath -Directory -Filter '.md-slide-tool' -Recurse -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Parent.FullName } | Sort-Object -Unique)
+    }
+    foreach ($candidateProject in $projectFolders) {
+        if (-not (Set-ProjectContext $candidateProject)) { continue }
     if (Test-Path -LiteralPath $approvedPath -PathType Leaf) {
         try {
             $approval = Read-JsonFile $approvedPath
@@ -111,11 +145,13 @@ while ($true) {
 
     if (Test-Path -LiteralPath $promptPath -PathType Leaf) {
         $prompt = $null
+        $requestKey = $null
         $consumePrompt = $true
         try {
             $prompt = Read-JsonFile $promptPath
             $fileName = [string] $prompt.pptxFileName
             $requestId = [string] $prompt.requestId
+            $requestKey = Get-RequestKey $promptPath $requestId
             $requestedAt = [DateTimeOffset]::MinValue
             if ([string]::IsNullOrWhiteSpace($fileName) -or
                 [string]::IsNullOrWhiteSpace($requestId) -or
@@ -128,6 +164,12 @@ while ($true) {
                 Write-Log "Ignoring expired prompt $requestId"
             }
             else {
+                if ($script:processedRequests.Contains($requestKey) -or $script:processingRequests.Contains($requestKey)) {
+                    Write-Log "Already processed prompt $requestId; consuming duplicate"
+                    Remove-StateFile $promptPath
+                    continue
+                }
+                [void] $script:processingRequests.Add($requestKey)
                 $lockPath = Join-Path $projectPath ("~$" + $fileName)
                 if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
                     Write-Log "PowerPoint already closed; consuming prompt $requestId"
@@ -171,9 +213,17 @@ while ($true) {
                 }
             }
             Remove-StateFile $promptPath
+            if ($requestKey) {
+                [void] $script:processingRequests.Remove($requestKey)
+                [void] $script:processedRequests.Add($requestKey)
+            }
         }
         catch {
             Write-Log "Failed to process prompt: $($_.Exception.Message)"
+            if ($requestKey) {
+                [void] $script:processingRequests.Remove($requestKey)
+                [void] $script:processedRequests.Add($requestKey)
+            }
             if (Test-Path -LiteralPath $promptPath -PathType Leaf) {
                 Remove-Item -LiteralPath $promptPath -Force -ErrorAction SilentlyContinue
             }
@@ -181,10 +231,12 @@ while ($true) {
     }
 
     if (Test-Path -LiteralPath $requestPath -PathType Leaf) {
+        $requestKey = $null
         try {
             $request = Read-JsonFile $requestPath
             $fileName = [string] $request.pptxFileName
             $requestId = [string] $request.requestId
+            $requestKey = Get-RequestKey $requestPath $requestId
             $requestedAt = [DateTimeOffset]::MinValue
 
             if ([string]::IsNullOrWhiteSpace($fileName) -or
@@ -201,10 +253,19 @@ while ($true) {
                 continue
             }
 
+            if ($script:processedRequests.Contains($requestKey) -or $script:processingRequests.Contains($requestKey)) {
+                Write-Log "Already processed request $requestId; consuming duplicate"
+                Remove-StateFile $requestPath
+                continue
+            }
+            [void] $script:processingRequests.Add($requestKey)
+
             if ([IO.Path]::GetFileName($fileName) -ne $fileName -or
                 [IO.Path]::GetExtension($fileName) -ine '.pptx') {
                 Write-Log "Ignoring invalid PPTX filename in request $requestId"
                 Remove-StateFile $requestPath
+                [void] $script:processingRequests.Remove($requestKey)
+                [void] $script:processedRequests.Add($requestKey)
                 continue
             }
 
@@ -227,6 +288,8 @@ while ($true) {
                             Write-Log "Failed to auto-open $fileName for request ${requestId}: $($_.Exception.Message)"
                         }
                         Remove-StateFile $requestPath
+                        [void] $script:processingRequests.Remove($requestKey)
+                        [void] $script:processedRequests.Add($requestKey)
                         continue
                     }
 
@@ -261,6 +324,8 @@ while ($true) {
                         }
                         Remove-StateFile $requestPath
                         Remove-StateFile $approvedPath
+                        [void] $script:processingRequests.Remove($requestKey)
+                        [void] $script:processedRequests.Add($requestKey)
                         continue
                     }
 
@@ -289,14 +354,21 @@ while ($true) {
             }
 
             Remove-StateFile $requestPath
+            [void] $script:processingRequests.Remove($requestKey)
+            [void] $script:processedRequests.Add($requestKey)
         }
         catch {
             Write-Log "Failed to process request: $($_.Exception.Message)"
+            if ($requestKey) {
+                [void] $script:processingRequests.Remove($requestKey)
+                [void] $script:processedRequests.Add($requestKey)
+            }
             if (Test-Path -LiteralPath $requestPath -PathType Leaf) {
                 Remove-Item -LiteralPath $requestPath -Force -ErrorAction SilentlyContinue
             }
         }
     }
 
+    }
     Start-Sleep -Seconds 2
 }

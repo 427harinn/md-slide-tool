@@ -399,3 +399,19 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Docker Dev Container, Pandoc / Quarto hidden from PATH: available checks PASS — Python 170 total, 107 passed, 63 skipped; extension 16/16, 0 skipped. All 63 skips are real-render integrations, reason: `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`. This is not a full-suite pass.
 - Formatter focused cases: 17/17 PASS. #110 focused import/conflict/merge/buffer-diff integrations: 4/4 PASS. The extension remains version 0.2.5; no version bump was needed.
 - `py_compile`, `git diff --check`, independent Review / Test / Architecture: PASS. No Windows VS Code UI change was made.
+
+## Issue #111: Status terminal, repository-wide helper, and new-deck supervision
+
+- Extension pure-function tests: QMD `qmd_changed` → `in_sync` build lines; PPTX `pptx_changed` → `in_sync` import lines; conflict entry/exit with conflict-file presence; new reopen request; newly attached blocked reason; generic `in_sync`; timestamp/deck name and stage-bar formatting. Verify precedence when multiple signals coexist and retain existing status-bar behavior.
+- Extension checks: `npm test`, TypeScript compilation, package metadata 0.2.6, and VSIX package filename/pin.
+- `watch_supervisor.py` unit tests use injected process-discovery/start/stop fakes to verify project-deck discovery, exclusion of repository-root/manual folders, duplicate suppression for a pre-existing exact process, and stopping a watcher when its project folder disappears. Test argument matching rejects another deck or a non-`--sync` watch. No real watcher process is launched by these tests.
+- PowerShell helper test covers two deck folders under a repository root, consumption of each request, one launch per request, and legacy direct-deck invocation. Preserve current 120-second expiration, auto-open vs confirmation, 60-second dialog timeout, approval, and file-consumption cases.
+- Run `npm test` in Dev Container with Pandoc / Quarto available and unavailable. Record Python and extension totals, skips and reasons separately; absent render dependencies mean the latter run is not a full-suite pass. Also run focused helper/supervisor/extension checks, `py_compile`, VSIX package, and `git diff --check`.
+- Windows VS Code terminal lifecycle and actual PowerPoint dialog / COM open behavior are grouped HUMAN_REQUIRED checks after automated gates.
+
+### Issue #111 execution record (2026-12-07)
+
+- Pandoc / Quarto available: Dev Container `npm test` PASS — Python 176/176, extension 25/25, 0 skipped (354.068 seconds).
+- Pandoc / Quarto / Bash absent via temporary PATH whitelist: `npm test` available checks PASS — Python 176 total, 113 pass, 63 skipped; extension 25/25, 0 skipped. All 63 skips are real-render integrations requiring Quarto, Bash, and Pandoc; this is not a full-suite pass.
+- Focused checks: `tests.test_watch_supervisor` 6/6; Python compile; PowerShell helper in deck and repository-root modes; PowerShell parser; extension compile/tests; VSIX `md-slide-sync-0.2.6.vsix`; BOM bytes `ef bb bf`; `git diff --check` all PASS.
+- Independent Review / Architecture: PASS. Windows VS Code terminal and PowerPoint dialog / COM: HUMAN_REQUIRED.

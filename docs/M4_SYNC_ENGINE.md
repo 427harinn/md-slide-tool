@@ -76,13 +76,23 @@ render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTr
 
 同じ QMD episode が PPTX open で blocked になった後、ロック解除後に成功した場合は `autoOpen` を付けず、T-422 の再オープン確認（または T-423 承認済みの直接オープン）を使う。PPTX 起点の同期、取り込み後の `pending-render` 正規化 render、競合、render 失敗では自動オープン要求を出さない。依頼ファイルの作成に失敗しても同期結果は成功のままとし、`sync_reopen_request_failed` を JSON Lines に記録する。発行成功時は `sync_reopen_requested` として `pptxFileName`、`requestedAt`（UTC ISO 8601）、`requestId` を出し、automatic open の場合は `autoOpen: true` も出す。依頼は episode ごとに1回。
 
-Docker / Dev Container 内の watch はアプリを起動しない。Windows ホストで次の単一プロジェクト用ヘルパーを起動しておく。
+Docker / Dev Container 内の watch はアプリを起動しない。Windows ホストでリポジトリ全体を監視するヘルパーを起動しておく。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\host\reopen-powerpoint.ps1 "C:\path\to\deck-folder"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\host\reopen-powerpoint.ps1 "C:\path\to\md-slide-tool"
 ```
 
-ヘルパーは2秒間隔で依頼を監視する。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。形式・期限・対象ファイル・ロックの検証を通過し、実際に PPTX を開く直前に Windows PowerShell の `WScript.Shell.Popup` で「同期が完了しました。PowerPoint で '<ファイル名>' を開き直しますか？」と確認する。Yes を選んだ場合だけ拡張子の関連付けで PPTX を開く。No または60秒のタイムアウトでは開かず、依頼を消費する。起動の成否にかかわらず依頼を消費し、処理ログは標準出力へ1行ずつ出す。ダイアログ表示と Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
+ヘルパーは2秒間隔で配下の全 `.md-slide-tool/reopen-request.json` と `reopen-prompt.json` を探す。直下に `.md-slide-tool` があるデッキフォルダを渡した場合は、そのデッキだけを見る互換モードになる。同一 state-file と request ID は処理中・処理済み集合で重複実行しない。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。`autoOpen: true` は即時に開き、それ以外は Windows PowerShell の `WScript.Shell.Popup` で確認する。No または60秒のタイムアウトでは開かず、依頼を消費する。承認・依頼 JSON の書き込みとこのスクリプトは UTF-8 BOM 付きにする。ダイアログ表示と Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
+
+新しい `slidegen new <name> --type pptx` デッキは、Dev Container 内で supervisor を常駐起動して監視する。既存の VS Code terminal / tmux などでリポジトリルートから実行する。
+
+```bash
+python3 scripts/watch_supervisor.py
+```
+
+supervisor は2秒間隔で `projects/<name>/<name>_pptx.qmd` だけを走査し、各 deck の `python3 scripts/m3_entry.py watch <qmd> --sync` を一度起動する。自身の管理外でも `/proc` の引数がこの script・QMD・`--sync` に完全一致する watcher がすでにあれば起動しない。deck フォルダが削除された watcher は SIGINT で停止し、タイムアウト時だけ terminate / kill へ進む。予期せず終了した watcher は再起動する。リポジトリ直下や `manual-check*` は走査対象ではない。Ctrl+C で管理下の watcher を停止する。
+
+VS Code 拡張は開いているデッキの既存 `sync-state.json`、`reopen-request.json`、`conflict.json` の状態遷移を `md-slide-tool` 疑似端末に時刻・デッキ名・段階バー付きで表示する。状態 JSON の形式や既存ステータスバー表示は変えない。拡張の版は `0.2.6`。
 
 ## T-423: blocked 時点の確認と Yes 承認による保存・クローズ
 

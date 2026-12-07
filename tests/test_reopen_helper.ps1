@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $helperPath = (Resolve-Path (Join-Path $PSScriptRoot '..\scripts\host\reopen-powerpoint.ps1')).Path
 $tempRoot = Join-Path $env:TEMP ('md-slide-tool-reopen-helper-test-' + [Guid]::NewGuid().ToString('N'))
@@ -82,5 +82,81 @@ finally {
     if ($resolvedTempRoot.StartsWith($resolvedSystemTemp, [StringComparison]::OrdinalIgnoreCase) -and
         (Test-Path -LiteralPath $resolvedTempRoot)) {
         Remove-Item -LiteralPath $resolvedTempRoot -Recurse -Force
+    }
+}
+
+$rootTestPath = Join-Path $env:TEMP ('md-slide-tool-reopen-root-test-' + [Guid]::NewGuid().ToString('N'))
+$rootMarkerPath = Join-Path $rootTestPath 'opened.txt'
+$rootJob = $null
+try {
+    $deckPaths = @('deck-a', 'deck-b') | ForEach-Object {
+        $deckPath = Join-Path (Join-Path $rootTestPath 'projects') $_
+        $statePath = Join-Path $deckPath '.md-slide-tool'
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        $pptxFileName = "$_.pptx"
+        [IO.File]::WriteAllText((Join-Path $deckPath $pptxFileName), 'fixture')
+        [IO.File]::WriteAllText((Join-Path $statePath 'reopen-request.json'),
+            (ConvertTo-Json -InputObject ([ordered]@{
+                pptxFileName = $pptxFileName
+                requestId = "request-$_"
+                requestedAt = [DateTimeOffset]::UtcNow.ToString('o')
+                autoOpen = $true
+            }) -Compress))
+        if ($_ -eq 'deck-a') {
+            [IO.File]::WriteAllText((Join-Path $statePath 'reopen-prompt.json'),
+                (ConvertTo-Json -InputObject ([ordered]@{
+                    pptxFileName = $pptxFileName
+                    requestId = 'prompt-deck-a'
+                    requestedAt = [DateTimeOffset]::UtcNow.ToString('o')
+                    reason = 'qmd_changed'
+                }) -Compress))
+        }
+        $statePath
+    }
+
+    $rootJob = Start-Job -ScriptBlock {
+        param($Helper, $Repository, $Marker)
+        $global:RootOpenedMarker = $Marker
+        function Start-Process {
+            param([string] $FilePath, [System.Management.Automation.ActionPreference] $ErrorAction)
+            Add-Content -LiteralPath $global:RootOpenedMarker -Value $FilePath
+        }
+        . $Helper $Repository
+    } -ArgumentList $helperPath, $rootTestPath, $rootMarkerPath
+
+    $requestPaths = $deckPaths | ForEach-Object { Join-Path $_ 'reopen-request.json' }
+    $promptPath = Join-Path $deckPaths[0] 'reopen-prompt.json'
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(15)
+    while ([DateTimeOffset]::UtcNow -lt $deadline -and
+        (($requestPaths | Where-Object { Test-Path -LiteralPath $_ }).Count -gt 0 -or
+         (Test-Path -LiteralPath $promptPath) -or
+         -not (Test-Path -LiteralPath $rootMarkerPath))) {
+        Start-Sleep -Milliseconds 200
+    }
+    $logs = Receive-Job -Job $rootJob -Keep -ErrorAction SilentlyContinue | Out-String
+    if (($requestPaths | Where-Object { Test-Path -LiteralPath $_ }).Count -gt 0) {
+        throw "Repository mode did not consume every deck request. Logs: $logs"
+    }
+    if (Test-Path -LiteralPath $promptPath) {
+        throw "Repository mode did not consume the deck prompt. Logs: $logs"
+    }
+    $opened = @(Get-Content -LiteralPath $rootMarkerPath)
+    if ($opened.Count -ne 2 -or
+        ($opened -notcontains (Join-Path (Join-Path (Join-Path $rootTestPath 'projects') 'deck-a') 'deck-a.pptx')) -or
+        ($opened -notcontains (Join-Path (Join-Path (Join-Path $rootTestPath 'projects') 'deck-b') 'deck-b.pptx'))) {
+        throw "Repository mode did not open both deck presentations exactly once. Logs: $logs"
+    }
+    Write-Output 'PASS: repository-root mode discovered requests and a prompt across deck folders.'
+}
+finally {
+    if ($rootJob) {
+        Stop-Job -Job $rootJob -ErrorAction SilentlyContinue
+        Remove-Job -Job $rootJob -Force -ErrorAction SilentlyContinue
+    }
+    $resolvedRootTest = [IO.Path]::GetFullPath($rootTestPath)
+    $resolvedSystemTemp = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
+    if ($resolvedRootTest.StartsWith($resolvedSystemTemp, [StringComparison]::OrdinalIgnoreCase) -and
+        (Test-Path -LiteralPath $resolvedRootTest)) {
+        Remove-Item -LiteralPath $resolvedRootTest -Recurse -Force
     }
 }

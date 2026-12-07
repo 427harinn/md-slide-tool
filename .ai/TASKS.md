@@ -172,3 +172,18 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **変更**：`scripts/m3_entry.py`、`scripts/m3_content.py`、`scripts/import-pptx.py`、watcher tests、M4 sync docs、AC / TEST_PLAN。
 - **VS Code**：拡張コード変更なし、version 0.2.5 のまま。
 - **状態**：PR #45 用の `codex/fix-round-2`。push と Issue close は未実施。`manual-check*` は変更していない。
+
+### Issue #111: 状態ターミナル、ヘルパー全体監視、新規デッキ自動監視
+
+- **範囲**：拡張の疑似ターミナルへ既存状態ファイル由来の遷移ログを出す。ホスト PowerPoint ヘルパーに repository-root 再帰監視を追加し、projects 配下の新規 PPTX デッキに `watch --sync` を起動する supervisor を追加する。
+- **制約**：既存 watcher 状態ファイル形式・ステータスバー・`slidegen render`・DOCX 機能を維持する。`manual-check*` と既存の未追跡 fixture には触れない。`codex/fix-round-2` を維持し、push / Issue close はしない。
+- **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-111-01〜06。
+- **検証**：純粋関数と supervisor の単体テスト、PowerShell helper の複数デッキと互換モード、拡張テスト・VSIX、Pandoc 有無での全 `npm test`、skip 数と理由の記録。
+
+#### T-430 execution record (Issue #111, 2026-12-07)
+
+- **状態**：実装・自動検証済み。拡張状態ログは既存 JSON ファイルのみを読み、競合 marker と judgment の到着順に依存しない。helper は repository-root / 単一 deck 両モードに対応し、supervisor は `projects/` の正規 deck のみを追跡する。
+- **検証**：Pandocあり `npm test` は Python 176/176、拡張25/25、skip 0。Pandoc/Bash/Quarto なしでは Python 176 total、113 passed、63 render integration skipped、拡張25/25。これは全件PASSではない。supervisor 6/6、PowerShell helper、拡張 compile、VSIX 0.2.6、`py_compile`、PowerShell parser、`git diff --check` は PASS。
+- **独立 gate**：Review / Architecture PASS。
+- **未実施**：Windows VS Code terminal と PowerPoint dialog / COM の実機確認。push と Issue close は未実施。
+- **レシート**：verified — 自動 suite と focused checks 上記 PASS。unmet — Windows VS Code / PowerPoint 実機確認。next — Windows で端末の close / 再表示、QMD/PPTX/競合遷移、および複数 deck の reopen を確認する。
