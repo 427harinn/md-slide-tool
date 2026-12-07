@@ -24,6 +24,7 @@ export type ConflictRecord = {
   conflictId: string;
   detectedAt: string;
   slides: ConflictSlide[];
+  reason?: string;
 };
 
 export type BufferDiffRecord = ConflictRecord & {
@@ -39,6 +40,20 @@ export type ConflictResolution = {
   resolvedAt: string;
   choices: Record<string, "qmd" | "pptx">;
 };
+
+export type WholeConflictResolution = {
+  conflictId: string;
+  resolvedAt: string;
+  source: "qmd";
+};
+
+export function unavailableConflictMessage(conflict: ConflictRecord): string {
+  const detail = conflict.reason?.trim() || "取り込み失敗の理由は記録されていません。";
+  const identityMismatch = /assets documentId mismatch/i.test(detail)
+    ? " この PPTX はこのデッキのものではありません。"
+    : "";
+  return `スライド差分を作れませんでした。${identityMismatch}\n理由: ${detail}`;
+}
 
 export function shouldRevertEditorBuffer(bufferText: string, diskText: string, isDirty: boolean): boolean {
   return !isDirty && bufferText !== diskText;
@@ -106,7 +121,10 @@ export function parseConflict(raw: string): ConflictRecord {
   const record = value as Partial<ConflictRecord>;
   if (typeof record.conflictId !== "string" || !record.conflictId
     || typeof record.detectedAt !== "string" || Number.isNaN(Date.parse(record.detectedAt))
-    || !Array.isArray(record.slides)) throw new Error("Invalid conflict record fields");
+    || !Array.isArray(record.slides)
+    || (record.reason !== undefined && typeof record.reason !== "string")) {
+    throw new Error("Invalid conflict record fields");
+  }
   const slideIds = new Set<string>();
   for (const slide of record.slides) {
     if (!slide || typeof slide.slideId !== "string" || typeof slide.heading !== "string"
@@ -148,6 +166,19 @@ export async function writeConflictResolution(stateDirectory: string, conflict: 
     await fs.rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
+  return resolution;
+}
+
+export async function writeWholeConflictResolution(stateDirectory: string,
+  conflict: ConflictRecord): Promise<WholeConflictResolution> {
+  if (conflict.slides.length !== 0) throw new Error("Whole-deck resolution is only available without slide diffs");
+  const resolution: WholeConflictResolution = {
+    conflictId: conflict.conflictId,
+    resolvedAt: new Date().toISOString(),
+    source: "qmd",
+  };
+  await writeJsonAtomically(stateDirectory, "conflict-whole-resolution.json", resolution,
+    "conflict-whole-resolution");
   return resolution;
 }
 

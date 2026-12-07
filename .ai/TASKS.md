@@ -135,3 +135,11 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **範囲**：M5a 再判定ロジックは変更せず、本物の競合の slide-id 差分を `conflict.json` に記録する。VS Code 拡張は5秒ポーリングで一度だけ通知し、QMD を既定にした差分表示とスライド単位の採用選択を提供する。解決選択は `conflict-resolution.json` に書き、watcher が一致する conflictId の解決だけをM3 transactionと既存 pending-render 経由で適用する。
 - **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-M5B-01〜05 を参照。
 - Not done: Windows VS Code and desktop PowerPoint manual gate H-M5B-01 remains. No PR or push.
+
+### Issue #108: Recoverable trial-import failure conflicts
+
+- **状態**：自動実装・Pandocあり全件検証済み。Pandocなしでは実レンダー統合55件をskip（理由：Quarto / Bash / Pandoc不足）したため、その実行は全件PASSとして扱わない。
+- **Scope:** Preserve failed trial-import exception messages in empty conflict records and `sync_conflict` events; show the reason in the VS Code panel and provide a separate conflictId-bound QMD-whole-deck resolution request handled by Watcher/Core.
+- **Compatibility:** Keep ordinary slide-diff conflict and `conflict-resolution.json` protocol unchanged. Do not offer PPTX adoption when the deck cannot be imported. Bump the extension from 0.2.3 to 0.2.4.
+- **Verification:** Add documentId-mismatch watcher integration coverage for reason persistence and QMD whole resolution through `in_sync`, plus extension coverage for empty-diff reason and whole-resolution request. Run full suites with Pandoc available and unavailable; report skips/reasons and do not call a run complete if required integration coverage is skipped.
+- **Restrictions:** Keep branch `codex/fix-round-2`; do not commit, push, close Issue #108, or touch any `manual-check*` directory.

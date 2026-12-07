@@ -9,7 +9,7 @@ const {
   applyBufferDiffToText, createBufferDiffApplied, parseBufferDiff, parseConflict,
   createBufferDiffTextEdits,
   editorRefreshAction, revertChangedCleanEditorBuffer, scheduleConflictEditorRefresh, shouldOpenBufferDiff,
-  shouldPromptForDirtyQmd,
+  shouldPromptForDirtyQmd, unavailableConflictMessage, writeWholeConflictResolution,
   shownConflictIdsForSession, writeBufferDiffApplied, writeConflictResolution, writeVscodeBuffer,
 } = require("../out/conflict.js");
 
@@ -23,6 +23,29 @@ const sample = {
 test("parses a conflict record and rejects malformed slides", () => {
   assert.deepEqual(parseConflict(JSON.stringify(sample)), sample);
   assert.throws(() => parseConflict(JSON.stringify({ ...sample, slides: [{ slideId: "slide-1" }] })));
+});
+
+test("shows an actionable reason for an unavailable slide diff", () => {
+  const conflict = parseConflict(JSON.stringify({ ...sample, slides: [],
+    reason: "ERROR: assets documentId mismatch" }));
+  assert.match(unavailableConflictMessage(conflict), /この PPTX はこのデッキのものではありません/);
+  assert.match(unavailableConflictMessage(conflict), /assets documentId mismatch/);
+  assert.match(unavailableConflictMessage({ ...conflict, reason: undefined }), /理由は記録されていません/);
+});
+
+test("writes QMD whole-deck resolution in its own conflict file", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "md-slide-whole-conflict-"));
+  try {
+    const resolution = await writeWholeConflictResolution(directory, { ...sample, slides: [] });
+    assert.equal(resolution.conflictId, sample.conflictId);
+    assert.equal(resolution.source, "qmd");
+    assert.deepEqual(JSON.parse(await fs.readFile(
+      path.join(directory, "conflict-whole-resolution.json"), "utf8",
+    )), resolution);
+    await assert.rejects(writeWholeConflictResolution(directory, sample));
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("editor refresh invokes revert only for changed clean buffer", async () => {

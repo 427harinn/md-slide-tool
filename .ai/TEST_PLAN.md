@@ -352,3 +352,19 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Pandoc-absent `npm test`: available checks PASS: Python 140 total, 53 real-render integration tests skipped because Pandoc was absent, 87 executed successfully; extension 12/12. This is not a full-suite pass.
 - Initial Pandoc-enabled attempts exposed transient existing checkpoint setup errors and one event timeout; focused reruns passed and the final full rerun passed.
 - `py_compile`, `git diff --check`, independent Review / Test / Architecture: PASS. PR #45 CI Smoke test passed on head 0ff18ab; desktop PowerPoint UI was not exercised.
+
+## Issue #108: Recoverable trial-import failure conflicts
+
+- Reproduce `assets documentId mismatch` with a real PPTX in the watcher integration fixture. Assert the exception reason is present in `conflict.json` and the matching `sync_conflict` event, the watcher remains alive, and failed preflight itself does not change QMD/PPTX/assets/checkpoint.
+- From that empty-diff conflict, write the separate conflictId-bound whole-QMD resolution request as the panel does. Assert the watcher emits resolution/render events, reaches `in_sync`, and removes the conflict/request markers.
+- Assert stale and malformed whole-resolution requests do not mutate synchronized content. Preserve regular `conflict-resolution.json` tests and slide-level mixed-choice behavior.
+- Extension tests verify empty-diff reason rendering and whole-QMD request serialization; existing panel per-slide tests remain green. Compile and package extension 0.2.4.
+- Run complete `npm test` with Pandoc available and unavailable. Record Python and extension totals, skips and reasons independently; skipped required integration tests mean the run is not a full-suite pass.
+
+### Issue #108 execution record
+
+- Pandoc-present Dev Container `npm test`: PASS — Python 145/145, extension 14/14, 0 skipped; 313.359 seconds. This includes the documentId-mismatch -> recorded reason -> QMD whole resolution -> render -> `in_sync` integration test.
+- Pandoc-absent Dev Container `npm test`: PASS for available checks, not a full-suite pass — Python 145 total, 55 real-render integration tests skipped because the isolated PATH lacked Pandoc and Bash; 90 executed successfully. Extension 14/14, 0 skipped.
+- Focused host extension tests: PASS 14/14. Focused host `test_sync_watch.py`: 15 executed, 55 integration tests skipped for missing Quarto/Bash/Pandoc.
+- Python compile, VSIX packaging at 0.2.4, `git diff --check`: PASS. Independent review and architecture gates pending after correction pass.
+- Windows VS Code / PowerPoint panel interaction: HUMAN_REQUIRED under H-M5B-01, including the new no-diff reason and QMD whole-resolution path.

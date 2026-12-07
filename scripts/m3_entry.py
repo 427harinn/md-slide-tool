@@ -571,17 +571,22 @@ def checkpoint_buffer_pptx_selection(project_dir: Path, qmd: Path, pptx: Path,
         remove_open_pptx_snapshot(snapshot)
 
 
-def create_unavailable_conflict_record(project_dir: Path) -> dict:
+def create_unavailable_conflict_record(project_dir: Path, reason: str | None = None) -> dict:
     """Persist the conflict episode even when no safe trial-import diff is available."""
     conflict_path = sync_state_dir(project_dir) / "conflict.json"
     try:
         previous = json.loads(conflict_path.read_text(encoding="utf-8"))
         if (isinstance(previous, dict) and previous.get("slides") == []
                 and isinstance(previous.get("conflictId"), str)):
+            if reason and previous.get("reason") != reason:
+                previous["reason"] = reason
+                atomic_write_json(conflict_path, previous, "conflict")
             return previous
     except (OSError, json.JSONDecodeError):
         pass
     record = {"conflictId": str(uuid.uuid4()), "detectedAt": utc_timestamp(), "slides": []}
+    if reason:
+        record["reason"] = reason
     atomic_write_json(conflict_path, record, "conflict")
     return record
 
@@ -639,6 +644,69 @@ def _compose_conflict_choice(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
 
 class InvalidConflictResolution(ValueError):
     """The resolution file is well read but cannot describe this conflict."""
+
+
+def validate_conflict_whole_resolution(conflict: dict, resolution: dict) -> None:
+    """Validate a whole-deck resolution that keeps the current QMD as source."""
+    if conflict.get("slides") != []:
+        raise InvalidConflictResolution("whole-deck resolution requires an unavailable slide diff")
+    if resolution.get("conflictId") != conflict.get("conflictId"):
+        raise InvalidConflictResolution("resolution conflictId does not match")
+    if resolution.get("source") != "qmd":
+        raise InvalidConflictResolution("unsupported whole-conflict resolution source")
+    resolved_at = resolution.get("resolvedAt")
+    if not isinstance(resolved_at, str):
+        raise InvalidConflictResolution("invalid conflict resolution timestamp")
+    try:
+        parsed_at = datetime.fromisoformat(resolved_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise InvalidConflictResolution("invalid conflict resolution timestamp") from exc
+    if parsed_at.tzinfo is None:
+        raise InvalidConflictResolution("conflict resolution timestamp must include a timezone")
+
+
+def apply_qmd_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: Path,
+                                  document_id: str, conflict: dict, resolution: dict,
+                                  expected_fingerprints: dict[str, str | None],
+                                  pptx_open: bool) -> bool:
+    """Keep QMD as the complete deck source and queue its render transactionally."""
+    validate_conflict_whole_resolution(conflict, resolution)
+    conflict_id = conflict.get("conflictId")
+    qmd_bytes, assets_bytes, image_bytes = read_content_inputs(qmd, assets)
+    content_hash, front_hash = checkpoint_content_hashes_or_legacy(
+        qmd_bytes, assets_bytes, image_bytes,
+    )
+    lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+    with _atomic_lock(lock_path):
+        state_dir = sync_state_dir(project_dir)
+        try:
+            stored_conflict = json.loads((state_dir / "conflict.json").read_text(encoding="utf-8"))
+            stored_resolution = json.loads(
+                (state_dir / "conflict-whole-resolution.json").read_text(encoding="utf-8"),
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("whole-conflict resolution files are unavailable") from exc
+        if (not isinstance(stored_conflict, dict) or not isinstance(stored_resolution, dict)
+                or stored_conflict.get("conflictId") != conflict_id
+                or stored_resolution != resolution):
+            return False
+        if fingerprint_paths(qmd, pptx, assets) != expected_fingerprints:
+            return False
+        if pptx_open != pptx.with_name("~$" + pptx.name).exists():
+            return False
+        if read_content_inputs(qmd, assets) != (qmd_bytes, assets_bytes, image_bytes):
+            return False
+        new_fingerprints = fingerprint_paths(qmd, pptx, assets)
+        checkpoint = checkpoint_bytes(document_id, "render", new_fingerprints,
+                                      content_hash, front_hash)
+        tx = FileTransaction(project_dir, document_id, paired_qmd_path=qmd)
+        tx.stage(checkpoint_path(project_dir, document_id), checkpoint)
+        tx.stage(pending_normalization_path(project_dir, document_id), b"\n")
+        tx.stage(state_dir / "conflict.json", None)
+        tx.stage(state_dir / "conflict-resolution.json", None)
+        tx.stage(state_dir / "conflict-whole-resolution.json", None)
+        tx.commit()
+    return True
 
 
 def validate_conflict_resolution(conflict: dict, resolution: dict) -> None:
@@ -1644,7 +1712,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             and conflict_episode_fingerprints is not None
                             and conflict_episode_fingerprints != conflict_fingerprint_key):
                         # A changed stable fingerprint is a new conflict episode.
-                        for stale_name in ("conflict.json", "conflict-resolution.json"):
+                        for stale_name in ("conflict.json", "conflict-resolution.json",
+                                           "conflict-whole-resolution.json"):
                             try:
                                 (sync_state_dir(project_dir) / stale_name).unlink()
                             except FileNotFoundError:
@@ -1674,13 +1743,18 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                 excluded_slide_ids=buffer_excluded_slide_ids,
                             )
                             conflict_id = conflict["conflictId"]
-                        except Exception:
+                        except Exception as exc:
                             # Keep a manifest with no selectable slides when the
                             # trial import cannot safely describe either side.
+                            import_failure_reason = str(exc).strip() or type(exc).__name__
                             try:
-                                conflict_id = create_unavailable_conflict_record(project_dir)["conflictId"]
+                                conflict_id = create_unavailable_conflict_record(
+                                    project_dir, import_failure_reason,
+                                )["conflictId"]
                             except OSError:
                                 pass
+                        else:
+                            import_failure_reason = None
                         finally:
                             remove_open_pptx_snapshot(conflict_snapshot)
                         changed_sides = []
@@ -1692,6 +1766,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             "sync_conflict", status, result,
                             changed_sides=changed_sides,
                             **({"conflictId": conflict_id} if conflict_id else {}),
+                            **({"reason": import_failure_reason} if import_failure_reason else {}),
                             message="両側の変更が競合したため同期を停止しました。手動で解決してください。",
                         )
                         conflict_episode_active = True
@@ -1699,7 +1774,8 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                     elif sync_is_stable and status != "conflict":
                         conflict_episode_active = False
                         conflict_episode_fingerprints = None
-                        for stale_name in ("conflict.json", "conflict-resolution.json"):
+                        for stale_name in ("conflict.json", "conflict-resolution.json",
+                                           "conflict-whole-resolution.json"):
                             try:
                                 (sync_state_dir(project_dir) / stale_name).unlink()
                             except FileNotFoundError:
@@ -1712,19 +1788,31 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             and not sync_pause_path(project_dir).exists()):
                         conflict_path = sync_state_dir(project_dir) / "conflict.json"
                         resolution_path = sync_state_dir(project_dir) / "conflict-resolution.json"
+                        whole_resolution_path = sync_state_dir(project_dir) / "conflict-whole-resolution.json"
                         resolution_bytes = None
+                        whole_resolution = None
                         try:
                             conflict_bytes = conflict_path.read_bytes()
-                            resolution_bytes = resolution_path.read_bytes()
                             conflict = json.loads(conflict_bytes.decode("utf-8"))
-                            resolution = json.loads(resolution_bytes.decode("utf-8"))
+                            if whole_resolution_path.exists():
+                                if resolution_path.exists():
+                                    raise ValueError("multiple conflict resolution files are present")
+                                resolution_bytes = whole_resolution_path.read_bytes()
+                                whole_resolution = json.loads(resolution_bytes.decode("utf-8"))
+                                resolution = None
+                            else:
+                                resolution_bytes = resolution_path.read_bytes()
+                                resolution = json.loads(resolution_bytes.decode("utf-8"))
                             conflict_id = conflict.get("conflictId") if isinstance(conflict, dict) else None
-                            if (not isinstance(conflict_id, str) or not isinstance(resolution, dict)
-                                    or resolution.get("conflictId") != conflict_id):
+                            selected_resolution = whole_resolution if whole_resolution is not None else resolution
+                            if (not isinstance(conflict_id, str) or not isinstance(selected_resolution, dict)
+                                    or selected_resolution.get("conflictId") != conflict_id):
                                 conflict = resolution = None
+                                whole_resolution = None
                         except FileNotFoundError:
                             conflict = resolution = None
-                        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError) as exc:
+                        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError,
+                                ValueError) as exc:
                             conflict = resolution = None
                             # Do not retry a failed read inside the error handler: a
                             # permission or transient I/O error may recur. Keep this
@@ -1737,7 +1825,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     "sync_failed", status, result,
                                     phase="conflict_resolution", reason=str(exc),
                                 )
-                        if conflict is not None and resolution is not None:
+                        if conflict is not None and (resolution is not None or whole_resolution is not None):
                             episode_key = (tuple(sorted(fingerprints.items())),
                                            sha256_bytes(resolution_bytes))
                             if conflict_resolution_failed_episode != episode_key:
@@ -1746,36 +1834,43 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                 try:
                                     # Validate only resolution-controlled fields here. PPTX
                                     # snapshot/import and file I/O errors remain retryable.
-                                    validate_conflict_resolution(conflict, resolution)
                                     is_open = pptx.with_name("~$" + pptx.name).exists()
-                                    source = pptx
-                                    if is_open:
-                                        resolution_snapshot = capture_open_pptx_snapshot(
-                                            pptx, sync_state_dir(project_dir) / "work",
-                                        )
-                                        if resolution_snapshot is None:
-                                            raise RuntimeError("could not capture a stable PPTX snapshot")
-                                        source = resolution_snapshot
-                                    candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
-                                        source, qmd, sync_state_dir(project_dir) / "work",
-                                        allow_stale_qmd=True,
-                                    )
-                                    _qbytes, _qassets, current_images = read_content_inputs(qmd, assets)
-                                    current_conflict = create_conflict_record(
-                                        project_dir, qmd, pptx, current_images,
-                                        candidate_qmd, candidate_assets, candidate_images,
-                                    )
-                                    if current_conflict.get("conflictId") != conflict_id:
-                                        raise RuntimeError("conflict changed while the resolution was open")
                                     vscode_document = read_fresh_vscode_document(project_dir, qmd)
                                     if vscode_document is not None and vscode_document.get("isDirty") is True:
                                         raise RuntimeError("QMD has unsaved VS Code changes")
-                                    applied = apply_conflict_resolution(
-                                        project_dir, qmd, pptx, assets, document_id,
-                                        conflict, resolution,
-                                        (candidate_qmd, candidate_assets, candidate_images),
-                                        fingerprints, is_open,
-                                    )
+                                    if whole_resolution is not None:
+                                        validate_conflict_whole_resolution(conflict, whole_resolution)
+                                        applied = apply_qmd_conflict_resolution(
+                                            project_dir, qmd, pptx, assets, document_id,
+                                            conflict, whole_resolution, fingerprints, is_open,
+                                        )
+                                    else:
+                                        validate_conflict_resolution(conflict, resolution)
+                                        source = pptx
+                                        if is_open:
+                                            resolution_snapshot = capture_open_pptx_snapshot(
+                                                pptx, sync_state_dir(project_dir) / "work",
+                                            )
+                                            if resolution_snapshot is None:
+                                                raise RuntimeError("could not capture a stable PPTX snapshot")
+                                            source = resolution_snapshot
+                                        candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+                                            source, qmd, sync_state_dir(project_dir) / "work",
+                                            allow_stale_qmd=True,
+                                        )
+                                        _qbytes, _qassets, current_images = read_content_inputs(qmd, assets)
+                                        current_conflict = create_conflict_record(
+                                            project_dir, qmd, pptx, current_images,
+                                            candidate_qmd, candidate_assets, candidate_images,
+                                        )
+                                        if current_conflict.get("conflictId") != conflict_id:
+                                            raise RuntimeError("conflict changed while the resolution was open")
+                                        applied = apply_conflict_resolution(
+                                            project_dir, qmd, pptx, assets, document_id,
+                                            conflict, resolution,
+                                            (candidate_qmd, candidate_assets, candidate_images),
+                                            fingerprints, is_open,
+                                        )
                                     if not applied:
                                         raise RuntimeError("conflict changed before resolution could be applied")
                                 except Exception as exc:

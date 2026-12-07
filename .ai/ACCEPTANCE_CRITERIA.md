@@ -560,3 +560,21 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - Pandoc-present Dev Container `npm test`: PASS: Python 140/140, VS Code extension 12/12, 0 skipped (339.162 seconds). A prior full attempt had one transient existing event timeout; its isolated rerun passed, followed by this green full run.
 - Pandoc-absent `npm test`: PASS for available checks (not a full-suite pass): Python 140 total, 53 real-render integration tests skipped because Pandoc was hidden from PATH (the test gate also lists Quarto/Bash prerequisites), 87 executed successfully; extension 12/12. This is not recorded as a full-suite pass.
 - `py_compile`, `git diff --check`, and independent Review / Test / Architecture gates: PASS. PR #45 CI Smoke test passed on head 0ff18ab; desktop PowerPoint UI was not exercised.
+
+## Issue #108: Recoverable trial-import failure conflicts
+
+- **AC-108-01:** When trial import fails, the exact exception message is retained in the empty conflict record and the matching `sync_conflict` event. The normal conflict record and event protocol remain unchanged when slide diffs are available.
+  - Verification: watcher integration test with a PPTX whose assets `documentId` does not match; assert message in both outputs and no synchronized-file/checkpoint mutation from the failed trial import.
+  - Status: PASS — Pandoc-enabled Dev Container integration test verified the mismatch reason in both outputs and preserved synchronized bytes.
+- **AC-108-02:** An empty-diff conflict panel displays the recorded reason and offers a QMD-whole-deck resolution. The request uses a separate, conflictId-bound file/format; existing `conflict-resolution.json` remains backward compatible and per-slide resolution behavior is unchanged.
+  - Verification: extension tests cover reason rendering/parsing and creation of the whole-QMD request; existing slide-resolution tests remain passing.
+  - Status: PASS — extension tests 14/14; empty-diff reason and dedicated request writer are covered.
+- **AC-108-03:** Watcher validates and applies the whole-QMD request by rendering the current QMD through the existing synchronization pipeline, clearing conflict state and converging to `in_sync`. Stale/malformed requests do not mutate synchronized content. No PPTX-whole-deck choice is offered for an unimportable deck.
+  - Verification: the same documentId-mismatch watcher integration scenario sends the panel-equivalent whole-QMD request and waits for render success and `in_sync`.
+  - Status: PASS — the integration scenario rendered from QMD, reached `in_sync`, and removed conflict/request markers. Whole-resolution validation also rejects non-empty slide diffs.
+- **AC-108-04:** Extension package version is 0.2.4; existing slide-level conflict flow, `slidegen render`, DOCX, and M1–M5 regressions remain intact.
+  - Verification: extension check/package and full test harness.
+  - Status: PASS — extension version 0.2.4; Pandoc-enabled full `npm test` passed.
+- **AC-108-05:** Complete test suites pass with Pandoc available and unavailable. Report totals and skip counts/reasons separately; a Pandoc-absent run that skips required real-render integration tests is not a full-suite pass.
+  - Verification: full `npm test` in both environments.
+  - Status: PARTIAL — Pandoc-present full suite passed (Python 145/145, extension 14/14, 0 skips). Pandoc-absent suite ran 145 Python tests with 55 real-render integration skips and passed extension 14/14; because required integration tests were skipped, the Pandoc-absent run is not a full-suite pass.

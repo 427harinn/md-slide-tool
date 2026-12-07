@@ -24,7 +24,7 @@ from m3_entry import (
     StableJudgment, _qmd_import_content, preflight_snapshot_import,
     read_fresh_vscode_document, normalized_assets_bytes, recheck_conflict_content,
     build_conflict_slides, _compose_conflict_choice, atomic_write_json, sync_state_dir,
-    retire_stale_buffer_diff_state,
+    retire_stale_buffer_diff_state, validate_conflict_whole_resolution,
 )
 import m3_content
 from m3_content import content_hash_for_files, content_hash_from_bytes, front_matter_hash_from_bytes
@@ -150,6 +150,18 @@ class QmdImportContentTests(unittest.TestCase):
 
 
 class ConflictDiffTests(unittest.TestCase):
+    def test_whole_conflict_resolution_requires_no_selectable_slides(self):
+        resolution = {
+            "conflictId": "conflict-1",
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "source": "qmd",
+        }
+        with self.assertRaisesRegex(ValueError, "requires an unavailable slide diff"):
+            validate_conflict_whole_resolution(
+                {"conflictId": "conflict-1", "slides": [{"slideId": "slide-1"}]}, resolution,
+            )
+        validate_conflict_whole_resolution({"conflictId": "conflict-1", "slides": []}, resolution)
+
     def test_slide_diff_ignores_softbreak_only_text_difference(self):
         slide_id = "slide-11111111-1111-4111-8111-111111111111"
         qmd = (f"---\ntitle: Deck\n---\n\n## Same {{slide-id=\"{slide_id}\"}}\n\n"
@@ -1130,6 +1142,42 @@ prs.save(path)
         self.assertEqual(conflict["judgment"], "conflict")
         self._assert_no_type("sync_conflict_resolved", 0.25)
         self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+    def test_document_id_mismatch_conflict_reports_reason_and_qmd_whole_resolution_renders(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD is the whole-deck source.\n",
+                                encoding="utf-8")
+            write_custom_properties(self.pptx, {
+                "md-slide-tool.document-id": "document-123e4567-e89b-42d3-a456-426614174001",
+            })
+        before = (self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(), self.checkpoint.read_bytes())
+        conflict_event = self._next_type("sync_conflict")
+        conflict_path = self.project / ".md-slide-tool" / "conflict.json"
+        conflict = json.loads(conflict_path.read_text(encoding="utf-8"))
+        self.assertEqual(conflict["slides"], [])
+        self.assertIn("assets documentId mismatch", conflict["reason"])
+        self.assertEqual(conflict_event["reason"], conflict["reason"])
+        self.assertEqual((self.qmd.read_bytes(), self.pptx.read_bytes(), self.assets.read_bytes(),
+                          self.checkpoint.read_bytes()), before)
+
+        resolution_path = self.project / ".md-slide-tool" / "conflict-whole-resolution.json"
+        resolution = {
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "source": "qmd",
+        }
+        resolution_path.write_text(json.dumps(resolution), encoding="utf-8")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["conflictId"], conflict["conflictId"])
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        self.assertIn("QMD is the whole-deck source.", self.qmd.read_text(encoding="utf-8"))
+        self.assertFalse(conflict_path.exists())
+        self.assertFalse(resolution_path.exists())
+        self.assertEqual(json.loads(self.assets.read_text(encoding="utf-8"))["documentId"], document_id)
 
     def test_conflict_does_not_start_sync(self):
         marker = self.project / ".md-slide-tool" / "sync-paused"

@@ -118,10 +118,10 @@ cd extensions/vscode
 npm install
 npm run check
 npx @vscode/vsce package
-code --install-extension md-slide-sync-0.2.0.vsix
+code --install-extension md-slide-sync-0.2.4.vsix
 ```
 
-生成した `extensions/vscode/md-slide-sync-0.2.0.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
+生成した `extensions/vscode/md-slide-sync-0.2.4.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
 
 ## 両側変更時の扱い
 

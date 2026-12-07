@@ -7,8 +7,8 @@ import {
   dirtyQmdPromptAction, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL, DIRTY_QMD_SAVE_LABEL,
   createBufferDiffApplied, editorRefreshAction, isConflictNotificationChoice, shownConflictIdsForSession,
   parseBufferDiff, parseConflict, scheduleConflictEditorRefresh,
-  shouldOpenBufferDiff, shouldPromptForDirtyQmd, writeBufferDiffApplied,
-  writeConflictResolution, writeVscodeBuffer,
+  shouldOpenBufferDiff, shouldPromptForDirtyQmd, unavailableConflictMessage, writeBufferDiffApplied,
+  writeConflictResolution, writeWholeConflictResolution, writeVscodeBuffer,
 } from "./conflict";
 
 type OpenDocumentState = { relativePath: string; isDirty: boolean; updatedAt: string };
@@ -227,7 +227,7 @@ function conflictHtml(conflict: ConflictRecord, title = "競合の差分"): stri
       </fieldset></section>`;
   }).join("\n");
   const noDiff = conflict.slides.length === 0
-    ? "<p>差分を表示できる対応スライドがありません。対象ファイルを確認してください。</p>" : "";
+    ? `<p class="conflict-reason">${escapeHtml(unavailableConflictMessage(conflict))}</p>` : "";
   return `<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
     <meta name="viewport" content="width=device-width, initial-scale=1.0"><style nonce="${nonce}">
@@ -237,13 +237,19 @@ function conflictHtml(conflict: ConflictRecord, title = "競合の差分"): stri
       pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--vscode-textCodeBlock-background);padding:.8rem;min-height:2rem}
       fieldset{display:flex;gap:1.5rem;flex-wrap:wrap;border:0;padding:1rem 0 0}
       .image-diff{font-weight:600;color:var(--vscode-editorWarning-foreground)}
+      .conflict-reason{white-space:pre-wrap;border-left:3px solid var(--vscode-editorError-foreground);padding:.75rem;background:var(--vscode-textCodeBlock-background)}
       button{padding:.5rem 1rem}.actions{position:sticky;bottom:0;background:var(--vscode-editor-background);padding:1rem 0}
     </style></head><body><h1>${escapeHtml(title)}</h1>
-    <p>QMD を基準に表示しています。各スライドで採用する側を選んでください。</p>${noDiff}${cards}
-    <div class="actions"><button id="apply" ${conflict.slides.length ? "" : "disabled"}>解決を適用</button>
+    <p>${conflict.slides.length
+      ? "QMD を基準に表示しています。各スライドで採用する側を選んでください。"
+      : "スライド単位の差分を作れないため、失敗理由を表示しています。"}</p>${noDiff}${cards}
+    <div class="actions">${conflict.slides.length
+      ? '<button id="apply">解決を適用</button>'
+      : '<button id="applyQmd">QMD を正として再生成</button>'}
     <span id="status" role="status"></span></div><script nonce="${nonce}">
       const vscode = acquireVsCodeApi();
-      document.getElementById('apply').addEventListener('click', () => {
+      const apply = document.getElementById('apply');
+      if (apply) apply.addEventListener('click', () => {
         const choices = {};
         document.querySelectorAll('.slide').forEach(slide => {
           const selected = slide.querySelector('input:checked');
@@ -251,6 +257,11 @@ function conflictHtml(conflict: ConflictRecord, title = "競合の差分"): stri
         });
         vscode.postMessage({ type: 'apply', choices });
         document.getElementById('status').textContent = '解決を送信しました';
+      });
+      const applyQmd = document.getElementById('applyQmd');
+      if (applyQmd) applyQmd.addEventListener('click', () => {
+        vscode.postMessage({ type: 'applyWholeQmd' });
+        document.getElementById('status').textContent = 'QMD 基準の再生成を送信しました';
       });
     </script></body></html>`;
 }
@@ -264,14 +275,19 @@ function openConflictPanel(projectDir: string, fileName: string, conflict: Confl
   panel.webview.html = conflictHtml(conflict,
     bufferDiff ? "未保存 QMD と PowerPoint の差分" : "競合の差分");
   panel.webview.onDidReceiveMessage(async message => {
-    if (!message || message.type !== "apply" || !message.choices
-      || typeof message.choices !== "object") return;
+    if (!message || (message.type !== "apply" && message.type !== "applyWholeQmd")) return;
     try {
       if (bufferDiff) {
+        if (message.type !== "apply" || !message.choices || typeof message.choices !== "object") return;
         await applyBufferDiff(projectDir, bufferDiff, message.choices as Record<string, "qmd" | "pptx">);
       } else {
-        await writeConflictResolution(stateDirectory(projectDir), conflict,
-          message.choices as Record<string, "qmd" | "pptx">);
+        if (message.type === "applyWholeQmd") {
+          await writeWholeConflictResolution(stateDirectory(projectDir), conflict);
+        } else {
+          if (!message.choices || typeof message.choices !== "object") return;
+          await writeConflictResolution(stateDirectory(projectDir), conflict,
+            message.choices as Record<string, "qmd" | "pptx">);
+        }
       }
       panel.dispose();
       if (bufferDiff) {
