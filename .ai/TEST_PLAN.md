@@ -366,5 +366,5 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Pandoc-present Dev Container `npm test`: PASS — Python 145/145, extension 14/14, 0 skipped; 313.359 seconds. This includes the documentId-mismatch -> recorded reason -> QMD whole resolution -> render -> `in_sync` integration test.
 - Pandoc-absent Dev Container `npm test`: PASS for available checks, not a full-suite pass — Python 145 total, 55 real-render integration tests skipped because the isolated PATH lacked Pandoc and Bash; 90 executed successfully. Extension 14/14, 0 skipped.
 - Focused host extension tests: PASS 14/14. Focused host `test_sync_watch.py`: 15 executed, 55 integration tests skipped for missing Quarto/Bash/Pandoc.
-- Python compile, VSIX packaging at 0.2.4, `git diff --check`: PASS. Independent review and architecture gates pending after correction pass.
+- Python compile, VSIX packaging at 0.2.4, `git diff --check`: PASS. Independent code review and architecture gates: PASS after requiring empty slide diffs for whole-QMD resolution and correcting stale VSIX documentation.
 - Windows VS Code / PowerPoint panel interaction: HUMAN_REQUIRED under H-M5B-01, including the new no-diff reason and QMD whole-resolution path.
