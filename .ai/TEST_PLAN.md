@@ -328,3 +328,13 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - On Windows, seed the helper with a matching fixture request and fresh approval, mock `Start-Process`, and assert it opens the paired PPTX without displaying a dialog and consumes both request and approval files.
 - Keep the existing open-at-resolution #104 approval test, T-422 confirmation, and #105 auto-open exclusion tests passing.
 - Run `npm test` with Pandoc available and unavailable. Record Python/extension pass and skip counts with reasons; Pandoc-absent real-render skips do not qualify as a full pass.
+
+
+### Issue #107 execution record (2026-12-07)
+
+- New watcher integration cases: PASS: 2/2 in the Pandoc-enabled Dev Container. They cover approved QMD-block -> helper save/close -> conflict -> resolution -> render -> reopen request and closed-deck conflict without approval.
+- `powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_reopen_helper.ps1`: PASS: mocked `Start-Process`, approved no-dialog path, and request/approval consumption.
+- Pandoc-present Dev Container `npm test`: PASS: Python 140/140; VS Code extension 12/12; 0 skipped. The final run took 339.162 seconds.
+- Pandoc-absent `npm test`: available checks PASS: Python 140 total, 53 real-render integration tests skipped because Pandoc was absent, 87 executed successfully; extension 12/12. This is not a full-suite pass.
+- Initial Pandoc-enabled attempts exposed transient existing checkpoint setup errors and one event timeout; focused reruns passed and the final full rerun passed.
+- `py_compile`, `git diff --check`, independent Review / Test / Architecture: PASS. PR #45 CI Smoke test passed on head 0ff18ab; desktop PowerPoint UI was not exercised.

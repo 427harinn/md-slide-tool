@@ -549,3 +549,11 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
   - Verification: negative closed-deck integration test plus existing T-422, T-423, pending-render, and auto-open regression tests.
 - **AC-107-03:** Pandoc-present and Pandoc-absent test runs report suite totals and skip counts/reasons; a run with required integration tests skipped is not called a full-suite pass.
   - Verification: full test harness in both environments and recorded outputs.
+  - Status: PASS. Pandoc-present `npm test`: 140 Python tests and 12 extension tests, no skips. Pandoc-absent `npm test`: 140 Python tests, 53 real-render integration skips, 12 extension tests; non-skipped checks passed and the run is not claimed as a full-suite pass.
+
+### Issue #107 execution record (2026-12-07)
+
+- AC-107-01 / AC-107-02: PASS: the two new Dev Container real-render watcher integration tests passed; existing #104 and related reopen regressions passed in the full suite. `tests/test_reopen_helper.ps1` passed with a mocked process launch, verifying approval-based no-dialog open and consumption of both helper state files.
+- Pandoc-present Dev Container `npm test`: PASS: Python 140/140, VS Code extension 12/12, 0 skipped (339.162 seconds). A prior full attempt had one transient existing event timeout; its isolated rerun passed, followed by this green full run.
+- Pandoc-absent `npm test`: PASS for available checks (not a full-suite pass): Python 140 total, 53 real-render integration tests skipped because Pandoc was hidden from PATH (the test gate also lists Quarto/Bash prerequisites), 87 executed successfully; extension 12/12. This is not recorded as a full-suite pass.
+- `py_compile`, `git diff --check`, and independent Review / Test / Architecture gates: PASS. PR #45 CI Smoke test passed on head 0ff18ab; desktop PowerPoint UI was not exercised.
