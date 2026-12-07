@@ -310,3 +310,11 @@ Also assert every successful render/import and snapshot checkpoint advance write
 ## Issue #106: VS Code editor refresh after import
 
 Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (continue waiting), changed disk with a clean buffer (revert), dirty buffer (stop), closed document (stop), and the 60-attempt limit (stop). Run extension tests and the full `npm test` suite with Pandoc available and unavailable; record skipped test counts and causes for both runs, and do not call a run fully passing if required integration coverage was skipped.
+
+### Issue #106 execution record (2026-12-07)
+
+- Extension `npm test`: PASS — TypeScript compile and 12 tests, 0 skipped.
+- Dev Container `npm test` with Pandoc present: PASS on rerun — 138 Python tests and 12 extension tests, 0 skipped. The first full run had one transient failure in `test_snapshot_checkpoint_hash_failure_writes_legacy_checkpoint`; the isolated rerun passed, followed by the green full rerun.
+- Dev Container `npm test` with Pandoc absent: command exited 0; Python reported 138 tests with 51 skipped and extension reported 12 passed. The skips are real-render integration tests marked `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`; because Pandoc was deliberately absent, this is not recorded as a full-suite pass.
+- GitHub CI: not run because the required branch push is explicitly reserved for the manager.
+- Independent Review and Architecture: PASS. Windows VS Code / PowerPoint manual verification remains outside this automated run.
