@@ -599,3 +599,19 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-109-06:** All automated suites pass with Pandoc available and unavailable; report Python and extension totals plus skip counts/reasons independently. A Pandoc-absent run that skips required integration tests is not a full-suite pass. Existing slide-level choices, #108 whole-document resolution, render, DOCX, M1–M5 regressions remain intact.
   - Verification: full `npm test` in both environments and independent Test / Review / Architecture gates.
   - Status: PARTIAL — Pandoc-enabled Dev Container `npm test` passed Python 155/155 and extension 16/16 with 0 skips (334.648 seconds). With Pandoc/Quarto hidden, the suite ran 155 Python tests: 96 passed and 59 real-render integration tests skipped because Quarto, Bash, and Pandoc were unavailable; extension 16/16 passed. The absent run is not a full-suite pass.
+
+## Issue #110: Preserve QMD soft line breaks in trial-import candidates
+
+- **AC-110-01:** `preflight_snapshot_import` restores QMD line formatting for candidate body lines whose content is equivalent under the existing Pandoc AST soft-break normalization. It operates only on matching slide IDs and body text, chooses the longest matching contiguous QMD run greedily from the start, and never reuses a QMD line.
+- **AC-110-02:** Blank lines, headings, list items, fenced code and code contents, image/link-only or other non-paragraph lines, and hard breaks delimit or exclude runs. Changed candidate content remains unchanged. Slides found on only one side are not reformatted. A fully equal result flows through existing content recheck to `in_sync`.
+- **AC-110-03:** The behavior is exercised through the shared preflight for regular PPTX import, conflict PPTX text and PPTX resolution, #109 merged PPTX proposals, and buffer-diff candidates. Conflict resolution keeps PPTX-edited content while restoring QMD formatting for equivalent text.
+- **AC-110-04:** #100 soft-break-only comparisons remain non-conflicting; #109 merged conflict resolution, existing render behavior and DOCX functionality remain intact. No VS Code extension change is required; do not bump its version unless extension code actually changes.
+- **AC-110-05:** The complete `npm test` suite passes with Pandoc available and unavailable. Report Python/extension pass and skip counts and reasons separately. If required integration tests are skipped, do not report the run as a full-suite pass.
+
+### Issue #110 execution record (2026-12-07)
+
+- **AC-110-01 / AC-110-02:** PASS — unit coverage verifies matching two-line restoration, content changes preserved, greedy longest-match selection, no source-line reuse, slide-id matching, multiple candidate lines, blank / heading / list / fence / image / link / reference / thematic-break boundaries, hard-break exclusion, and unresolved versus defined reference labels.
+- **AC-110-03:** PASS — Dev Container real-render integrations passed for regular import, PPTX-selected conflict resolution, #109 merged proposal, and buffer-diff candidate (4/4).
+- **AC-110-04:** PASS — full Pandoc-enabled suite includes #100 soft-break and #109 merge regressions; existing render and DOCX suites passed.
+- **AC-110-05:** PARTIAL — Pandoc-enabled `npm test`: Python 170/170, 0 skipped; extension 16/16, 0 skipped. With Pandoc and Quarto hidden: Python 170 total, 107 passed, 63 real-render integrations skipped because `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`; extension 16/16, 0 skipped. The absent-tools run is not a full-suite pass.
+- Independent Test / Review / Architecture gates: PASS for automated scope. Windows VS Code version unchanged at 0.2.5; no extension source changed.

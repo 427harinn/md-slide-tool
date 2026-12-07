@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m3_core import new_document_id, valid_document_id, read_custom_properties, split_front_matter
 from m3_content import (
-    _qmd_import_content, content_hash_from_bytes,
+    _qmd_import_content, same_import_body_content, content_hash_from_bytes,
     checkpoint_content_hashes_or_legacy, front_matter_hash_from_bytes,
     normalized_assets_bytes, read_content_inputs,
 )
@@ -124,7 +124,7 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
                               allow_stale_qmd: bool = False,
                               bypass_qmd_baseline_guard: bool = False) -> tuple[bytes, bytes, dict[str, bytes]]:
     """Run a real import in an isolated workspace and return candidate QMD/assets."""
-    with tempfile.TemporaryDirectory(prefix="pptx-import-preview-", dir=work_dir) as temp_name:
+    with tempfile.TemporaryDirectory(prefix="pi-", dir=work_dir) as temp_name:
         trial_dir = Path(temp_name)
         trial_qmd = trial_dir / qmd.name
         trial_assets = trial_qmd.with_name(trial_qmd.stem + ".assets.json")
@@ -161,7 +161,10 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
                 continue
             if source.is_file():
                 candidate_images[image_path] = source.read_bytes()
-        return trial_qmd.read_bytes(), candidate_assets, candidate_images
+        candidate_qmd = _restore_qmd_soft_break_lines(
+            trial_qmd.read_bytes(), qmd.read_bytes(),
+        )
+        return candidate_qmd, candidate_assets, candidate_images
 
 
 _SLIDE_HEADING_RE = re.compile(rb"(?m)^##\s+(.+?)\s+\{[^{}]*slide-id=\"(slide-[0-9a-f-]+)\"[^{}]*\}\s*$")
@@ -285,6 +288,181 @@ def _qmd_slide_sections(raw: bytes) -> tuple[bytes, list[tuple[str, str, bytes, 
     prefix_end = matches[0].start() if matches else len(body)
     prefix = raw[:len(raw) - len(body)] + body[:prefix_end]
     return prefix, sections
+
+
+_LIST_LINE_RE = re.compile(r"^\s*(?:-\s+|\*\s+|\d+\.\s+)")
+_THEMATIC_BREAK_LINE_RE = re.compile(
+    r"^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$"
+)
+_LINKED_IMAGE_TOKEN = (
+    r"\[!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])?\]"
+    r"(?:\([^)]*\)|\[[^\]]*\])?(?:\{[^{}]*\})?"
+)
+_LINK_IMAGE_TOKEN = (
+    rf"{_LINKED_IMAGE_TOKEN}"
+    r"|!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])?(?:\{[^{}]*\})?"
+    r"|\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])(?:\{[^{}]*\})?"
+    r"|<(?:(?:https?|mailto):[^>\s]+|[^<>\s@]+@[^<>\s@]+)>"
+    r"|(?:https?://|www\.)[^\s<>]+"
+    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+)
+_LINK_ONLY_LINE_RE = re.compile(
+    rf"^\s*(?:{_LINK_IMAGE_TOKEN})(?:\s+(?:{_LINK_IMAGE_TOKEN}))*\s*$"
+)
+_REFERENCE_DEFINITION_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*(?:<[^>]+>|\S+)")
+_SHORTCUT_LINK_TOKEN_RE = re.compile(r"(!?)\[([^\]]+)\](?:\{[^{}]*\})?")
+
+
+def _reference_label(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
+def _reference_labels_in_markdown(raw: bytes) -> set[str]:
+    """Collect document-wide reference labels, excluding fenced code."""
+    _front, body = split_front_matter(raw)
+    labels: set[str] = set()
+    in_fence = False
+    fence_char = None
+    fence_length = 0
+    for line in body.decode("utf-8").splitlines():
+        fence = _FENCE_LINE_RE.match(line.encode("utf-8"))
+        if in_fence:
+            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_length:
+                in_fence = False
+                fence_char = None
+            continue
+        if fence:
+            in_fence = True
+            fence_char = fence.group(1)[0]
+            fence_length = len(fence.group(1))
+            continue
+        match = _REFERENCE_DEFINITION_RE.match(line)
+        if match:
+            labels.add(_reference_label(match.group(1)))
+    return labels
+
+
+def _is_shortcut_link_only_line(text: str, reference_labels: set[str]) -> bool:
+    tokens = text.strip().split()
+    if not tokens:
+        return False
+    for token in tokens:
+        match = _SHORTCUT_LINK_TOKEN_RE.fullmatch(token)
+        if not match or (not match.group(1)
+                         and _reference_label(match.group(2)) not in reference_labels):
+            return False
+    return True
+
+
+def _is_paragraph_text_line(line: str, reference_labels: set[str] | None = None) -> bool:
+    """Whether one physical Markdown line can participate in a soft-break run."""
+    text = line.rstrip("\r\n")
+    if (not text.strip() or re.match(r"^\s{0,3}#(?:\s|$)", text)
+            or _THEMATIC_BREAK_LINE_RE.match(text)):
+        return False
+    if (_LIST_LINE_RE.match(text) or _FENCE_LINE_RE.match(text.encode("utf-8"))
+            or _IMAGE_LINE_RE.match(text) or _LINK_ONLY_LINE_RE.match(text)
+            or _REFERENCE_DEFINITION_RE.match(text)
+            or _is_shortcut_link_only_line(text, reference_labels or set())):
+        return False
+    # Markdown's two-space and backslash hard-break markers are meaningful
+    # content changes and must never be restored as a soft break.
+    if re.search(r" {2,}$", text):
+        return False
+    trailing_slashes = len(text) - len(text.rstrip("\\"))
+    if trailing_slashes % 2 == 1:
+        return False
+    return True
+
+
+def _paragraph_line_runs(lines: list[str], start: int,
+                         reference_labels: set[str] | None = None) -> list[list[int]]:
+    """Return contiguous eligible line indexes, with fenced code excluded."""
+    runs: list[list[int]] = []
+    current: list[int] = []
+    in_fence = False
+    fence_char = None
+    fence_length = 0
+    for index in range(start, len(lines)):
+        line = lines[index]
+        fence = _FENCE_LINE_RE.match(line.encode("utf-8"))
+        if in_fence:
+            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_length:
+                in_fence = False
+                fence_char = None
+            if current:
+                runs.append(current)
+                current = []
+            continue
+        if fence:
+            if current:
+                runs.append(current)
+                current = []
+            in_fence = True
+            fence_char = fence.group(1)[0]
+            fence_length = len(fence.group(1))
+            continue
+        if _is_paragraph_text_line(line, reference_labels):
+            current.append(index)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _restore_qmd_soft_break_lines(candidate_qmd: bytes, qmd: bytes) -> bytes:
+    """Restore equivalent imported paragraphs to their QMD physical lines."""
+    q_by_id = {slide_id: chunk for slide_id, _heading, chunk, _text
+               in _qmd_slide_sections(qmd)[1]}
+    candidate_prefix, candidate_sections = _qmd_slide_sections(candidate_qmd)
+    reference_labels = _reference_labels_in_markdown(qmd)
+    restored_sections = []
+    for slide_id, _heading, chunk, _text in candidate_sections:
+        source_chunk = q_by_id.get(slide_id)
+        if source_chunk is None:
+            restored_sections.append(chunk)
+            continue
+        candidate_lines = chunk.decode("utf-8").splitlines(keepends=True)
+        source_lines = source_chunk.decode("utf-8").splitlines(keepends=True)
+        candidate_runs = _paragraph_line_runs(candidate_lines, 1, reference_labels)
+        source_runs = _paragraph_line_runs(source_lines, 1, reference_labels)
+        used: set[int] = set()
+        replacements: dict[int, list[str]] = {}
+        for candidate_run in candidate_runs:
+            for candidate_index in candidate_run:
+                candidate_text = candidate_lines[candidate_index].rstrip("\r\n").encode("utf-8")
+                matches: list[tuple[int, int, list[int]]] = []
+                for source_run in source_runs:
+                    available: list[int] = []
+                    for source_index in source_run + [-1]:
+                        if source_index >= 0 and source_index not in used:
+                            available.append(source_index)
+                            continue
+                        if len(available) >= 2:
+                            for offset in range(len(available)):
+                                for length in range(len(available) - offset, 1, -1):
+                                    indexes = available[offset:offset + length]
+                                    joined = " ".join(
+                                        source_lines[item].rstrip("\r\n") for item in indexes
+                                    ).encode("utf-8")
+                                    if same_import_body_content(candidate_text, joined):
+                                        matches.append((length, indexes[0], indexes))
+                        available = []
+                if not matches:
+                    continue
+                _length, _first, selected = min(matches, key=lambda item: (-item[0], item[1]))
+                used.update(selected)
+                replacements[candidate_index] = [source_lines[index] for index in selected]
+        if replacements:
+            output: list[str] = []
+            for index, line in enumerate(candidate_lines):
+                output.extend(replacements.get(index, [line]))
+            restored_sections.append("".join(output).encode("utf-8"))
+        else:
+            restored_sections.append(chunk)
+    return candidate_prefix + b"".join(restored_sections)
 
 
 def _slide_image_signatures(assets_bytes: bytes, image_bytes: dict[str, bytes]) -> dict[str, list[dict]]:
@@ -2447,15 +2625,31 @@ def run_locked(qmd: Path, operation: list[str], render_stdout=None,
         importer = Path(__file__).resolve().parent / "import-pptx.py"
         if require_pptx_closed and pptx_lock.exists():
             raise PptxOpenForSyncError("paired PPTX is open")
-        command = [sys.executable, str(importer), "--pptx", operation[1],
-                   "--qmd", str(qmd), "--locked"]
-        if read_only_pptx:
-            command.append("--read-only-pptx")
-        if defer_render:
-            command.append("--defer-render")
-        if bypass_qmd_baseline_guard:
-            command.append("--bypass-qmd-baseline-guard")
-        return subprocess.call(command, stdout=render_stdout)
+        # Keep trial import transactions under a short system temp path. They
+        # create nested transaction journals; nesting beneath the project's
+        # .md-slide-tool/work path can exceed Windows MAX_PATH.
+        work_dir = Path(tempfile.gettempdir())
+        snapshot = Path(operation[1]).resolve(strict=True)
+        try:
+            candidate_qmd, _candidate_assets, _candidate_images = preflight_snapshot_import(
+                snapshot, qmd, work_dir,
+                bypass_qmd_baseline_guard=bypass_qmd_baseline_guard,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"import exited with status 1: {exc}") from exc
+        with tempfile.TemporaryDirectory(prefix="ic-", dir=work_dir) as temp_name:
+            candidate_path = Path(temp_name) / qmd.name
+            candidate_path.write_bytes(candidate_qmd)
+            command = [sys.executable, str(importer), "--pptx", str(snapshot),
+                       "--qmd", str(qmd), "--locked", "--candidate-qmd",
+                       str(candidate_path)]
+            if read_only_pptx:
+                command.append("--read-only-pptx")
+            if defer_render:
+                command.append("--defer-render")
+            if bypass_qmd_baseline_guard:
+                command.append("--bypass-qmd-baseline-guard")
+            return subprocess.call(command, stdout=render_stdout)
 
     if doc_id is None:
         # Keep bootstrap through reread, render, and paired-file commit. The

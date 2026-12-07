@@ -147,6 +147,18 @@ def _qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
     # changes, which is the safe fallback.
     return front, body
 
+
+def same_import_body_content(left: bytes, right: bytes) -> bool:
+    """Compare Markdown body fragments using the import soft-break rules."""
+    # Keep the comparison on the exact same AST normalization path as M5a.
+    # With no usable Pandoc, _qmd_import_content deliberately falls back to
+    # exact bytes; joining QMD soft-break lines before this call still permits
+    # the safe, formatting-only case without weakening that fallback.
+    empty_front_matter = b"---\n---\n"
+    return (_qmd_import_content(empty_front_matter + left)[1]
+            == _qmd_import_content(empty_front_matter + right)[1])
+
+
 def _strict_qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
     """Canonicalize QMD content; fingerprint generation requires Pandoc."""
     front, body = split_front_matter(raw)

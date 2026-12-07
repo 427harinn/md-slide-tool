@@ -384,3 +384,18 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Pandoc/Quarto-absent Dev Container `npm test`: available checks PASS — Python 155 total, 59 real-render integration tests skipped, 96 executed successfully; extension 16/16, 0 skipped. Skip reason: `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`. This run is not a full-suite pass.
 - Focused Pandoc-enabled watcher regressions: 5/5 PASS. `python -m py_compile`, TypeScript compile, VSIX 0.2.5 packaging, and `git diff --check`: PASS.
 - Independent Test / Review / Architecture: automated scope PASS. Windows VS Code Webview operation remains HUMAN_REQUIRED under H-M5B-01.
+
+### Issue #110: Preserve QMD soft line breaks in trial-import candidates
+
+- Unit tests for the shared preflight formatter: restore two QMD lines for an equivalent joined candidate line; retain changed candidate text; do not join across blank lines, headings, list items, fenced-code boundaries or their contents, image/link-only lines, or hard breaks; and restore multiple paragraphs independently. Also verify longest greedy match, no QMD line reuse, matching slide IDs only, and unchanged content on one-sided slides.
+- Use the existing Pandoc AST normalization for content equivalence, including its safe exact-content fallback when Pandoc is unavailable. Keep hard-break differences meaningful.
+- Integration tests: PPTX-selected conflict resolution preserves QMD formatting for unchanged text and PPTX content for edited text; regular PPTX import preserves paragraph breaks; exercise #109 merge PPTX proposals and buffer-diff candidates through `preflight_snapshot_import`.
+- Re-run #100 soft-break-only no-conflict coverage and #109 merged resolution regressions.
+- Run complete `npm test` with Pandoc available and unavailable. Report Python/extension totals and skip counts/reasons separately; a Pandoc-absent run that skips required render integrations is not a full-suite pass. Preserve existing render, DOCX, import, conflict and whole-resolution behavior.
+
+### Issue #110 execution record (2026-12-07)
+
+- Docker Dev Container, Pandoc / Quarto available: `npm test` PASS — Python 170/170, extension 16/16, skip 0 (357.979 seconds). This includes the 4 Issue #110 real-render integrations.
+- Docker Dev Container, Pandoc / Quarto hidden from PATH: available checks PASS — Python 170 total, 107 passed, 63 skipped; extension 16/16, 0 skipped. All 63 skips are real-render integrations, reason: `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`. This is not a full-suite pass.
+- Formatter focused cases: 17/17 PASS. #110 focused import/conflict/merge/buffer-diff integrations: 4/4 PASS. The extension remains version 0.2.5; no version bump was needed.
+- `py_compile`, `git diff --check`, independent Review / Test / Architecture: PASS. No Windows VS Code UI change was made.

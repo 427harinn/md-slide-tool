@@ -280,3 +280,13 @@ Required evidence: watcher integration tests for blocked-state stability and buf
 `buffer-diff.json` keeps the required conflict-shaped `slides` array (`slideId`, `heading`, `qmdText`, `pptxText`, `kind`) plus only `diffId`, `detectedAt`, `relativePath`, `bufferUpdatedAt`, `bufferHash`, and `pptxFingerprint`. It does not persist another full copy of QMD/PPTX section maps or their prefixes. The extension verifies `bufferHash`, locates section ranges by their stable `slide-id` in the live buffer, and builds one WorkspaceEdit from only the selected slide text. Front matter and untouched slide sections come directly from the verified live buffer.
 
 When the watcher observes a stable PPTX fingerprint different from a saved buffer-diff episode, it deletes that episode. The decision cannot become active again if PPTX bytes later return to the earlier fingerprint. A PPTX choice advances the checkpoint only after a full candidate import comparison of QMD content, assets, and referenced image bytes.
+
+## M5c: QMD段落改行を使った試行 import 候補の整形（Issue #110）
+
+すべての試行 import 候補は `preflight_snapshot_import` を通る。通常 import、競合の `pptxText` と PPTX 選択、#109 の結合案に使う PPTX 本文、buffer-diff の候補を組み立てる共通地点で、返却前に現在の QMD と候補 QMD を整形する。スライドは既存の `slide-id` で対応付け、見出しと front matter は変更しない。片側だけにあるスライドはそのままにする。
+
+整形対象はスライド本文の通常段落行だけ。候補の1行を、QMD側の同一スライド内にある未使用の連続した本文行（2行以上）を半角スペースで連結した値と比較する。比較基準は M5a と同じ Pandoc AST 正規化で、段落の `SoftBreak` と `Space` を同一視する。Pandoc が使えない場合も、既存比較ヘルパーの安全な完全一致 fallback を保つ。候補行ごとに QMD を先頭から探索し、最長一致を採用する。同じ長さなら先に現れる QMD 行列を採り、一度採用した QMD 行は再利用しない。
+
+空行、見出し、リスト項目、コードフェンスと内部、画像またはリンクだけの行は連結範囲を区切る。末尾2スペースまたはバックスラッシュによるハード改行も対象外で、内容差として扱う。内容が異なる候補行は PPTX 側のまま残る。整形後に QMD と完全一致した候補は、既存の内容再チェックにより `in_sync` へ収束させる。特別な収束処理は追加しない。
+
+必須検証は、2行復元、変更行の維持、構造境界とハード改行、複数段落、貪欲な最長一致と非再利用、および slide-id 対応を含む formatter 単体テストとする。実レンダー統合では PPTX 選択の競合解決と通常 import を通し、同じ段落の改行を QMD から保ちながら編集行は PPTX の内容にする。#100 の改行だけの差による非競合、#109 の結合、buffer-diff、render / docx 回帰を維持する。Pandoc あり・なしの全 `npm test` 結果を個別に記録し、skip があれば理由と件数を示す。

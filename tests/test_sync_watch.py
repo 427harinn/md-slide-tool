@@ -23,6 +23,7 @@ from m3_checkpoint import (checkpoint_bytes, compare_checkpoint, fingerprint_pat
 from m3_core import qmd_body_sha256, split_front_matter, write_custom_properties, read_custom_properties
 from m3_entry import (
     StableJudgment, _qmd_import_content, preflight_snapshot_import,
+    _paragraph_line_runs, _restore_qmd_soft_break_lines,
     read_fresh_vscode_document, normalized_assets_bytes, recheck_conflict_content,
     build_conflict_slides, _merge_conflict_lines, _compose_conflict_choice, atomic_write_json, sync_state_dir,
     retire_stale_buffer_diff_state, validate_conflict_whole_resolution, validate_conflict_resolution,
@@ -66,6 +67,193 @@ class QmdImportContentTests(unittest.TestCase):
     @staticmethod
     def _qmd(body):
         return b"---\ntitle: Deck\n---\n\n" + body.encode("utf-8")
+
+    @staticmethod
+    def _slide(slide_id, body):
+        return f'## Slide {{slide-id="slide-{slide_id}"}}\n{body}'
+
+    def test_trial_import_restores_equivalent_line_and_preserves_changed_line_per_paragraph(self):
+        slide_id = "00000000-0000-0000-0000-000000000001"
+        qmd = self._qmd(self._slide(
+            slide_id,
+            "First source line.\nSecond source line.\n\nStable text.\nAnother source line.\n",
+        ))
+        candidate = self._qmd(self._slide(
+            slide_id,
+            "First source line. Second source line.\n\nStable text.\nPPTX changed line.\n",
+        ))
+
+        restored = _restore_qmd_soft_break_lines(candidate, qmd)
+
+        self.assertEqual(restored, self._qmd(self._slide(
+            slide_id,
+            "First source line.\nSecond source line.\n\nStable text.\nPPTX changed line.\n",
+        )))
+
+    def test_trial_import_does_not_match_across_structure_or_non_paragraph_lines(self):
+        slide_id = "00000000-0000-0000-0000-000000000002"
+        source_body = (
+            "alpha\n\nbeta\n"
+            "gamma\n### Heading\ndelta\n"
+            "epsilon\n- list item\nzeta\n"
+            "eta\n```text\ninside code\n```\ntheta\n"
+            "iota\n![image](image.png)\nkappa\n"
+            "lambda\n[link](https://example.test)\nmu\n"
+        )
+        candidate_body = (
+            "alpha beta\n"
+            "gamma Heading delta\n"
+            "epsilon list item zeta\n"
+            "eta inside code theta\n"
+            "iota image kappa\n"
+            "lambda link mu\n"
+        )
+        source = self._qmd(self._slide(slide_id, source_body))
+        candidate = self._qmd(self._slide(slide_id, candidate_body))
+
+        self.assertEqual(_restore_qmd_soft_break_lines(candidate, source), candidate)
+
+    def test_thematic_break_rows_delimit_paragraph_runs(self):
+        for marker in ("---", "***", "___"):
+            with self.subTest(marker=marker):
+                self.assertEqual(
+                    _paragraph_line_runs(["before\n", marker + "\n", "after\n"], 0),
+                    [[0], [2]],
+                )
+
+    def test_trial_import_restores_a_matching_row_inside_multiline_candidate_paragraph(self):
+        slide_id = "00000000-0000-0000-0000-000000000007"
+        source = self._qmd(self._slide(
+            slide_id,
+            "first source row\nsecond source row\nPPTX changed row\n",
+        ))
+        candidate = self._qmd(self._slide(
+            slide_id,
+            "first source row second source row\nPPTX changed row\n",
+        ))
+
+        restored = _restore_qmd_soft_break_lines(candidate, source)
+
+        self.assertEqual(restored, self._qmd(self._slide(
+            slide_id,
+            "first source row\nsecond source row\nPPTX changed row\n",
+        )))
+
+    def test_trial_import_treats_reference_links_images_and_autolinks_as_boundaries(self):
+        slide_id = "00000000-0000-0000-0000-000000000008"
+        source = self._qmd(self._slide(
+            slide_id,
+            "before image\n![alt][pic]\nafter image\n"
+            "before link\n[label][ref]\nafter link\n"
+            "before linked image\n[![linked alt](image.png)](https://example.test)\nafter linked image\n"
+            "before url\n<https://example.test>\nafter url\n"
+            "\n[pic]: image.png\n[ref]: https://example.test\n",
+        ))
+        candidate = self._qmd(self._slide(
+            slide_id,
+            "before image ![alt][pic] after image\n"
+            "before link [label][ref] after link\n"
+            "before linked image [![linked alt](image.png)](https://example.test) after linked image\n"
+            "before url <https://example.test> after url\n"
+            "\n[pic]: image.png\n[ref]: https://example.test\n",
+        ))
+
+        self.assertEqual(_restore_qmd_soft_break_lines(candidate, source), candidate)
+
+    def test_trial_import_keeps_unresolved_bracket_text_eligible_but_excludes_shortcut_links(self):
+        slide_id = "00000000-0000-0000-0000-000000000009"
+        unresolved_source = self._qmd(self._slide(
+            slide_id, "before\n[label]\nafter\n",
+        ))
+        unresolved_candidate = self._qmd(self._slide(
+            slide_id, "before [label] after\n",
+        ))
+        self.assertEqual(
+            _restore_qmd_soft_break_lines(unresolved_candidate, unresolved_source),
+            self._qmd(self._slide(slide_id, "before\n[label]\nafter\n")),
+        )
+
+        linked_source = self._qmd(self._slide(
+            slide_id, "before\n[label]\nafter\n\n[label]: https://example.test\n",
+        ))
+        linked_candidate = self._qmd(self._slide(
+            slide_id, "before [label] after\n\n[label]: https://example.test\n",
+        ))
+        self.assertEqual(_restore_qmd_soft_break_lines(linked_candidate, linked_source),
+                         linked_candidate)
+
+    def test_trial_import_uses_document_reference_definitions_outside_the_slide(self):
+        first_id = "00000000-0000-0000-0000-000000000010"
+        second_id = "00000000-0000-0000-0000-000000000011"
+        source = self._qmd(
+            self._slide(first_id, "before\n[label]\nafter\n")
+            + self._slide(second_id, "[label]: https://example.test\n")
+        )
+        candidate = self._qmd(
+            self._slide(first_id, "before [label] after\n")
+            + self._slide(second_id, "[label]: https://example.test\n")
+        )
+
+        self.assertEqual(_restore_qmd_soft_break_lines(candidate, source), candidate)
+
+    def test_trial_import_does_not_resolve_reference_definitions_inside_fences(self):
+        slide_id = "00000000-0000-0000-0000-000000000012"
+        source = self._qmd(self._slide(
+            slide_id,
+            "before\n[label]\nafter\n\n```markdown\n[label]: https://example.test\n```\n",
+        ))
+        candidate = self._qmd(self._slide(
+            slide_id,
+            "before [label] after\n\n```markdown\n[label]: https://example.test\n```\n",
+        ))
+
+        self.assertEqual(_restore_qmd_soft_break_lines(candidate, source), self._qmd(self._slide(
+            slide_id,
+            "before\n[label]\nafter\n\n```markdown\n[label]: https://example.test\n```\n",
+        )))
+
+    def test_trial_import_does_not_restore_hard_breaks(self):
+        slide_id = "00000000-0000-0000-0000-000000000003"
+        for source_body in ("one  \ntwo\n", "one\\\ntwo\n"):
+            with self.subTest(source_body=source_body):
+                source = self._qmd(self._slide(slide_id, source_body))
+                candidate = self._qmd(self._slide(slide_id, "one two\n"))
+                self.assertEqual(_restore_qmd_soft_break_lines(candidate, source), candidate)
+
+    def test_trial_import_greedily_uses_longest_run_without_reusing_source_lines(self):
+        slide_id = "00000000-0000-0000-0000-000000000004"
+        source = self._qmd(self._slide(
+            slide_id,
+            "alpha\nbeta\ngamma\n\nalpha\nbeta\n",
+        ))
+        candidate = self._qmd(self._slide(
+            slide_id,
+            "alpha beta gamma\nalpha beta\nalpha beta\n",
+        ))
+
+        restored = _restore_qmd_soft_break_lines(candidate, source)
+
+        self.assertEqual(restored, self._qmd(self._slide(
+            slide_id,
+            "alpha\nbeta\ngamma\nalpha\nbeta\nalpha beta\n",
+        )))
+
+    def test_trial_import_only_matches_body_in_slides_with_same_id(self):
+        qmd = self._qmd(
+            self._slide("00000000-0000-0000-0000-000000000005", "source\nlines\n")
+            + self._slide("00000000-0000-0000-0000-000000000006", "other\nsource\n")
+        )
+        candidate = self._qmd(
+            self._slide("00000000-0000-0000-0000-000000000005", "source lines\n")
+            + self._slide("00000000-0000-0000-0000-000000000099", "other source\n")
+        )
+
+        restored = _restore_qmd_soft_break_lines(candidate, qmd)
+
+        self.assertEqual(restored, self._qmd(
+            self._slide("00000000-0000-0000-0000-000000000005", "source\nlines\n")
+            + self._slide("00000000-0000-0000-0000-000000000099", "other source\n")
+        ))
 
     def test_import_equivalence_does_not_erase_inline_code_differences(self):
         source = self._qmd("Literal code: `value.`\n")
@@ -599,6 +787,13 @@ class SyncRenderIntegrationTests(unittest.TestCase):
             self.qmd.read_text(encoding="utf-8")
             + ("\nOriginal\nbody: [literal] (text), with punctuation!\n\n"
                if self._testMethodName == "test_softbreak_roundtrip_stays_in_sync_and_real_edit_is_detected"
+               else "\nOriginal\nsoftbreak lines remain\n\nQMD original\n\nPPTX original\n\n"
+               if self._testMethodName in {
+                   "test_watch_sync_imports_pptx_edit_preserving_qmd_softbreak",
+                   "test_conflict_pptx_resolution_preserves_qmd_softbreak_and_pptx_edit",
+                   "test_merged_conflict_proposal_keeps_restored_pptx_softbreaks",
+                   "test_buffer_diff_candidate_preserves_qmd_softbreaks",
+               }
                else "\nOriginal body: [literal] (text), with punctuation!\n\n")
             + "![Original caption: (literal), yes!](picture.png)\n",
             encoding="utf-8",
@@ -745,19 +940,24 @@ prs.save(path)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def _save_pptx_body(self, text):
+    def _save_pptx_body(self, text, *, unbulleted=False):
         script = """
 from pptx import Presentation
 import sys
-path, text = sys.argv[1:]
+path, text, unbulleted = sys.argv[1:]
 prs = Presentation(path)
 body = next(shape for slide in prs.slides for shape in slide.shapes
             if shape.is_placeholder and int(shape.placeholder_format.type) == 7)
 body.text = text
+if unbulleted == "1":
+    from pptx.oxml import parse_xml
+    from pptx.oxml.ns import nsdecls
+    for paragraph in body.text_frame.paragraphs:
+        paragraph._p.get_or_add_pPr().append(parse_xml(f"<a:buNone {nsdecls('a')}/>"))
 prs.save(path)
 """
         result = subprocess.run(
-            [sys.executable, "-c", script, str(self.pptx), text],
+            [sys.executable, "-c", script, str(self.pptx), text, "1" if unbulleted else "0"],
             text=True, capture_output=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1143,6 +1343,84 @@ prs.save(path)
         self._next_type("sync_succeeded")
         self._assert_status("in_sync")
         self.assertIn("title: Updated deck", self.qmd.read_text(encoding="utf-8"))
+
+    def test_watch_sync_imports_pptx_edit_preserving_qmd_softbreak(self):
+        self._save_pptx_body(
+            "Original softbreak lines remain\nQMD original\nPPTX added line",
+            unbulleted=True,
+        )
+        changed = self._next("pptx_changed")
+        self.assertEqual(changed["judgment"], "pptx_changed")
+        self.assertEqual(self._next_type("sync_started")["phase"], "import")
+        self._next_type("sync_succeeded")
+        self._next("in_sync")
+
+        imported = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Original\nsoftbreak lines remain", imported)
+        self.assertIn("PPTX added line", imported)
+
+    def _create_softbreak_conflict(self):
+        document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
+        lock_path = self.project / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(
+                self.qmd.read_text(encoding="utf-8").replace(
+                    "QMD original", "QMD side edit",
+                ),
+                encoding="utf-8",
+            )
+            self._save_pptx_body(
+                "Original softbreak lines remain\nQMD original\nPPTX side edit",
+                unbulleted=True,
+            )
+        self._next_type("sync_conflict")
+        conflict = json.loads((self.project / ".md-slide-tool" / "conflict.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(len(conflict["slides"]), 1)
+        return conflict, conflict["slides"][0]
+
+    def test_conflict_pptx_resolution_preserves_qmd_softbreak_and_pptx_edit(self):
+        conflict, slide = self._create_softbreak_conflict()
+        pptx_text = "\n".join(slide["pptxText"])
+        self.assertIn("Original\nsoftbreak lines remain", pptx_text)
+        self.assertIn("PPTX side edit", pptx_text)
+
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide["slideId"]: "pptx"},
+        }), encoding="utf-8")
+        self._next_type("sync_conflict_resolved")
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+
+        resolved = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Original\nsoftbreak lines remain", resolved)
+        self.assertIn("PPTX side edit", resolved)
+        self.assertNotIn("QMD side edit", resolved)
+
+    def test_merged_conflict_proposal_keeps_restored_pptx_softbreaks(self):
+        conflict, slide = self._create_softbreak_conflict()
+        merged = slide["mergedText"]
+        self.assertIn("Original\nsoftbreak lines remain", merged)
+        self.assertIn("PPTX side edit", merged)
+        self.assertIn("QMD side edit", merged)
+
+        (self.project / ".md-slide-tool" / "conflict-resolution.json").write_text(json.dumps({
+            "conflictId": conflict["conflictId"],
+            "resolvedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "choices": {slide["slideId"]: "merged"},
+            "mergedTexts": {slide["slideId"]: merged},
+        }), encoding="utf-8")
+        self._next_type("sync_conflict_resolved")
+        self.assertEqual(self._next_type("sync_started")["phase"], "render")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        resolved = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Original\nsoftbreak lines remain", resolved)
+        self.assertIn("PPTX side edit", resolved)
+        self.assertIn("QMD side edit", resolved)
 
     def test_conflict_recheck_retries_if_referenced_image_changes_during_trial_import(self):
         marker = self.project / ".md-slide-tool" / "sync-paused"
@@ -1945,6 +2223,35 @@ prs.save(path)
         self._next("in_sync")
         self.assertIn("Buffer body chosen.", self.qmd.read_text(encoding="utf-8"))
         self.assertNotEqual(self.checkpoint.read_bytes(), checkpoint_before)
+
+    def test_buffer_diff_candidate_preserves_qmd_softbreaks(self):
+        self._write_vscode_state(dirty=True)
+        self._save_pptx_body(
+            "Original softbreak lines remain\nQMD original\nPPTX buffer candidate",
+            unbulleted=True,
+        )
+        self._next_type("sync_blocked")
+        state_dir = self.project / ".md-slide-tool"
+        deadline = time.time() + 4
+        while not (state_dir / "sync-state.json").exists() and time.time() < deadline:
+            time.sleep(0.02)
+        sync_state = json.loads((state_dir / "sync-state.json").read_text(encoding="utf-8"))
+        buffer_text = self.qmd.read_text(encoding="utf-8").replace(
+            "QMD original", "Unsaved buffer text",
+        )
+        atomic_write_json(state_dir / "vscode-buffer.json", {
+            "relativePath": self.qmd.name,
+            "text": buffer_text,
+            "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "pptxFingerprint": sync_state["pptxFingerprint"],
+        }, "vscode-buffer")
+        self._next_type("sync_buffer_diff_ready")
+
+        diff = json.loads((state_dir / "buffer-diff.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(diff["slides"]), 1)
+        pptx_text = "\n".join(diff["slides"][0]["pptxText"])
+        self.assertIn("Original\nsoftbreak lines remain", pptx_text)
+        self.assertIn("PPTX buffer candidate", pptx_text)
 
     def test_buffer_diff_pptx_choice_advances_only_after_full_import_match(self):
         state_path = self._write_vscode_state(dirty=True)

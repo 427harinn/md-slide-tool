@@ -223,9 +223,20 @@ class M3LockTests(unittest.TestCase):
             project = Path(temp)
             qmd = project / "deck.qmd"
             qmd.write_text("---\ntitle: Deck\n---\n", encoding="utf-8")
+            pptx = project / "deck.pptx"
+            pptx.write_bytes(b"PPTX snapshot")
             doc_id = "document-123e4567-e89b-42d3-a456-426614174000"
             (project / "deck.assets.json").write_text(json.dumps({"schemaVersion": 2, "documentId": doc_id, "slideSize": None, "elements": []}), encoding="utf-8")
             called = []
+            preflight_called = []
+
+            def fake_preflight(snapshot, source_qmd, _work_dir, **_kwargs):
+                preflight_called.append((snapshot, source_qmd))
+                lock = project / ".md-slide-tool" / "locks" / "document" / doc_id / "owner.lock"
+                with self.assertRaises(DocumentBusy):
+                    with _atomic_lock(lock):
+                        pass
+                return qmd.read_bytes(), b'{"elements":[]}', {}
 
             def fake_import(command, **_kwargs):
                 called.append(command)
@@ -235,8 +246,10 @@ class M3LockTests(unittest.TestCase):
                         pass
                 return 0
 
-            with patch.object(m3_entry.subprocess, "call", fake_import):
+            with patch.object(m3_entry, "preflight_snapshot_import", fake_preflight), \
+                 patch.object(m3_entry.subprocess, "call", fake_import):
                 self.assertEqual(m3_entry.run_locked(qmd, ["import", str(project / "deck.pptx")]), 0)
+            self.assertEqual(preflight_called, [(pptx, qmd)])
             self.assertEqual(len(called), 1)
 
 
