@@ -368,3 +368,12 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Focused host extension tests: PASS 14/14. Focused host `test_sync_watch.py`: 15 executed, 55 integration tests skipped for missing Quarto/Bash/Pandoc.
 - Python compile, VSIX packaging at 0.2.4, `git diff --check`: PASS. Independent code review and architecture gates: PASS after requiring empty slide diffs for whole-QMD resolution and correcting stale VSIX documentation.
 - Windows VS Code / PowerPoint panel interaction: HUMAN_REQUIRED under H-M5B-01, including the new no-diff reason and QMD whole-resolution path.
+
+### Issue #109: Three-way merged conflict resolution
+
+- Verify the exact line-based merge cases: QMD-only change, PPTX-only change, identical change, non-overlapping changes, different replacements in the same region (markers), same-location independent insertions ordered QMD then PPTX without markers, and one-sided heading change.
+- Verify baseline bytes match synchronized QMD after render, import, applied resolution and direct checkpoint advancement; baseline uses `.md-slide-tool/checkpoints/<document-id>.baseline.qmd`, and checkpoint JSON remains unchanged in shape.
+- Verify absent baseline and missing baseline slide fall back to QMD `mergedText`; exercise merged resolution in this fallback case.
+- In watcher integration, apply an edited `mergedTexts` payload and assert QMD contains the edited body, assets follow QMD selection, and synchronization reaches `in_sync`. Reject missing `mergedTexts`, extra keys and conflict-marker lines while preserving conflict and synchronized bytes.
+- In extension tests, select the merge radio and confirm the textarea starts with `mergedText`, Apply payload contains the edited `mergedTexts`, and marker lines disable Apply with an explanatory message. Compile and package extension 0.2.5; confirm the Dev Container VSIX filename.
+- Run full `npm test` with Pandoc present and absent. Report Python and extension totals, skips and causes separately; required integration tests skipped in the absent run means it is not a full-suite pass. Preserve #108 whole-QMD resolution, existing QMD/PPTX per-slide selection, M1–M5 and DOCX regressions.

@@ -118,10 +118,10 @@ cd extensions/vscode
 npm install
 npm run check
 npx @vscode/vsce package
-code --install-extension md-slide-sync-0.2.4.vsix
+code --install-extension md-slide-sync-0.2.5.vsix
 ```
 
-生成した `extensions/vscode/md-slide-sync-0.2.4.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
+生成した `extensions/vscode/md-slide-sync-0.2.5.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
 
 ## 両側変更時の扱い
 
@@ -221,17 +221,20 @@ M5a の再判定後も `conflict` のまま残った場合、watcher は既存 Q
       "heading": "QMD 側の見出し（なければ PPTX 側）",
       "qmdText": ["QMD側の行"],
       "pptxText": ["PPTX側の行"],
+      "mergedText": "## 見出し\n結合案",
       "kind": "text"
     }
   ]
 }
 ```
 
-`qmdText` / `pptxText` は見出し行と本文行の配列で、片側にだけあるスライドはもう一方を空配列にする。画像は slide-id / element-id ごとの画像バイトハッシュで比較し、画像自体は保存・表示せず `kind: "image"` またはテキストと画像の両方が異なる `kind: "both"` で示す。安全な試行取り込みに失敗して比較元が得られない場合も競合を記録し、`slides: []` として選択 UI を無効にする。
+`qmdText` / `pptxText` は見出し行と本文行の配列で、片側にだけあるスライドはもう一方を空配列にする。`mergedText` はベースラインを祖先とする行単位の3方向マージ案である。片側だけの変更と同一変更は採用し、同じ位置に異なる行を挿入しただけなら QMD 側、PPTX 側の順に並べる。それ以外の重複変更には `<<<<<<< QMD` / `=======` / `>>>>>>> PPTX` を置き、利用者が編集欄で解決してから適用する。見出しも通常の行としてマージする。ベースラインまたは対象スライドがない場合は QMD 行を案として使う。画像は slide-id / element-id ごとの画像バイトハッシュで比較し、画像自体は保存・表示せず `kind: "image"` またはテキストと画像の両方が異なる `kind: "both"` で示す。安全な試行取り込みに失敗して比較元が得られない場合も競合を記録し、`slides: []` として選択 UI を無効にする。
+
+3方向マージの祖先は `.md-slide-tool/checkpoints/<document-id>.baseline.qmd` に同期済み QMD のバイト列そのままで保存する。render、import、競合解決適用、snapshot / content checkpoint 前進で checkpoint と同じ transaction 境界に保存する。既存の checkpoint JSON 形式は変えない。
 
 VS Code 拡張は既存の5秒ポーリングで conflict.json を読み、`conflictId` ごとに一度だけ「差分を見る」「後で」を通知する。「差分を見る」では QMD 側を先に表示し、競合したスライドごとに QMD / PPTX の採用を選ぶ。選択の初期値は QMD。パネルを閉じるだけではファイルを書かない。
 
-「解決を適用」を押した場合だけ、拡張は `.md-slide-tool/conflict-resolution.json` を原子的に作る。
+「結合する」を選ぶと編集欄に `mergedText` が入り、編集できる。`<<<<<<<` で始まる行または `>>>>>>>` で始まる行が残る間は適用できず、理由を表示する。「解決を適用」を押した場合だけ、拡張は `.md-slide-tool/conflict-resolution.json` を原子的に作る。
 
 ```json
 {
@@ -239,10 +242,14 @@ VS Code 拡張は既存の5秒ポーリングで conflict.json を読み、`conf
   "resolvedAt": "<ISO 8601 UTC>",
   "choices": {
     "slide-<uuid>": "qmd",
-    "slide-<uuid>": "pptx"
-  }
+    "slide-<uuid>": "pptx",
+    "slide-<uuid>": "merged"
+  },
+  "mergedTexts": { "slide-<uuid>": "## 見出し\n編集済み結合本文" }
 }
 ```
+
+`mergedTexts` のキー集合は `choices` で `merged` を選んだ slide-id 集合と一致し、値は文字列で unresolved marker 行を含まない。古い形式の解決ファイルは merged 選択がなければ引き続き有効。`merged` のスライド本文は入力された文字列を使い、画像・assets は `qmd` 選択と同じ扱いにする。
 
 watcher は現在の `conflictId` と一致する選択だけを受け入れる。選んだ側の QMD セクションと assets / 参照画像を組み立て、M3 の回復可能 transaction 内で QMD、assets、checkpoint、pending-render marker、競合ファイルを更新する。適用前の読み取り・検証・transaction が失敗した場合は同期ファイルと checkpoint を変えず、`sync_failed`（`phase: "conflict_resolution"`）を出して競合を残す。適用できたら `sync_conflict_resolved` を出す。
 

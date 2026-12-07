@@ -578,3 +578,24 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-108-05:** Complete test suites pass with Pandoc available and unavailable. Report totals and skip counts/reasons separately; a Pandoc-absent run that skips required real-render integration tests is not a full-suite pass.
   - Verification: full `npm test` in both environments.
   - Status: PARTIAL — Pandoc-present full suite passed (Python 145/145, extension 14/14, 0 skips). Pandoc-absent suite ran 145 Python tests with 55 real-render integration skips and passed extension 14/14; because required integration tests were skipped, the Pandoc-absent run is not a full-suite pass.
+
+## Issue #109: Three-way merged conflict resolution
+
+- **AC-109-01:** Every render, import, applied conflict resolution, and other checkpoint-advance path stores the exact synchronized QMD bytes at `.md-slide-tool/checkpoints/<document-id>.baseline.qmd` in the same safe commit boundary; checkpoint JSON schema remains unchanged.
+  - Verification: automated render/import/conflict-resolution and checkpoint-advance tests compare baseline bytes with synchronized QMD bytes.
+  - Status: UNVERIFIED — baseline assertions were added to real-render watcher coverage, but the Pandoc-enabled integration suite has not run in this environment.
+- **AC-109-02:** Conflict slides include `mergedText`, computed by line-based three-way merge from baseline, current QMD and trial-import PPTX text, including headings. One-sided and identical changes are adopted; distinct pure insertions at the same location are ordered QMD then PPTX without markers; other overlapping changes use the specified QMD/PPTX conflict markers. Missing baseline/slide falls back to QMD text.
+  - Verification: deterministic unit coverage for every specified merge case and baseline fallback.
+  - Status: PASS for deterministic unit coverage — all seven merge cases and missing-baseline / missing-slide fallback cases pass in `ConflictDiffTests`.
+- **AC-109-03:** `conflict-resolution.json` accepts `choices` values `qmd`, `pptx`, and `merged`. The `mergedTexts` key set exactly matches merged choices, each value is text without lines beginning `<<<<<<<` or `>>>>>>>`, and invalid requests preserve the conflict without modifying synchronized files. Legacy resolutions without `mergedTexts` remain valid when no slide selects merged.
+  - Verification: integration tests for valid merged application and missing/extra/marker-bearing payload rejection.
+  - Status: UNVERIFIED — protocol/compose and lock revalidation unit tests pass; watcher tests for valid merged application, fallback application, and invalid requests preserving a live conflict are added but not run because Docker is unavailable.
+- **AC-109-04:** The VS Code panel adds an editable third “結合する” choice initialized from `mergedText`; merged text is sent in `mergedTexts`. Marker-bearing text prevents Apply and shows a clear reason. Merged slides use QMD asset handling. Existing choices and #108 whole-document resolution keep working.
+  - Verification: extension unit tests, TypeScript check and VSIX packaging; Windows VS Code interaction remains HUMAN_REQUIRED.
+  - Status: HUMAN_REQUIRED — extension tests 16/16, TypeScript compilation and VSIX packaging pass; actual Windows VS Code Webview interaction remains pending under H-M5B-01.
+- **AC-109-05:** Extension metadata and `scripts/devcontainer-setup.sh` use version/VSIX name 0.2.5, and `docs/M4_SYNC_ENGINE.md`, `.ai/TASKS.md`, and `.ai/TEST_PLAN.md` document the feature.
+  - Verification: source/package checks and documentation review.
+  - Status: PASS — package metadata and setup filename use 0.2.5; VSIX packaging succeeded and the required docs are updated.
+- **AC-109-06:** All automated suites pass with Pandoc available and unavailable; report Python and extension totals plus skip counts/reasons independently. A Pandoc-absent run that skips required integration tests is not a full-suite pass. Existing slide-level choices, #108 whole-document resolution, render, DOCX, M1–M5 regressions remain intact.
+  - Verification: full `npm test` in both environments and independent Test / Review / Architecture gates.
+  - Status: UNVERIFIED — host Pandoc-absent run passed 36 Python tests, skipped 58 integration tests because Quarto/Bash/Pandoc are absent, and passed extension 16/16. This is not a full-suite pass. Pandoc-present Dev Container run is blocked by Docker daemon access denial.

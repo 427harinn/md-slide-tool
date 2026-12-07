@@ -224,6 +224,11 @@ function conflictHtml(conflict: ConflictRecord, title = "競合の差分"): stri
       <fieldset><legend>このスライドで採用する内容</legend>
         <label><input type="radio" name="${escapeHtml(slide.slideId)}" value="qmd" checked> QMD を採用する</label>
         <label><input type="radio" name="${escapeHtml(slide.slideId)}" value="pptx"> PPTX を採用する</label>
+        <label><input type="radio" name="${escapeHtml(slide.slideId)}" value="merged"> 結合する</label>
+        <div class="merged-editor" hidden><label>結合案を編集
+          <textarea class="merged-text">${escapeHtml(slide.mergedText ?? slide.qmdText.join("\n"))}</textarea></label>
+          <p class="marker-warning" hidden>未解決マーカー（&lt;&lt;&lt;&lt;&lt;&lt;&lt; / &gt;&gt;&gt;&gt;&gt;&gt;&gt;）を削除してください。</p>
+        </div>
       </fieldset></section>`;
   }).join("\n");
   const noDiff = conflict.slides.length === 0
@@ -236,12 +241,14 @@ function conflictHtml(conflict: ConflictRecord, title = "競合の差分"): stri
       .slide-id{opacity:.7;font-size:.85em}.sides{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
       pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--vscode-textCodeBlock-background);padding:.8rem;min-height:2rem}
       fieldset{display:flex;gap:1.5rem;flex-wrap:wrap;border:0;padding:1rem 0 0}
+      .merged-editor{flex-basis:100%}.merged-text{box-sizing:border-box;width:100%;min-height:12rem;font:inherit}
+      .marker-warning{color:var(--vscode-editorError-foreground)}
       .image-diff{font-weight:600;color:var(--vscode-editorWarning-foreground)}
       .conflict-reason{white-space:pre-wrap;border-left:3px solid var(--vscode-editorError-foreground);padding:.75rem;background:var(--vscode-textCodeBlock-background)}
       button{padding:.5rem 1rem}.actions{position:sticky;bottom:0;background:var(--vscode-editor-background);padding:1rem 0}
     </style></head><body><h1>${escapeHtml(title)}</h1>
     <p>${conflict.slides.length
-      ? "QMD を基準に表示しています。各スライドで採用する側を選んでください。"
+      ? "QMD を基準に表示しています。各スライドで採用方法を選び、結合案は必要に応じて編集してください。"
       : "スライド単位の差分を作れないため、失敗理由を表示しています。"}</p>${noDiff}${cards}
     <div class="actions">${conflict.slides.length
       ? '<button id="apply">解決を適用</button>'
@@ -249,13 +256,37 @@ function conflictHtml(conflict: ConflictRecord, title = "競合の差分"): stri
     <span id="status" role="status"></span></div><script nonce="${nonce}">
       const vscode = acquireVsCodeApi();
       const apply = document.getElementById('apply');
+      const refresh = (slide) => {
+        const merged = slide.querySelector('input[value="merged"]:checked');
+        const editor = slide.querySelector('.merged-editor');
+        const warning = slide.querySelector('.marker-warning');
+        const text = slide.querySelector('.merged-text').value;
+        const hasMarker = text.split(/\\r?\\n/).some(line => /^(<<<<<<<|>>>>>>>)/.test(line));
+        editor.hidden = !merged;
+        warning.hidden = !merged || !hasMarker;
+        if (merged && hasMarker) apply.disabled = true;
+        else apply.disabled = [...document.querySelectorAll('.slide')].some(item => {
+          const selected = item.querySelector('input[value="merged"]:checked');
+          const value = item.querySelector('.merged-text').value;
+          return selected && value.split(/\\r?\\n/).some(line => /^(<<<<<<<|>>>>>>>)/.test(line));
+        });
+      };
+      document.querySelectorAll('.slide').forEach(slide => {
+        slide.querySelectorAll('input[type="radio"]').forEach(input => input.addEventListener('change', () => refresh(slide)));
+        slide.querySelector('.merged-text').addEventListener('input', () => refresh(slide));
+        refresh(slide);
+      });
       if (apply) apply.addEventListener('click', () => {
         const choices = {};
+        const mergedTexts = {};
         document.querySelectorAll('.slide').forEach(slide => {
           const selected = slide.querySelector('input:checked');
-          if (selected) choices[slide.dataset.slideId] = selected.value;
+          if (selected) {
+            choices[slide.dataset.slideId] = selected.value;
+            if (selected.value === 'merged') mergedTexts[slide.dataset.slideId] = slide.querySelector('.merged-text').value;
+          }
         });
-        vscode.postMessage({ type: 'apply', choices });
+        vscode.postMessage({ type: 'apply', choices, mergedTexts });
         document.getElementById('status').textContent = '解決を送信しました';
       });
       const applyQmd = document.getElementById('applyQmd');
@@ -286,7 +317,9 @@ function openConflictPanel(projectDir: string, fileName: string, conflict: Confl
         } else {
           if (!message.choices || typeof message.choices !== "object") return;
           await writeConflictResolution(stateDirectory(projectDir), conflict,
-            message.choices as Record<string, "qmd" | "pptx">);
+            message.choices as Record<string, "qmd" | "pptx" | "merged">,
+            (message.mergedTexts && typeof message.mergedTexts === "object"
+              ? message.mergedTexts : {}) as Record<string, string>);
         }
       }
       panel.dispose();

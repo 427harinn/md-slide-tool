@@ -17,6 +17,7 @@ export type ConflictSlide = {
   heading: string;
   qmdText: string[];
   pptxText: string[];
+  mergedText?: string;
   kind: "text" | "image" | "both";
 };
 
@@ -38,7 +39,8 @@ export type BufferDiffRecord = ConflictRecord & {
 export type ConflictResolution = {
   conflictId: string;
   resolvedAt: string;
-  choices: Record<string, "qmd" | "pptx">;
+  choices: Record<string, "qmd" | "pptx" | "merged">;
+  mergedTexts?: Record<string, string>;
 };
 
 export type WholeConflictResolution = {
@@ -130,6 +132,7 @@ export function parseConflict(raw: string): ConflictRecord {
     if (!slide || typeof slide.slideId !== "string" || typeof slide.heading !== "string"
       || !Array.isArray(slide.qmdText) || !slide.qmdText.every(line => typeof line === "string")
       || !Array.isArray(slide.pptxText) || !slide.pptxText.every(line => typeof line === "string")
+      || (slide.mergedText !== undefined && typeof slide.mergedText !== "string")
       || !["text", "image", "both"].includes(slide.kind)) {
       throw new Error("Invalid conflict slide");
     }
@@ -140,22 +143,36 @@ export function parseConflict(raw: string): ConflictRecord {
 }
 
 export function createConflictResolution(conflict: ConflictRecord,
-  choices: Record<string, "qmd" | "pptx">, resolvedAt = new Date().toISOString()): ConflictResolution {
+  choices: Record<string, "qmd" | "pptx" | "merged">,
+  resolvedAt = new Date().toISOString(), mergedTexts: Record<string, string> = {}): ConflictResolution {
   if (conflict.slides.length === 0) throw new Error("No selectable slide diff is available");
   const expected = new Set(conflict.slides.map(slide => slide.slideId));
   const provided = Object.keys(choices);
   if (provided.length !== expected.size || provided.some(slideId => !expected.has(slideId))) {
     throw new Error("Choose a side for each conflicting slide");
   }
-  if (Object.values(choices).some(choice => choice !== "qmd" && choice !== "pptx")) {
+  if (Object.values(choices).some(choice => !["qmd", "pptx", "merged"].includes(choice))) {
     throw new Error("Invalid conflict choice");
   }
-  return { conflictId: conflict.conflictId, resolvedAt, choices };
+  const mergedChoices = new Set(Object.keys(choices).filter(id => choices[id] === "merged"));
+  if (Object.keys(mergedTexts).length !== mergedChoices.size
+    || Object.keys(mergedTexts).some(id => !mergedChoices.has(id))) {
+    throw new Error("結合案の内容が選択スライドと一致しません");
+  }
+  for (const text of Object.values(mergedTexts)) {
+    if (typeof text !== "string" || text.split(/\r?\n/).some(line => /^(<<<<<<<|>>>>>>>)/.test(line))) {
+      throw new Error("未解決マーカーを結合案から削除してください");
+    }
+  }
+  const resolution: ConflictResolution = { conflictId: conflict.conflictId, resolvedAt, choices };
+  if (mergedChoices.size > 0) resolution.mergedTexts = mergedTexts;
+  return resolution;
 }
 
 export async function writeConflictResolution(stateDirectory: string, conflict: ConflictRecord,
-  choices: Record<string, "qmd" | "pptx">): Promise<ConflictResolution> {
-  const resolution = createConflictResolution(conflict, choices);
+  choices: Record<string, "qmd" | "pptx" | "merged">,
+  mergedTexts: Record<string, string> = {}): Promise<ConflictResolution> {
+  const resolution = createConflictResolution(conflict, choices, undefined, mergedTexts);
   await fs.mkdir(stateDirectory, { recursive: true });
   const destination = path.join(stateDirectory, "conflict-resolution.json");
   const temporary = path.join(stateDirectory, `.conflict-resolution-${process.pid}-${Date.now()}.tmp`);
@@ -265,7 +282,7 @@ export function createBufferDiffApplied(diff: BufferDiffRecord, choices: Record<
   }]));
   return {
     diffId: expected.conflictId, appliedAt, pptxFingerprint: diff.pptxFingerprint,
-    choices: expected.choices, decidedTexts,
+    choices, decidedTexts,
   };
 }
 

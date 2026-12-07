@@ -16,8 +16,8 @@ const {
 const sample = {
   conflictId: "episode-1",
   detectedAt: "2026-12-06T00:00:00Z",
-  slides: [{ slideId: "slide-1", heading: "見出し", qmdText: ["QMD"],
-    pptxText: ["PPTX"], kind: "both" }],
+  slides: [{ slideId: "slide-1", heading: "見出し", qmdText: ["## 見出し", "QMD"],
+    pptxText: ["## 見出し", "PPTX"], mergedText: "## 見出し\nQMD\nPPTX", kind: "both" }],
 };
 
 test("parses a conflict record and rejects malformed slides", () => {
@@ -86,6 +86,35 @@ test("writes only the selected resolution with a matching conflict ID", async ()
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
+});
+
+test("writes edited merged text and rejects missing, extra, or unresolved marker content", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "md-slide-merged-conflict-"));
+  try {
+    const edited = "## 見出し\nUser edited both sides";
+    const resolution = await writeConflictResolution(directory, sample,
+      { "slide-1": "merged" }, { "slide-1": edited });
+    assert.deepEqual(resolution.mergedTexts, { "slide-1": edited });
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, "conflict-resolution.json"), "utf8")), resolution);
+    await assert.rejects(writeConflictResolution(directory, sample, { "slide-1": "merged" }));
+    await assert.rejects(writeConflictResolution(directory, sample, { "slide-1": "merged" },
+      { "slide-1": edited, extra: "unexpected" }));
+    await assert.rejects(writeConflictResolution(directory, sample, { "slide-1": "merged" },
+      { "slide-1": "## 見出し\n<<<<<<< QMD" }));
+    await assert.rejects(writeConflictResolution(directory, sample, { "slide-1": "merged" },
+      { "slide-1": "## 見出し\n>>>>>>> PPTX" }));
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("panel source exposes merge editor, serializes edits, and disables Apply for marker lines", async () => {
+  const source = await fs.readFile(path.join(__dirname, "../src/extension.ts"), "utf8");
+  assert.match(source, /value="merged"> 結合する/);
+  assert.match(source, /textarea class="merged-text">\$\{escapeHtml\(slide\.mergedText/);
+  assert.match(source, /mergedTexts\[slide\.dataset\.slideId\] = slide\.querySelector\('\.merged-text'\)\.value/);
+  assert.match(source, /apply\.disabled = true/);
+  assert.match(source, /未解決マーカー/);
 });
 
 test("retries dismissed notifications after reload but suppresses repeats in this session", () => {

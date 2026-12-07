@@ -16,6 +16,10 @@ def checkpoint_path(project_dir: Path, document_id: str) -> Path:
     return project_dir / ".md-slide-tool" / "checkpoints" / f"{document_id}.json"
 
 
+def baseline_path(project_dir: Path, document_id: str) -> Path:
+    return project_dir / ".md-slide-tool" / "checkpoints" / f"{document_id}.baseline.qmd"
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

@@ -2,6 +2,7 @@
 """M3 CLI entry orchestration: lock, recover, then invoke Core operations."""
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ from m3_content import (
 from m3_transaction import _atomic_lock, bootstrap_key, recover_transactions, recover_bootstrap_transactions
 from m3_transaction import FileTransaction
 from m3_checkpoint import (
-    checkpoint_bytes, checkpoint_path, compare_checkpoint, fingerprint_bytes,
+    checkpoint_bytes, checkpoint_path, baseline_path, compare_checkpoint, fingerprint_bytes,
     fingerprint_paths, load_checkpoint, sha256_bytes,
 )
 from pptx import Presentation
@@ -305,10 +306,82 @@ def _slide_image_signatures(assets_bytes: bytes, image_bytes: dict[str, bytes]) 
     return result
 
 
+def _merge_conflict_lines(base: list[str], qmd: list[str], pptx: list[str]) -> list[str]:
+    """Merge line edits against a common ancestor; overlapping edits remain explicit."""
+    def hunks(side: list[str], label: str) -> list[tuple[int, int, list[str], str]]:
+        return [(a, b, side[c:d], label)
+                for tag, a, b, c, d in difflib.SequenceMatcher(None, base, side, autojunk=False).get_opcodes()
+                if tag != "equal"]
+
+    changes = hunks(qmd, "qmd") + hunks(pptx, "pptx")
+    if not changes:
+        return list(base)
+
+    def overlaps(left: tuple, right: tuple) -> bool:
+        a, b = left[:2]
+        c, d = right[:2]
+        if a == b and c == d:
+            return a == c
+        return max(a, c) < min(b, d) or (a == b and c <= a <= d) or (c == d and a <= c <= b)
+
+    groups: list[list[tuple[int, int, list[str], str]]] = []
+    for change in sorted(changes, key=lambda item: (item[0], item[1], item[3])):
+        touching = [group for group in groups if any(
+            other[3] != change[3] and overlaps(other, change) for other in group
+        )]
+        if not touching:
+            groups.append([change])
+        else:
+            target = touching[0]
+            target.append(change)
+            for extra in touching[1:]:
+                target.extend(extra)
+                groups.remove(extra)
+    groups.sort(key=lambda group: (min(change[0] for change in group),
+                                   max(change[1] for change in group)))
+
+    def apply_group(group: list[tuple[int, int, list[str], str]], side: str,
+                    start: int, end: int) -> list[str]:
+        result = list(base[start:end])
+        edits = sorted((item for item in group if item[3] == side), key=lambda item: (item[0], item[1]))
+        offset = 0
+        for old_start, old_end, replacement, _label in edits:
+            local_start, local_end = old_start - start + offset, old_end - start + offset
+            result[local_start:local_end] = replacement
+            offset += len(replacement) - (old_end - old_start)
+        return result
+
+    merged: list[str] = []
+    cursor = 0
+    for group in groups:
+        start = min(item[0] for item in group)
+        end = max(item[1] for item in group)
+        merged.extend(base[cursor:start])
+        sides = {item[3] for item in group}
+        if len(sides) == 1:
+            merged.extend(apply_group(group, next(iter(sides)), start, end))
+        else:
+            q_result = apply_group(group, "qmd", start, end)
+            p_result = apply_group(group, "pptx", start, end)
+            q_insert_only = all(item[0] == item[1] for item in group if item[3] == "qmd")
+            p_insert_only = all(item[0] == item[1] for item in group if item[3] == "pptx")
+            if q_result == p_result:
+                merged.extend(q_result)
+            elif start == end and q_insert_only and p_insert_only:
+                merged.extend(q_result)
+                merged.extend(p_result)
+            else:
+                merged.extend(["<<<<<<< QMD", *q_result, "=======", *p_result, ">>>>>>> PPTX"])
+        cursor = max(cursor, end)
+    merged.extend(base[cursor:])
+    return merged
+
+
 def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
                           qmd_assets: bytes, pptx_assets: bytes,
                           qmd_images: dict[str, bytes], pptx_images: dict[str, bytes],
-                          document_id: str = "document-123e4567-e89b-42d3-a456-426614174000") -> list[dict]:
+                          document_id: str = "document-123e4567-e89b-42d3-a456-426614174000",
+                          baseline_qmd_bytes: bytes | None = None) -> list[dict]:
     """Create the persisted, line-oriented diff list for one real conflict."""
     qmd_bytes = _ensure_conflict_slide_ids(qmd_bytes, document_id)
     pptx_qmd_bytes = _ensure_conflict_slide_ids(pptx_qmd_bytes, document_id)
@@ -316,6 +389,11 @@ def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
     _pprefix, p_sections = _qmd_slide_sections(pptx_qmd_bytes)
     q_by_id = {sid: (heading, text) for sid, heading, _chunk, text in q_sections}
     p_by_id = {sid: (heading, text) for sid, heading, _chunk, text in p_sections}
+    base_by_id = {}
+    if baseline_qmd_bytes is not None:
+        baseline_qmd_bytes = _ensure_conflict_slide_ids(baseline_qmd_bytes, document_id)
+        _bprefix, b_sections = _qmd_slide_sections(baseline_qmd_bytes)
+        base_by_id = {sid: ([f"## {heading}"] + text) for sid, heading, _chunk, text in b_sections}
     q_images = _slide_image_signatures(qmd_assets, qmd_images)
     p_images = _slide_image_signatures(pptx_assets, pptx_images)
     ordered_ids = list(dict.fromkeys([sid for sid, *_ in q_sections]
@@ -326,6 +404,8 @@ def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
         p = p_by_id.get(slide_id)
         q_lines = ([f"## {q[0]}"] + q[1]) if q else []
         p_lines = ([f"## {p[0]}"] + p[1]) if p else []
+        base_lines = base_by_id.get(slide_id)
+        merged_lines = _merge_conflict_lines(base_lines, q_lines, p_lines) if base_lines is not None else q_lines
         q_content = _qmd_import_content("\n".join(q[1]).encode("utf-8"))[1] if q else None
         p_content = _qmd_import_content("\n".join(p[1]).encode("utf-8"))[1] if p else None
         text_differs = (q is None or p is None or q[0] != p[0]
@@ -339,6 +419,7 @@ def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
             "heading": q[0] if q else (p[0] if p else ""),
             "qmdText": q_lines,
             "pptxText": p_lines,
+            "mergedText": "\n".join(merged_lines),
             "kind": kind,
         })
     return slides
@@ -350,10 +431,15 @@ def create_conflict_record(project_dir: Path, qmd: Path, pptx: Path,
                            candidate_images: dict[str, bytes],
                            excluded_slide_ids: set[str] | None = None) -> dict:
     current_assets = assets_path(qmd).read_bytes()
+    document_id = json.loads(assets_path(qmd).read_text(encoding="utf-8")).get("documentId", "")
+    try:
+        baseline = baseline_path(project_dir, document_id).read_bytes()
+    except OSError:
+        baseline = None
     slides = build_conflict_slides(qmd.read_bytes(), candidate_qmd,
                                    current_assets, candidate_assets,
                                    current_images, candidate_images,
-                                   json.loads(assets_path(qmd).read_text(encoding="utf-8")).get("documentId", ""))
+                                   document_id, baseline)
     if excluded_slide_ids:
         slides = [slide for slide in slides if slide["slideId"] not in excluded_slide_ids]
     conflict_path = sync_state_dir(project_dir) / "conflict.json"
@@ -377,10 +463,14 @@ def create_buffer_diff_record(project_dir: Path, qmd: Path, buffer_text: bytes,
     document_id = json.loads(assets_path(qmd).read_text(encoding="utf-8")).get("documentId", "")
     buffer_qmd = _ensure_conflict_slide_ids(buffer_text, document_id)
     candidate_qmd = _ensure_conflict_slide_ids(candidate_qmd, document_id)
+    try:
+        baseline = baseline_path(project_dir, document_id).read_bytes()
+    except OSError:
+        baseline = None
     q_images = read_content_inputs(qmd, assets_path(qmd))[2]
     slides = build_conflict_slides(
         buffer_qmd, candidate_qmd, assets_path(qmd).read_bytes(), candidate_assets,
-        q_images, candidate_images, document_id,
+        q_images, candidate_images, document_id, baseline,
     )
     buffer_path = sync_state_dir(project_dir) / "buffer-diff.json"
     try:
@@ -595,7 +685,8 @@ def _compose_conflict_choice(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
                              qmd_assets: bytes, pptx_assets: bytes,
                              qmd_images: dict[str, bytes], pptx_images: dict[str, bytes],
                              choices: dict[str, str],
-                             document_id: str = "document-123e4567-e89b-42d3-a456-426614174000") -> tuple[bytes, bytes, dict[str, bytes]]:
+                             document_id: str = "document-123e4567-e89b-42d3-a456-426614174000",
+                             merged_texts: dict[str, str] | None = None) -> tuple[bytes, bytes, dict[str, bytes]]:
     qmd_bytes = _ensure_conflict_slide_ids(qmd_bytes, document_id)
     pptx_qmd_bytes = _ensure_conflict_slide_ids(pptx_qmd_bytes, document_id)
     q_prefix, q_sections = _qmd_slide_sections(qmd_bytes)
@@ -604,12 +695,23 @@ def _compose_conflict_choice(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
     p_by_id = {sid: chunk for sid, _heading, chunk, _text in p_sections}
     ordered_ids = list(dict.fromkeys([sid for sid, *_ in q_sections]
                                      + [sid for sid, *_ in p_sections]))
-    if not set(choices).issubset(set(ordered_ids)) or any(value not in ("qmd", "pptx") for value in choices.values()):
+    if not set(choices).issubset(set(ordered_ids)) or any(value not in ("qmd", "pptx", "merged") for value in choices.values()):
         raise ValueError("resolution choices do not match the current conflict slides")
     pieces = [q_prefix]
     for slide_id in ordered_ids:
-        chosen = q_by_id if choices.get(slide_id, "qmd") == "qmd" else p_by_id
+        choice = choices.get(slide_id, "qmd")
+        chosen = p_by_id if choice == "pptx" else q_by_id
         section = chosen.get(slide_id)
+        if choice == "merged":
+            if merged_texts is None or slide_id not in merged_texts:
+                raise ValueError("merged text is missing for selected slide")
+            lines = merged_texts[slide_id].split("\n")
+            if not lines or not lines[0].startswith("## "):
+                raise ValueError("merged text must start with a slide heading")
+            heading = lines[0][3:]
+            body = "\n".join(lines[1:])
+            suffix = "\n\n" if body else ""
+            section = f'## {heading} {{slide-id="{slide_id}"}}\n\n{body}{suffix}'.encode("utf-8")
         if section is not None:
             pieces.append(section)
     resolved_qmd = b"".join(pieces)
@@ -620,7 +722,7 @@ def _compose_conflict_choice(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
     selected_images: dict[str, bytes] = {}
     path_bytes: dict[str, bytes] = {}
     for slide_id in ordered_ids:
-        use_qmd = choices.get(slide_id, "qmd") == "qmd"
+        use_qmd = choices.get(slide_id, "qmd") != "pptx"
         source_record = q_record if use_qmd else p_record
         source_images = qmd_images if use_qmd else pptx_images
         for entry in source_record.get("elements", []):
@@ -702,6 +804,7 @@ def apply_qmd_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, asse
                                       content_hash, front_hash)
         tx = FileTransaction(project_dir, document_id, paired_qmd_path=qmd)
         tx.stage(checkpoint_path(project_dir, document_id), checkpoint)
+        tx.stage(baseline_path(project_dir, document_id), qmd_bytes)
         tx.stage(pending_normalization_path(project_dir, document_id), b"\n")
         tx.stage(state_dir / "conflict.json", None)
         tx.stage(state_dir / "conflict-resolution.json", None)
@@ -733,8 +836,17 @@ def validate_conflict_resolution(conflict: dict, resolution: dict) -> None:
                         if isinstance(slide, dict) and isinstance(slide.get("slideId"), str)}
     if not expected_choices:
         raise InvalidConflictResolution("no selectable slide diff is available")
-    if set(choices) != expected_choices or any(value not in ("qmd", "pptx") for value in choices.values()):
+    if set(choices) != expected_choices or any(value not in ("qmd", "pptx", "merged") for value in choices.values()):
         raise InvalidConflictResolution("resolution choices do not match the published conflict slides")
+    selected_merged = {slide_id for slide_id, choice in choices.items() if choice == "merged"}
+    merged_texts = resolution.get("mergedTexts", {})
+    if not isinstance(merged_texts, dict) or set(merged_texts) != selected_merged:
+        raise InvalidConflictResolution("mergedTexts keys must match merged choices")
+    for value in merged_texts.values():
+        if not isinstance(value, str):
+            raise InvalidConflictResolution("mergedTexts values must be strings")
+        if any(line.startswith(("<<<<<<<", ">>>>>>>")) for line in value.splitlines()):
+            raise InvalidConflictResolution("mergedTexts must not contain unresolved conflict markers")
 
 
 def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: Path,
@@ -750,7 +862,7 @@ def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: 
     current_qmd, current_assets, current_images = read_content_inputs(qmd, assets)
     qmd_out, assets_out, images_out = _compose_conflict_choice(
         current_qmd, candidate_qmd, current_assets, candidate_assets,
-        current_images, candidate_images, choices, document_id,
+        current_images, candidate_images, choices, document_id, resolution.get("mergedTexts", {}),
     )
     content_hash, front_hash = checkpoint_content_hashes_or_legacy(qmd_out, assets_out, images_out)
     lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
@@ -763,7 +875,8 @@ def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: 
         if (not isinstance(stored_conflict, dict) or not isinstance(stored_resolution, dict)
                 or stored_conflict.get("conflictId") != conflict_id
                 or stored_resolution.get("conflictId") != conflict_id
-                or stored_resolution.get("choices") != choices):
+                or stored_resolution.get("choices") != choices
+                or stored_resolution.get("mergedTexts", {}) != resolution.get("mergedTexts", {})):
             return False
         if fingerprint_paths(qmd, pptx, assets) != expected_fingerprints:
             return False
@@ -786,6 +899,7 @@ def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: 
             if not image_target.is_file() or image_target.read_bytes() != data:
                 tx.stage(image_target, data)
         tx.stage(checkpoint_path(project_dir, document_id), checkpoint)
+        tx.stage(baseline_path(project_dir, document_id), qmd_out)
         pending = pending_normalization_path(project_dir, document_id)
         tx.stage(pending, b"\n")
         tx.stage(sync_state_dir(project_dir) / "conflict.json", None)
@@ -828,19 +942,12 @@ def advance_snapshot_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
             except (OSError, ValueError):
                 return False
 
-        target = checkpoint_path(project_dir, document_id)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = target.parent / f".{target.name}.{uuid.uuid4()}.tmp"
-        try:
-            temp_path.write_bytes(data)
-            if not state_is_unchanged():
-                return False
-            os.replace(temp_path, target)
-        finally:
-            try:
-                temp_path.unlink()
-            except FileNotFoundError:
-                pass
+        if not state_is_unchanged():
+            return False
+        tx = FileTransaction(project_dir, document_id, paired_qmd_path=qmd)
+        tx.stage(checkpoint_path(project_dir, document_id), data)
+        tx.stage(baseline_path(project_dir, document_id), qmd_bytes)
+        tx.commit()
     return True
 
 
@@ -949,19 +1056,12 @@ def advance_content_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
             except (OSError, ValueError):
                 return False
 
-        target = checkpoint_path(project_dir, document_id)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = target.parent / f".{target.name}.{uuid.uuid4()}.tmp"
-        try:
-            temp_path.write_bytes(data)
-            if not state_is_unchanged():
-                return False
-            os.replace(temp_path, target)
-        finally:
-            try:
-                temp_path.unlink()
-            except FileNotFoundError:
-                pass
+        if not state_is_unchanged():
+            return False
+        tx = FileTransaction(project_dir, document_id, paired_qmd_path=qmd)
+        tx.stage(checkpoint_path(project_dir, document_id), data)
+        tx.stage(baseline_path(project_dir, document_id), qmd_bytes)
+        tx.commit()
     return True
 
 
