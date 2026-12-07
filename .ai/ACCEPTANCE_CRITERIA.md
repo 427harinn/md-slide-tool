@@ -465,6 +465,12 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 
 
 
+### M4 follow-up: QMD render auto-open
+
+- **AC-M4-62:** A successful QMD-origin render, including the initial build, publishes one `reopen-request.json` with `autoOpen: true` when the paired PPTX has no lock file. Open-PPTX episodes, pending-render normalization, and failed renders do not publish an auto-open request. Existing T-422 reopen confirmation and the request's 120-second expiry remain unchanged.
+  - Verification: AUTOMATED watcher integration tests, PowerShell helper branch probe, request expiry regression, and UTF-8 BOM check.
+  - Status: PASS — Pandoc-enabled `npm test` passed 138 Python tests and 11 VS Code extension tests. Startup QMD change, no-lock auto-open, open-lock confirmation, failure, pending-render exclusion, helper Start-Process dispatch, expiry validation, and BOM were verified.
+
 ## M5a: Content-equivalent conflict recheck
 
 - **AC-M5A-01:** Every successful render/import/snapshot-checkpoint path records `contentHash`, computed from the T-427 normalized QMD Pandoc AST, normalized assets representation, referenced image byte hashes, and the SHA-256 of exact QMD front matter. The front matter is stored only as `frontMatterHash`, never as text. During PPTX trial-import comparison, the checkpointed `frontMatterHash` is used because PPTX import cannot reproduce QMD front matter. Old checkpoints without either hash remain unchanged and are not eligible for reclassification.

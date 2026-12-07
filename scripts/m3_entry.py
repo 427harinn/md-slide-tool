@@ -971,7 +971,7 @@ def import_approval_is_fresh(project_dir: Path, pptx: Path, request_id: str | No
         return False
 
 
-def write_reopen_request(project_dir: Path, pptx: Path) -> dict:
+def write_reopen_request(project_dir: Path, pptx: Path, auto_open: bool = False) -> dict:
     """Atomically publish a host-side PowerPoint reopen request."""
     requested_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     request = {
@@ -979,6 +979,8 @@ def write_reopen_request(project_dir: Path, pptx: Path) -> dict:
         "requestedAt": requested_at,
         "requestId": str(uuid.uuid4()),
     }
+    if auto_open:
+        request["autoOpen"] = True
     state_dir = project_dir / ".md-slide-tool"
     state_dir.mkdir(parents=True, exist_ok=True)
     request_path = state_dir / "reopen-request.json"
@@ -1875,9 +1877,14 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     if render_code == 0:
                                         clear_pending_normalization(project_dir, document_id)
                                         emit_sync_event("sync_succeeded", status, result)
-                                        if qmd_open_blocked_episode == episode:
+                                        if not pptx.with_name("~$" + pptx.name).exists():
                                             try:
-                                                request = write_reopen_request(project_dir, pptx)
+                                                # Preserve the explicit T-422 confirmation for a
+                                                # deck that was open during this QMD episode.
+                                                request = write_reopen_request(
+                                                    project_dir, pptx,
+                                                    auto_open=qmd_open_blocked_episode != episode,
+                                                )
                                             except OSError as exc:
                                                 emit_sync_event(
                                                     "sync_reopen_request_failed", status, result,

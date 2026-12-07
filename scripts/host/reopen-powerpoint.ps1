@@ -218,6 +218,18 @@ while ($true) {
                     Write-Log "PPTX is already open; consuming request $requestId"
                 }
                 else {
+                    if ($request.autoOpen -eq $true) {
+                        try {
+                            Start-Process -FilePath $pptxPath -ErrorAction Stop | Out-Null
+                            Write-Log "Auto-opened $fileName for request $requestId"
+                        }
+                        catch {
+                            Write-Log "Failed to auto-open $fileName for request ${requestId}: $($_.Exception.Message)"
+                        }
+                        Remove-StateFile $requestPath
+                        continue
+                    }
+
                     $approval = $null
                     if (Test-Path -LiteralPath $approvedPath -PathType Leaf) {
                         try {

@@ -226,6 +226,23 @@ M4 v3 のテストは保存を起点に、チェックポイントと現在状�
 - 比較器回帰 `tests/test_sync_watch.py -k import_equivalence`：5 tests PASS（inline/fenced code、emphasis、raw HTML を含む）。
 - Dev Container `npm test`：105 tests PASS。テスト harness PID 167769 は終了確認済み。既存の manual-check watcher/Core プロセスには触れていない。
 
+### QMD render 後の PowerPoint 初回自動オープン
+
+- 初回を含む QMD 起点 render が成功し、隣接する `~$<PPTXファイル名>` がない場合、`reopen-request.json` が1件だけ発行され `autoOpen: true` を含むことを watcher 統合テストで確認する。
+- PPTX lock がある場合は T-422 / T-423 の open episode を維持し、この自動オープン要求を出さないことを確認する。
+- import 後の `pending-render` 正規化 render と render 失敗では自動オープン要求が出ないことを確認する。
+- 既存 reopen-request は従来どおり確認ダイアログを使い、120秒の期限切れ・Start-Process 経路を helper の可能な範囲のテストで確認する。PowerShell helper は UTF-8 BOM を保つ。
+- Pandoc あり・なし双方で全スイートを実行し、環境依存の skip 数と理由を明記する。skip を全件 PASS と数えない。
+
+### 自動オープン実行記録（2026-12-07）
+
+- Pandoc あり Dev Container の `npm test`：PASS — Python 138 tests、VS Code extension 11/11。skip なし。起動時 `qmd_changed`、通常の成功 render、T-422 open-lock、失敗、pending-render を含む。
+- Dev Container `bash tests/m2-render-regression.sh`：PASS — PPTX / assets と DOCX レンダー回帰。
+- Dev Container `bash scripts/smoke-test.sh`：PASS — 18/18。npm audit は既存依存で6件（moderate 3、high 2、critical 1）を報告したが、この作業では依存を変更していない。
+- Pandoc なしの Windows host suite：Python 87 tests 実行、51 skipped（Quarto / Pandoc / Bash 不在で実レンダー統合テストを実行できないため）、残り成功。VS Code extension 11/11 PASS。
+- Windows PowerShell 5.1 の helper probe：mock `Start-Process` で autoOpen 分岐が対象 PPTX path を一度開く要求を出し、request を消費することを確認。Parser と UTF-8 BOM も PASS。実デスクトップ PowerPoint の起動操作は行っていない。
+- `git diff --check`、独立 Review / Architecture：PASS。
+
 ### 実機実験
 
 以下は自動テストだけでは保証しない実機確認項目である。

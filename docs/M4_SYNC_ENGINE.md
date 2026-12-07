@@ -72,7 +72,9 @@ render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTr
 
 ## T-422: QMD 同期成功後の PowerPoint 再オープン
 
-`watch --sync` は、`qmd_changed` が `sync_blocked` / `reason: "pptx_open"` で止まった変更エピソードを記憶する。そのエピソードのロック解除後に render が成功した場合だけ、プロジェクト状態フォルダの `.md-slide-tool/reopen-request.json` を発行する。通常の QMD render、PPTX 起点の同期、競合、render 失敗では発行しない。依頼ファイルの作成に失敗しても同期結果は成功のままとし、`sync_reopen_request_failed` を JSON Lines に記録する。発行成功時は `sync_reopen_requested` として `pptxFileName`、`requestedAt`（UTC ISO 8601）、`requestId` を出す。依頼はエピソードごとに1回。
+`watch --sync` は、QMD 起点の render が成功し、対象 PPTX が閉じている場合にプロジェクト状態フォルダの `.md-slide-tool/reopen-request.json` を発行する。PPTX が開いておらず、QMD 起点 episode が PowerPoint open による blocked を経ていない場合は `autoOpen: true` を付け、ホストヘルパーが確認なしで開く。これにより初回 build と通常の QMD 変更の成功後も自動で開く。`autoOpen` の要求には既存の120秒期限とロック確認が適用される。
+
+同じ QMD episode が PPTX open で blocked になった後、ロック解除後に成功した場合は `autoOpen` を付けず、T-422 の再オープン確認（または T-423 承認済みの直接オープン）を使う。PPTX 起点の同期、取り込み後の `pending-render` 正規化 render、競合、render 失敗では自動オープン要求を出さない。依頼ファイルの作成に失敗しても同期結果は成功のままとし、`sync_reopen_request_failed` を JSON Lines に記録する。発行成功時は `sync_reopen_requested` として `pptxFileName`、`requestedAt`（UTC ISO 8601）、`requestId` を出し、automatic open の場合は `autoOpen: true` も出す。依頼は episode ごとに1回。
 
 Docker / Dev Container 内の watch はアプリを起動しない。Windows ホストで次の単一プロジェクト用ヘルパーを起動しておく。
 

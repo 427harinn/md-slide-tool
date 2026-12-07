@@ -352,6 +352,11 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         checkpoint_record = json.loads(self.checkpoint.read_text(encoding="utf-8"))
         self.assertRegex(checkpoint_record["contentHash"], r"^[0-9a-f]{64}$")
         self.assertRegex(checkpoint_record["frontMatterHash"], r"^[0-9a-f]{64}$")
+        if self._testMethodName == "test_startup_qmd_change_auto_opens_after_successful_render":
+            self.qmd.write_text(
+                self.qmd.read_text(encoding="utf-8") + "\nChanged while watcher was stopped.\n",
+                encoding="utf-8",
+            )
         self.events = queue.Queue()
         self.event_history = []
         watch_env = None
@@ -384,7 +389,12 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         )
         self.reader = threading.Thread(target=self._read_events, daemon=True)
         self.reader.start()
-        self.assertEqual(self.events.get(timeout=10)["judgment"], "in_sync")
+        expected_initial = (
+            "qmd_changed"
+            if self._testMethodName == "test_startup_qmd_change_auto_opens_after_successful_render"
+            else "in_sync"
+        )
+        self.assertEqual(self.events.get(timeout=10)["judgment"], expected_initial)
 
     def tearDown(self):
         if self.process.poll() is None:
@@ -585,6 +595,7 @@ prs.save(path)
         self._run_pause_command("resume")
         self._next_type("sync_started")
         self._next_type("sync_succeeded")
+        self.assertTrue(self._next_type("sync_reopen_requested")["autoOpen"])
         self._next("in_sync")
         self.assertNotEqual(self.pptx.read_bytes(), before_pptx)
         self._assert_status("in_sync")
@@ -654,7 +665,7 @@ prs.save(path)
         self._assert_no_type("sync_paused", 0.3)
         self.assertEqual(self.pptx.read_bytes(), before_pptx)
 
-    def test_watch_sync_renders_qmd_change_and_returns_to_in_sync(self):
+    def test_watch_sync_auto_opens_successful_qmd_render(self):
         before = self.pptx.read_bytes()
         self.qmd.write_text(
             "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Updated slide\n\nRendered by watch sync.\n",
@@ -662,12 +673,27 @@ prs.save(path)
         started = self._next_type("sync_started")
         self.assertEqual(started["judgment"], "qmd_changed")
         self._next_type("sync_succeeded")
-        self.assertFalse(self.reopen_request.exists())
-        self._assert_no_type("sync_reopen_requested", 0.1)
+        requested = self._next_type("sync_reopen_requested")
+        request = json.loads(self.reopen_request.read_text(encoding="utf-8"))
+        self.assertTrue(request["autoOpen"])
+        self.assertTrue(requested["autoOpen"])
+        self.assertEqual(request["pptxFileName"], "deck.pptx")
         self._next("in_sync")
         self.assertNotEqual(self.pptx.read_bytes(), before)
         self._assert_status("in_sync")
         self._assert_no_type("sync_started", 0.2)
+
+    def test_startup_qmd_change_auto_opens_after_successful_render(self):
+        self.assertEqual(self._next_type("sync_started")["judgment"], "qmd_changed")
+        self._next_type("sync_succeeded")
+        requested = self._next_type("sync_reopen_requested")
+        request = json.loads(self.reopen_request.read_text(encoding="utf-8"))
+        self.assertTrue(request["autoOpen"])
+        self.assertTrue(requested["autoOpen"])
+        self.assertEqual(requested["requestId"], request["requestId"])
+        self.assertEqual(request["pptxFileName"], "deck.pptx")
+        self._next("in_sync")
+        self._assert_no_type("sync_reopen_requested", 0.2)
 
     def test_open_pptx_lock_blocks_once_then_syncs_when_removed(self):
         lock = self.project / "~$deck.pptx"
@@ -694,6 +720,8 @@ prs.save(path)
         self._next_type("sync_succeeded")
         requested = self._next_type("sync_reopen_requested")
         request = json.loads(self.reopen_request.read_text(encoding="utf-8"))
+        self.assertNotIn("autoOpen", request)
+        self.assertNotIn("autoOpen", requested)
         self.assertEqual(request["pptxFileName"], "deck.pptx")
         self.assertEqual(requested["pptxFileName"], "deck.pptx")
         self.assertTrue(request["requestId"])
@@ -761,6 +789,8 @@ prs.save(path)
         self._next_type("sync_started")
         failed = self._next_type("sync_failed")
         self.assertIn("status", failed["reason"])
+        self.assertFalse(self.reopen_request.exists())
+        self._assert_no_type("sync_reopen_requested", 0.1)
         self._assert_no_type("sync_started", 0.4)
         self.qmd.write_text("---\ntitle: [still broken\n---\n\n## New failure episode\n",
                             encoding="utf-8")
@@ -999,6 +1029,7 @@ prs.save(path)
         self.pptx.write_bytes(pptx_at_start)
         self._next_type("sync_started")
         self._next_type("sync_succeeded")
+        self.assertTrue(self._next_type("sync_reopen_requested")["autoOpen"])
         self._next("in_sync")
         self._assert_status("in_sync")
         resolved_checkpoint = self.checkpoint.read_bytes()
@@ -1427,6 +1458,7 @@ prs.save(path)
         state_path.unlink()
         self._next_type("sync_started")
         self._next_type("sync_succeeded")
+        self.assertTrue(self._next_type("sync_reopen_requested")["autoOpen"])
         self._next("in_sync")
 
         self._write_vscode_state(dirty=True)
@@ -1552,6 +1584,7 @@ prs.save(path)
         self.assertEqual(episode["classifiedAs"], "qmd_changed")
         self.assertEqual(episode["consumedSlideIds"], list(choices))
         self._next_type("sync_succeeded")
+        self.assertTrue(self._next_type("sync_reopen_requested")["autoOpen"])
         self._next("in_sync")
         self.assertIn("Buffer body chosen.", self.qmd.read_text(encoding="utf-8"))
         self.assertNotEqual(self.checkpoint.read_bytes(), checkpoint_before)
@@ -1685,6 +1718,7 @@ prs.save(path)
         )
         self._next_type("sync_started")
         self._next_type("sync_succeeded")
+        self.assertTrue(self._next_type("sync_reopen_requested")["autoOpen"])
         self._next("in_sync")
         self.assertNotEqual(self.pptx.read_bytes(), before_qmd_render)
 
@@ -1753,6 +1787,7 @@ prs.save(path)
         self._run_pause_command("resume")
         self._next_type("sync_started")
         self._next_type("sync_succeeded")
+        self.assertTrue(self._next_type("sync_reopen_requested")["autoOpen"])
         self._next("in_sync")
         self._assert_status("in_sync")
 
