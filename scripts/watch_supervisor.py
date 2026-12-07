@@ -7,6 +7,7 @@ import argparse
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Callable, Protocol
@@ -54,7 +55,7 @@ class ExistingProcess:
 
 
 def discover_decks(projects_dir: Path) -> dict[str, Path]:
-    """Return only correctly named direct project decks; never scan other roots."""
+    """Return only direct project decks with all same-stem watch inputs."""
     decks: dict[str, Path] = {}
     if not projects_dir.is_dir():
         return decks
@@ -63,9 +64,36 @@ def discover_decks(projects_dir: Path) -> dict[str, Path]:
             continue
         name = project_dir.name
         qmd_path = project_dir / f"{name}_pptx.qmd"
-        if qmd_path.is_file():
+        pptx_path = qmd_path.with_suffix(".pptx")
+        assets_path = qmd_path.with_name(qmd_path.stem + ".assets.json")
+        if qmd_path.is_file() and pptx_path.is_file() and assets_path.is_file():
             decks[str(project_dir.resolve())] = qmd_path.resolve()
     return decks
+
+
+def _deck_input_mtimes(qmd_path: Path) -> tuple[int, int] | None:
+    """Return the change signature used to re-enable a failed early start."""
+    assets_path = qmd_path.with_name(qmd_path.stem + ".assets.json")
+    try:
+        return qmd_path.stat().st_mtime_ns, assets_path.stat().st_mtime_ns
+    except OSError:
+        # The deck may have been removed or edited between discovery and stat.
+        return None
+
+
+def _has_newer_deck_input(qmd_path: Path, failed_signature: tuple[int, int]) -> bool:
+    current_signature = _deck_input_mtimes(qmd_path)
+    return current_signature is not None and any(
+        current > failed for current, failed in zip(current_signature, failed_signature)
+    )
+
+
+def _log_early_exit(qmd_path: Path) -> None:
+    print(
+        f"watcher for {qmd_path.parent.name} exited within 10 seconds; "
+        "retry suppressed until its QMD or assets.json changes",
+        file=sys.stderr,
+    )
 
 
 def start_watcher(repository_root: Path, qmd_path: Path) -> subprocess.Popen[bytes]:
@@ -144,12 +172,16 @@ class WatchSupervisor:
         start: Callable[[Path], Process],
         stop: Callable[[Process], None],
         find_running: Callable[[Path], Process | None] = find_running_watcher,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.projects_dir = projects_dir
         self.start = start
         self.stop = stop
         self.find_running = find_running
+        self.clock = clock
         self.running: dict[str, Process] = {}
+        self.started_at: dict[str, float] = {}
+        self.failed_early: dict[str, tuple[int, int]] = {}
 
     def scan_once(self) -> None:
         decks = discover_decks(self.projects_dir)
@@ -157,19 +189,39 @@ class WatchSupervisor:
             if project_key not in decks or process.poll() is not None:
                 if project_key not in decks:
                     self.stop(process)
+                else:
+                    started_at = self.started_at.get(project_key)
+                    if started_at is not None and self.clock() - started_at <= 10:
+                        qmd_path = decks[project_key]
+                        signature = _deck_input_mtimes(qmd_path)
+                        if signature is not None:
+                            self.failed_early[project_key] = signature
+                        _log_early_exit(qmd_path)
+                        if signature is None:
+                            decks.pop(project_key, None)
                 del self.running[project_key]
+                self.started_at.pop(project_key, None)
         for project_key, qmd_path in decks.items():
             if project_key not in self.running:
+                failed_signature = self.failed_early.get(project_key)
+                if failed_signature is not None:
+                    if not _has_newer_deck_input(qmd_path, failed_signature):
+                        continue
+                    del self.failed_early[project_key]
                 existing = self.find_running(qmd_path)
                 if existing is not None:
                     self.running[project_key] = existing
                     continue
+                if _deck_input_mtimes(qmd_path) is None:
+                    continue
                 self.running[project_key] = self.start(qmd_path)
+                self.started_at[project_key] = self.clock()
 
     def stop_all(self) -> None:
         for process in list(self.running.values()):
             self.stop(process)
         self.running.clear()
+        self.started_at.clear()
 
 
 def run(repository_root: Path, interval_seconds: float = 2.0) -> None:

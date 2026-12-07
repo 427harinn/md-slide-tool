@@ -1,3 +1,6 @@
+import contextlib
+import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,11 +54,136 @@ class WatchSupervisorTests(unittest.TestCase):
             expected = projects / "alpha" / "alpha_pptx.qmd"
             expected.parent.mkdir(parents=True)
             expected.touch()
+            expected.with_suffix(".pptx").touch()
+            expected.with_name(expected.stem + ".assets.json").touch()
             (projects / "wrong-name").mkdir()
             (projects / "wrong-name" / "other_pptx.qmd").touch()
             (root / "manual-check" / "manual-check_pptx.qmd").parent.mkdir()
             (root / "manual-check" / "manual-check_pptx.qmd").touch()
             self.assertEqual(list(discover_decks(projects).values()), [expected.resolve()])
+
+    def test_does_not_discover_deck_without_assets_json(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            projects = Path(temp_dir) / "projects"
+            deck = projects / "alpha"
+            deck.mkdir(parents=True)
+            qmd = deck / "alpha_pptx.qmd"
+            qmd.touch()
+            qmd.with_suffix(".pptx").touch()
+
+            self.assertEqual(discover_decks(projects), {})
+
+    def test_early_exit_suppresses_retries_until_qmd_or_assets_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            projects = Path(temp_dir) / "projects"
+            deck = projects / "alpha"
+            deck.mkdir(parents=True)
+            qmd = deck / "alpha_pptx.qmd"
+            qmd.touch()
+            pptx = qmd.with_suffix(".pptx")
+            pptx.touch()
+            assets = qmd.with_name(qmd.stem + ".assets.json")
+            assets.touch()
+            started: list[FakeProcess] = []
+            now = [100.0]
+
+            def start(_: Path) -> FakeProcess:
+                process = FakeProcess()
+                started.append(process)
+                return process
+
+            supervisor = WatchSupervisor(
+                projects, start, lambda _: None, clock=lambda: now[0],
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                supervisor.scan_once()
+                now[0] += 5
+                changed = qmd.stat().st_mtime_ns + 2_000_000_000
+                os.utime(qmd, ns=(changed, changed))
+                now[0] += 4.9
+                started[0].exit_code = 1
+                supervisor.scan_once()
+                supervisor.scan_once()
+                supervisor.scan_once()
+                self.assertEqual(len(started), 1)
+                self.assertEqual(stderr.getvalue().count("exited within 10 seconds"), 1)
+
+                changed = assets.stat().st_mtime_ns + 2_000_000_000
+                os.utime(assets, ns=(changed, changed))
+                supervisor.scan_once()
+                self.assertEqual(len(started), 2)
+
+                now[0] += 9.9
+                started[1].exit_code = 1
+                supervisor.scan_once()
+                supervisor.scan_once()
+                self.assertEqual(len(started), 2)
+
+                changed = qmd.stat().st_mtime_ns + 2_000_000_000
+                os.utime(qmd, ns=(changed, changed))
+                supervisor.scan_once()
+                self.assertEqual(len(started), 3)
+                self.assertEqual(stderr.getvalue().count("exited within 10 seconds"), 2)
+
+    def test_early_exit_does_not_retry_for_older_input_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            projects = Path(temp_dir) / "projects"
+            deck = projects / "alpha"
+            deck.mkdir(parents=True)
+            qmd = deck / "alpha_pptx.qmd"
+            qmd.touch()
+            qmd.with_suffix(".pptx").touch()
+            assets = qmd.with_name(qmd.stem + ".assets.json")
+            assets.touch()
+            old_mtime = 1_700_000_000_000_000_000
+            os.utime(qmd, ns=(old_mtime, old_mtime))
+            os.utime(assets, ns=(old_mtime, old_mtime))
+            started: list[FakeProcess] = []
+
+            def start(_: Path) -> FakeProcess:
+                process = FakeProcess()
+                started.append(process)
+                return process
+
+            supervisor = WatchSupervisor(projects, start, lambda _: None)
+            supervisor.scan_once()
+            started[0].exit_code = 1
+            supervisor.scan_once()
+
+            qmd_mtime = qmd.stat().st_mtime_ns - 1_000_000_000
+            os.utime(qmd, ns=(qmd_mtime, qmd_mtime))
+            supervisor.scan_once()
+
+            self.assertEqual(len(started), 1)
+
+    def test_exit_at_ten_seconds_is_suppressed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            projects = Path(temp_dir) / "projects"
+            deck = projects / "alpha"
+            deck.mkdir(parents=True)
+            qmd = deck / "alpha_pptx.qmd"
+            qmd.touch()
+            qmd.with_suffix(".pptx").touch()
+            qmd.with_name(qmd.stem + ".assets.json").touch()
+            started: list[FakeProcess] = []
+            now = [100.0]
+
+            def start(_: Path) -> FakeProcess:
+                process = FakeProcess()
+                started.append(process)
+                return process
+
+            supervisor = WatchSupervisor(
+                projects, start, lambda _: None, clock=lambda: now[0],
+            )
+            supervisor.scan_once()
+            now[0] += 10
+            started[0].exit_code = 1
+            supervisor.scan_once()
+            supervisor.scan_once()
+
+            self.assertEqual(len(started), 1)
 
     def test_starts_once_and_stops_when_project_folder_disappears(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -64,6 +192,8 @@ class WatchSupervisorTests(unittest.TestCase):
             deck.mkdir(parents=True)
             qmd = deck / "alpha_pptx.qmd"
             qmd.touch()
+            qmd.with_suffix(".pptx").touch()
+            qmd.with_name(qmd.stem + ".assets.json").touch()
             started: list[Path] = []
             stopped: list[FakeProcess] = []
 
@@ -76,6 +206,8 @@ class WatchSupervisorTests(unittest.TestCase):
             supervisor.scan_once()
             self.assertEqual(started, [qmd.resolve()])
             qmd.unlink()
+            qmd.with_suffix(".pptx").unlink()
+            qmd.with_name(qmd.stem + ".assets.json").unlink()
             deck.rmdir()
             supervisor.scan_once()
             self.assertEqual(len(stopped), 1)
@@ -88,6 +220,8 @@ class WatchSupervisorTests(unittest.TestCase):
             deck.mkdir(parents=True)
             qmd = deck / "alpha_pptx.qmd"
             qmd.touch()
+            qmd.with_suffix(".pptx").touch()
+            qmd.with_name(qmd.stem + ".assets.json").touch()
             started: list[FakeProcess] = []
 
             def start(_: Path) -> FakeProcess:
@@ -95,8 +229,10 @@ class WatchSupervisorTests(unittest.TestCase):
                 started.append(process)
                 return process
 
-            supervisor = WatchSupervisor(projects, start, lambda _: None)
+            now = [100.0]
+            supervisor = WatchSupervisor(projects, start, lambda _: None, clock=lambda: now[0])
             supervisor.scan_once()
+            now[0] += 10.1
             started[0].exit_code = 1
             supervisor.scan_once()
             self.assertEqual(len(started), 2)
@@ -109,6 +245,8 @@ class WatchSupervisorTests(unittest.TestCase):
             deck.mkdir(parents=True)
             qmd = deck / "alpha_pptx.qmd"
             qmd.touch()
+            qmd.with_suffix(".pptx").touch()
+            qmd.with_name(qmd.stem + ".assets.json").touch()
             started: list[Path] = []
             already_running = True
             existing_process = FakeProcess()
