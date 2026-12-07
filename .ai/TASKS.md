@@ -150,3 +150,9 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - Keep this task within the existing M5 conflict-resolution path. Do not change the checkpoint JSON schema, add dependencies, or alter existing QMD/PPTX choices and #108 whole-document resolution.
 - Run the required three-way merge unit cases, baseline lifecycle cases, merged resolution integration and invalid-payload rejection cases, no-baseline fallback, extension tests, and full `npm test` in Pandoc-present and Pandoc-absent environments. Record exact test totals and skip reasons; Pandoc-absent integration skips are not a full pass.
 - Update `docs/M4_SYNC_ENGINE.md`, acceptance criteria, and test plan with baseline storage and the merged-resolution protocol.
+
+### T-428 execution record (2026-12-07)
+
+- **状態**：実装・自動検証済み。Docker Dev Container の Pandocあり `npm test` は Python 155/155、VS Code extension 16/16、skip 0 で PASS（334.648秒）。Pandoc/Quarto を PATH から隠した `npm test` は Python 155 total、59 skipped、96 pass、extension 16/16。59件は実レンダー統合テストで、理由は `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`。この実行は利用可能なチェックの PASS であり、全件PASSとは扱わない。
+- **追加確認**：影響する5 watcher統合テスト PASS。Python merge rule 10件 PASS。VSIX `md-slide-sync-0.2.5.vsix` package、TypeScript compile、`git diff --check` PASS。独立 Review / Test / Architecture は自動範囲 PASS。
+- **未実施事項**：Windows VS Code Webview の結合編集・marker操作は H-M5B-01 HUMAN_REQUIRED。push と Issue close は行わない。

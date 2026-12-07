@@ -377,3 +377,10 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - In watcher integration, apply an edited `mergedTexts` payload and assert QMD contains the edited body, assets follow QMD selection, and synchronization reaches `in_sync`. Reject missing `mergedTexts`, extra keys and conflict-marker lines while preserving conflict and synchronized bytes.
 - In extension tests, select the merge radio and confirm the textarea starts with `mergedText`, Apply payload contains the edited `mergedTexts`, and marker lines disable Apply with an explanatory message. Compile and package extension 0.2.5; confirm the Dev Container VSIX filename.
 - Run full `npm test` with Pandoc present and absent. Report Python and extension totals, skips and causes separately; required integration tests skipped in the absent run means it is not a full-suite pass. Preserve #108 whole-QMD resolution, existing QMD/PPTX per-slide selection, M1–M5 and DOCX regressions.
+
+### Issue #109 execution record (2026-12-07)
+
+- Pandoc-enabled Dev Container `npm test`: PASS — Python 155/155, VS Code extension 16/16, 0 skipped (334.648 seconds). This includes baseline lifecycle, merged conflict resolution, missing-baseline fallback, invalid merged payload rejection, existing mixed-choice / #108 whole-QMD paths, M1–M5 and DOCX regressions.
+- Pandoc/Quarto-absent Dev Container `npm test`: available checks PASS — Python 155 total, 59 real-render integration tests skipped, 96 executed successfully; extension 16/16, 0 skipped. Skip reason: `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`. This run is not a full-suite pass.
+- Focused Pandoc-enabled watcher regressions: 5/5 PASS. `python -m py_compile`, TypeScript compile, VSIX 0.2.5 packaging, and `git diff --check`: PASS.
+- Independent Test / Review / Architecture: automated scope PASS. Windows VS Code Webview operation remains HUMAN_REQUIRED under H-M5B-01.
