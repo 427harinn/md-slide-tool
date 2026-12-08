@@ -116,3 +116,11 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **変更**：helper と `slidegen watch` の既定 polling interval を500msに変更した。安定判定、同期分類、安全性のロジックは変更していない。
 - **検証**：Dev Container `npm test` 全94件 PASS、Windows PowerShell 5.1 parser PASS。PR CI の結果は完了報告に記録する。
 - **次**：PR を作成し、CI PASS を確認してマージする。
+### T-427: 開いたまま取り込み（PowerPoint を閉じずに保存のたびに取り込む）
+
+- **状態**：実装・自動検証済み（2026-12-06）。Dev Container の T-427 実 render 7件、比較器回帰5件、`npm test` 105件が PASS。独立 Review / Architecture PASS。
+- **やること**：ロック中の PPTX を一時 snapshot にコピーし、コピー安定性・ZIP・python-pptx 読み込みを検証する。事前 import で同一内容の再保存を判定し、QMD が checkpoint と一致する場合だけ PPTX checkpoint を静かに進める。実変更は T-424 の承認／自動 import を snapshot 入力で行い、ロック中の render を省く。
+- **範囲外**：QMD → PPTX の open 時動作、T-423 helper、競合解決 UI、PR 作成、push。
+- **検証**：ロックありの変更承認、byte-only 再保存、未承認後の新変更、画像差し替え、両側競合、壊れた snapshot の再試行、およびロックなし・T-422/T-423/T-424 回帰をコンテナ統合テストと `npm test` で確認済み（105件 PASS）。
+- **ドキュメント**：`docs/M4_SYNC_ENGINE.md` に「開いている PPTX の読み取りは snapshot 経由で許可、上書きは禁止」を記載する。
+- **未実施事項**：Windows PowerPoint 実機で開いたままの保存・ロック維持・未保存編集保持を確認する。PR 作成・push は行わない。

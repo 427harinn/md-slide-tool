@@ -46,7 +46,7 @@ PowerPoint の open / dirty をロックファイル、排他オープン、COM 
 | QMD 側 | PPTX 側 | M4 の動作 |
 | --- | --- | --- |
 | 変更あり | 変更なし | QMD → PPTX ビルド。ただし PowerPoint が開いている場合は停止・案内 |
-| 変更なし | 変更あり | PPTX → QMD import → 再ビルド。ただし PowerPoint が開いている場合は停止・案内 |
+| 変更なし | 変更あり | PPTX → QMD import → 再ビルド。開いている場合は T-427 の snapshot 経由で import し、render は閉じた後に行う |
 | 変更あり | 変更あり | 競合として停止し、自動上書きしない。M5 へ引き渡す |
 | 変更なし | 変更なし | 同期不要 |
 
@@ -56,7 +56,7 @@ T-416 で `slidegen watch <file.qmd|file.pptx> [--interval-ms <milliseconds>] [-
 
 T-417 で `slidegen watch <file.qmd|file.pptx> --sync` を追加した。`--sync` のない watch のイベント形式・挙動は変更しない。安定した `qmd_changed` は既存の `run_locked(..., ["render"])` 経路で同期する。render 直前に同じフォルダの `~$<PPTXファイル名>` を確認し、さらに document owner lock の内側で recovery 前後にも確認する。存在すれば render を止め、`type: "sync_blocked"` と `reason: "pptx_open"` を持つ JSON Lines 案内イベントを出す。案内には PowerPoint で保存して閉じるよう記載する。同じブロック episode 中は1回だけ通知し、ロックファイルが消えた後も状態が `qmd_changed` なら render を試みる。
 
-T-418 では安定した `pptx_changed` も自動同期する。隣接する `~$<PPTXファイル名>` があれば同期せず、`sync_blocked` / `pptx_open` を同じ変更 episode につき1回だけ出す。ロック解除後も `pptx_changed` であれば、既存 `run_locked(..., ["import", <PPTX>])` を呼び、その成功後に既存 `run_locked(..., ["render"])` を呼ぶ。開始イベントには `phase: "import"`、成功イベントには `phase: "render"` を含める。失敗イベントは `phase: "import"` または `phase: "render"` と失敗理由を含み、失敗した PPTX fingerprint では再試行しない。import 成功後の render 失敗で QMD が `qmd_changed` のまま残った場合も、その import 由来の QMD fingerprint を同じ失敗 episode として抑止する。次の新しい安定変更では再評価する。`conflict`、`in_sync`、`no_checkpoint` は自動処理しない。
+T-418 当初は安定した `pptx_changed` を自動同期し、隣接する `~$<PPTXファイル名>` があれば同期せず `sync_blocked` / `pptx_open` を出していた。逆方向の open 動作は T-427 で snapshot import に更新した。ロックのない既存経路では、`run_locked(..., ["import", <PPTX>])` の成功後に `run_locked(..., ["render"])` を呼ぶ。失敗イベントは `phase: "import"` または `phase: "render"` と失敗理由を含み、失敗した PPTX fingerprint では再試行しない。import 成功後の render 失敗で QMD が `qmd_changed` のまま残った場合も、その import 由来の QMD fingerprint を同じ失敗 episode として抑止する。次の新しい安定変更では再評価する。`conflict`、`in_sync`、`no_checkpoint` は自動処理しない。
 
 `--sync` の安定判定が `conflict` になった場合は `sync_conflict` を出力し、`matches` の内訳と `changed_sides`（`qmd` / `pptx`）および手動解決を求めるメッセージを含める。競合 episode 中は一度だけ通知し、`conflict` 以外へ遷移した後の再競合は新しい episode として通知する。競合中は render/import を実行せず、QMD / PPTX / assets.json / checkpoint を変更しない。通常の judgment イベントは引き続き出力する。
 
@@ -174,3 +174,17 @@ M4 の変更範囲は同期設計に必要な範囲に限定する。`slidegen r
 3. **T-415 で決定・実装済み**：同期チェックポイントの保持項目、保存場所、形式、M3 transaction 内のcommit境界。詳細は「チェックポイントと比較」を参照。
 4. Diff の範囲（M3 が扱える要素の具体的な線引き）。
 5. VS Code 拡張が状態ファイルを更新できない場合（停止・切断等）の扱い。T-424 は15秒より古い状態を open とみなさず、従来の自動同期経路に戻す。
+
+## T-427: 開いた PPTX から snapshot 経由で取り込む
+
+開いている PPTX の**読み取り**は許可する。ロックファイルがある場合も、保存済みの PPTX を `.md-slide-tool/` 配下の一時作業領域へコピーし、その snapshot を検査してから import する。開いている PPTX の**上書き**は従来どおり禁止する。これにより、T-418 の「open 中は PPTX → QMD import を停止する」動作は置き換わる。
+
+対象は `watch --sync` の逆方向（`pptx_changed`）だけ。QMD → PPTX の render は対象外であり、open 中は引き続き `pptx_open` で止める。ロックがない場合の既存 import → render は変更しない。
+
+コピー前後に元 PPTX のサイズと更新時刻を読み、両方が変化していないことを確認する。snapshot 自体も ZIP として開け、python-pptx で Presentation を読み込めることを確認する。コピー中の保存や破損によりいずれかの検査が失敗した回は、prompt・import・checkpoint 更新をせず、同じ fingerprint の失敗として抑止せずに次の poll で再試行する。
+
+QMD と PPTX の両方がチェックポイントから変わって `conflict` の場合は既存どおり停止し、事前 import や静かな checkpoint 前進を行わない。`pptx_changed` では、snapshot に対する import を一時領域で試し、候補 QMD と assets JSON、および候補で参照する画像データを現在のものと比較する。QMD が checkpoint と一致し、候補 QMD/assets/画像データも現在と同じなら、PowerPoint の byte-only resave と判定する。prompt / import をせず、PPTX fingerprint だけ snapshot の値へ進めて `sync_checkpoint_advanced` を出す。
+
+候補内容が変わる場合は T-424 の VS Code prompt または既存の自動 import 経路へ進み、実際の import 入力にも snapshot を使う。未承認なら QMD、assets、checkpoint は変更しない。次回保存では最新 snapshot から再判定する。pause 中は prompt を出さず、QMD open-dirty gate も従来どおり import 前に適用する。
+
+承認後も PPTX lock が残る間は再 render しない。import transaction で QMD、assets、import に必要な metadata と checkpoint を更新し、checkpoint の PPTX fingerprint には snapshot（現在ディスク上の PPTX）の値を記録して `in_sync` にする。PPTX は読み取り元のまま保つ。PowerPoint を閉じた後は、次の通常フローで従来どおり render する。
