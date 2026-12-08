@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { decideStatusLogSignals, formatStatusLogRow, type TerminalState } from "./statusLog";
+import { consumeStatusEvents } from "./statusLog";
 import {
   BufferDiffRecord, claimConflictNotification, ConflictRecord, createBufferDiffTextEdits,
   dirtyQmdPromptAction, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL, DIRTY_QMD_SAVE_LABEL,
@@ -22,7 +22,7 @@ type ProjectState = {
   promptBusy: boolean;
   conflictBusy: boolean;
   bufferPromptBusy: boolean;
-  terminalState?: TerminalState;
+  terminalSeq?: number;
   bufferDiffId?: string;
   bufferDiffPanel?: vscode.WebviewPanel;
   blockedPromptFingerprint?: string;
@@ -52,45 +52,19 @@ function ensureStatusTerminal(show = false): StatusPseudoTerminal {
   return statusPty!;
 }
 
-function appendStatusSignals(projectDir: string, current: TerminalState): void {
+async function readAndUpdateTerminalLog(projectDir: string): Promise<void> {
   const state = states.get(projectDir);
   if (!state) return;
-  const signals = decideStatusLogSignals(state.terminalState, current);
-  for (const signal of signals) {
-    ensureStatusTerminal().writeLine(formatStatusLogRow(signal, path.basename(projectDir), timestamp()));
-  }
-  const activeConflict = current.judgment === "conflict" || current.conflict;
-  state.terminalState = {
-    ...current,
-    conflictReported: activeConflict && (state.terminalState?.conflictReported === true
-      || signals.some(signal => signal.message === "競合を検知")),
-  };
-}
-
-async function readAndUpdateTerminalLog(projectDir: string): Promise<void> {
-  const previous = states.get(projectDir)?.terminalState;
-  let judgment: string | undefined;
-  let blockedReason: string | undefined;
   try {
-    const parsed: unknown = JSON.parse(await fs.readFile(path.join(stateDirectory(projectDir), "sync-state.json"), "utf8"));
-    if (parsed && typeof parsed === "object") {
-      const record = parsed as { judgment?: unknown; blockedReason?: unknown };
-      if (typeof record.judgment === "string") judgment = record.judgment;
-      else judgment = previous?.judgment;
-      if (typeof record.blockedReason === "string") blockedReason = record.blockedReason;
+    const contents = await fs.readFile(path.join(stateDirectory(projectDir), "status-events.jsonl"), "utf8");
+    const consumed = consumeStatusEvents(contents, state.terminalSeq, path.basename(projectDir));
+    for (const row of consumed.rows) ensureStatusTerminal().writeLine(row);
+    state.terminalSeq = consumed.lastSeq;
+  } catch (error) {
+    if (state.terminalSeq === undefined && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      state.terminalSeq = 0;
     }
-  } catch {
-    // Keep the last valid sync state while still observing conflict/reopen marker edges.
-    judgment = previous?.judgment;
-    blockedReason = previous?.blockedReason;
   }
-  const present = async (fileName: string): Promise<boolean> => fs.access(
-    path.join(stateDirectory(projectDir), fileName),
-  ).then(() => true, () => false);
-  const [reopenRequest, conflict] = await Promise.all([
-    present("reopen-request.json"), present("conflict.json"),
-  ]);
-  appendStatusSignals(projectDir, { judgment, blockedReason, reopenRequest, conflict });
 }
 
 function updateTerminalLog(projectDir: string): Promise<void> {
@@ -543,6 +517,7 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   const syncWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/sync-state.json"));
   const conflictWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/conflict.json"));
   const reopenWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/reopen-request.json"));
+  const statusEventsWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/status-events.jsonl"));
   const bufferDiffWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, ".md-slide-tool/buffer-diff.json"));
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   item.text = "$(sync) md-slide: waiting";
@@ -562,8 +537,9 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
       void handleConflict(projectDir, context);
       void updateStatus(projectDir, context);
       void handleBufferDiff(projectDir, context);
+      void updateTerminalLog(projectDir);
     }, 5000),
-    watchers: [watcher, syncWatcher, conflictWatcher, reopenWatcher, bufferDiffWatcher],
+    watchers: [watcher, syncWatcher, conflictWatcher, reopenWatcher, statusEventsWatcher, bufferDiffWatcher],
     statusItem: item,
     promptBusy: false,
     conflictBusy: false,
@@ -584,6 +560,8 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   reopenWatcher.onDidCreate(() => { void updateTerminalLog(projectDir); });
   reopenWatcher.onDidChange(() => { void updateTerminalLog(projectDir); });
   reopenWatcher.onDidDelete(() => { void updateTerminalLog(projectDir); });
+  statusEventsWatcher.onDidCreate(() => { void updateTerminalLog(projectDir); });
+  statusEventsWatcher.onDidChange(() => { void updateTerminalLog(projectDir); });
   bufferDiffWatcher.onDidCreate(() => { void handleBufferDiff(projectDir, context); });
   bufferDiffWatcher.onDidChange(() => { void handleBufferDiff(projectDir, context); });
   bufferDiffWatcher.onDidDelete(() => invalidateBufferDiff(projectDir));

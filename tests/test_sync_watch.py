@@ -777,6 +777,7 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         self.assets = self.project / "deck.assets.json"
         self.reopen_prompt = self.project / ".md-slide-tool" / "reopen-prompt.json"
         self.reopen_request = self.project / ".md-slide-tool" / "reopen-request.json"
+        self.status_events = self.project / ".md-slide-tool" / "status-events.jsonl"
         from PIL import Image
         Image.new("RGB", (320, 180), "navy").save(self.image)
         self.qmd.write_text(
@@ -1007,6 +1008,13 @@ prs.save(path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Status: {expected}", result.stdout)
 
+    def _status_event_messages(self):
+        if not self.status_events.exists() or not self.status_events.is_file():
+            return []
+        return [json.loads(line)["message"] for line in self.status_events.read_text(
+            encoding="utf-8",
+        ).splitlines() if line]
+
     def _run_pause_command(self, command):
         result = subprocess.run(
             ["node", str(ROOT / "cli" / "slidegen.js"), command, str(self.qmd)],
@@ -1150,6 +1158,9 @@ prs.save(path)
         self.assertTrue(requested["autoOpen"])
         self.assertEqual(request["pptxFileName"], "deck.pptx")
         self._next("in_sync")
+        self.assertEqual(self._status_event_messages(), [
+            "ビルド開始", "PowerPoint を開く要求", "ビルド完了",
+        ])
         self.assertNotEqual(self.pptx.read_bytes(), before)
         self._assert_status("in_sync")
         self._assert_no_type("sync_started", 0.2)
@@ -1164,7 +1175,22 @@ prs.save(path)
         self.assertEqual(requested["requestId"], request["requestId"])
         self.assertEqual(request["pptxFileName"], "deck.pptx")
         self._next("in_sync")
+        self.assertEqual(self._status_event_messages(), [
+            "ビルド開始", "PowerPoint を開く要求", "ビルド完了",
+        ])
         self._assert_no_type("sync_reopen_requested", 0.2)
+
+    def test_status_event_write_failure_does_not_stop_watch_sync(self):
+        self.status_events.mkdir()
+        self.qmd.write_text(
+            self.qmd.read_text(encoding="utf-8") + "\nEvent log unavailable.\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self._next_type("sync_started")["judgment"], "qmd_changed")
+        self._next_type("sync_succeeded")
+        self._next_type("sync_reopen_requested")
+        self._next("in_sync")
+        self._assert_status("in_sync")
 
     def test_softbreak_roundtrip_stays_in_sync_and_real_edit_is_detected(self):
         original_text = "Original\nbody: [literal] (text), with punctuation!"
@@ -1247,6 +1273,8 @@ prs.save(path)
         self._next("in_sync")
         self._assert_no_type("sync_reopen_requested", 0.3)
         self._assert_status("in_sync")
+        messages = self._status_event_messages()
+        self.assertIn("PowerPoint を開く要求", messages)
 
     def test_blocked_qmd_render_failure_does_not_request_reopen(self):
         lock = self.project / "~$deck.pptx"
@@ -1641,6 +1669,7 @@ prs.save(path)
         conflict = self._next_type("sync_conflict")
         self.assertEqual(conflict["judgment"], "conflict")
         self.assertEqual(conflict["changed_sides"], ["qmd", "pptx"])
+        self.assertEqual(self._status_event_messages().count("競合を検知"), 1)
         self.assertEqual(conflict["matches"], {"qmd": False, "pptx": False, "assets": True})
         self.assertIn("手動で解決してください", conflict["message"])
         self._assert_no_type("sync_paused", 0.2)
@@ -1653,6 +1682,22 @@ prs.save(path)
         self._assert_no_type("sync_conflict", 0.3)
         self._assert_no_type("sync_started", 0.1)
 
+        # A new stable fingerprint while judgment remains conflict is a new episode.
+        with _atomic_lock(lock_path):
+            self.qmd.write_text(
+                self.qmd.read_text(encoding="utf-8") + "\nChanged during conflict.\n",
+                encoding="utf-8",
+            )
+            self._edit_pptx()
+        changed_conflict = self._next_type("sync_conflict")
+        self.assertNotEqual(changed_conflict.get("conflictId"), conflict.get("conflictId"))
+        deadline = time.monotonic() + 2
+        while self._status_event_messages().count("競合を検知") < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self._status_event_messages().count("競合を検知"), 2)
+        self.assertEqual(self.qmd.read_text(encoding="utf-8").count("Changed during conflict."), 1)
+        self._assert_no_type("sync_conflict", 0.3)
+
         # Revert PPTX to its checkpoint version. The remaining QMD-only change
         # should return to the normal render path and establish a new checkpoint.
         marker.unlink()
@@ -1661,6 +1706,9 @@ prs.save(path)
         self._next_type("sync_succeeded")
         self.assertTrue(self._next_type("sync_reopen_requested")["autoOpen"])
         self._next("in_sync")
+        messages = self._status_event_messages()
+        self.assertEqual(messages.count("競合を検知"), 2)
+        self.assertEqual(messages.count("競合を解決"), 1)
         self._assert_status("in_sync")
         resolved_checkpoint = self.checkpoint.read_bytes()
         self.assertNotEqual(resolved_checkpoint, conflict_files["checkpoint"])
@@ -1679,6 +1727,7 @@ prs.save(path)
         }
         second_conflict = self._next_type("sync_conflict")
         self.assertEqual(second_conflict["changed_sides"], ["qmd", "pptx"])
+        self.assertEqual(self._status_event_messages().count("競合を検知"), 3)
         self.assertEqual(second_conflict["matches"], {"qmd": False, "pptx": False, "assets": True})
         self.assertEqual(self.qmd.read_bytes(), second_conflict_files["qmd"])
         self.assertEqual(self.pptx.read_bytes(), second_conflict_files["pptx"])
@@ -1698,6 +1747,7 @@ prs.save(path)
         self.assertFalse(self.reopen_request.exists())
         self._assert_no_type("sync_reopen_requested", 0.1)
         self._next("in_sync")
+        self.assertEqual(self._status_event_messages(), ["取り込み開始", "取り込み完了"])
         imported_checkpoint = json.loads(self.checkpoint.read_text(encoding="utf-8"))
         self.assertEqual(imported_checkpoint["contentHash"],
                          content_hash_for_files(self.qmd, self.assets))
@@ -2135,6 +2185,7 @@ prs.save(path)
             time.sleep(0.02)
             status = read_status()
         self.assertEqual(status.get("blockedReason"), "qmd_dirty")
+        self.assertIn("ブロック中: qmd_dirty", self._status_event_messages())
         fingerprint = status["pptxFingerprint"]
         stable_mtime = status_path.stat().st_mtime_ns
         time.sleep(0.2)

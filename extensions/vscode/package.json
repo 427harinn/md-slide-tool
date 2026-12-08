@@ -2,7 +2,7 @@
   "name": "md-slide-sync",
   "displayName": "md-slide Sync",
   "description": "VS Code state and import approval bridge for md-slide-tool.",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "publisher": "tinycompany",
   "engines": {
     "vscode": "^1.85.0"

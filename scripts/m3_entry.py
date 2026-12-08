@@ -1247,6 +1247,54 @@ def utc_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+class StatusEventLog:
+    """Append status transitions without allowing the advisory log to break sync."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.seq = self._read_last_seq()
+
+    def _read_last_seq(self) -> int:
+        try:
+            lines = self.path.read_bytes().splitlines()
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            return 0
+        last_seq = 0
+        for line in lines:
+            try:
+                value = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
+                continue
+            seq = value.get("seq") if isinstance(value, dict) else None
+            if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0:
+                last_seq = seq
+        return last_seq
+
+    def append(self, stage: str, message: str) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                existing = self.path.read_bytes()
+            except FileNotFoundError:
+                existing = b""
+            lines = existing.splitlines(keepends=True)
+            if len(lines) > 1000:
+                lines = lines[-500:]
+                existing = b"".join(lines)
+                self.path.write_bytes(existing)
+            seq = self.seq + 1
+            event = {"seq": seq, "at": utc_timestamp(), "stage": stage, "message": message}
+            with self.path.open("ab") as stream:
+                if existing and not existing.endswith(b"\n"):
+                    stream.write(b"\n")
+                stream.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.seq = seq
+        except Exception as exc:
+            print(f"md-slide: could not append status event: {exc}", file=sys.stderr, flush=True)
+
+
 def atomic_write_json(path: Path, value: dict, prefix: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.parent / f".{prefix}-{uuid.uuid4()}.tmp"
@@ -1663,6 +1711,18 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     conflict_resolution_notified_episode = None
     content_recheck_cache = None
     conflict_resolved_event_episode = None
+    status_event_log = StatusEventLog(sync_state_dir(project_dir) / "status-events.jsonl")
+    previous_published_state = None
+    try:
+        published = json.loads((sync_state_dir(project_dir) / "sync-state.json").read_text(encoding="utf-8"))
+        if isinstance(published, dict):
+            previous_published_state = (published.get("judgment"), published.get("blockedReason"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    sync_state_judgment = previous_published_state[0] if previous_published_state else None
+    previous_blocked_reason = previous_published_state[1] if previous_published_state else None
+    conflict_status_reported = (sync_state_dir(project_dir) / "conflict.json").is_file()
+    conflict_resolution_pending = conflict_status_reported or sync_state_judgment == "conflict"
     attempted_sync_qmd = None
     attempted_sync_pptx = None
     attempted_pending_render = None
@@ -1672,7 +1732,6 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
     import_prompt_request_id = None
     import_prompt_write_failed_episode = None
     qmd_dirty_blocked_episode = None
-    sync_state_judgment = None
     sync_state_signature = None
 
     def emit_event(status, result):
@@ -1695,12 +1754,11 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
     def publish_sync_state(status, blocked_reason=None, pptx_fingerprint=None):
-        nonlocal sync_state_judgment, sync_state_signature
+        nonlocal sync_state_judgment, sync_state_signature, previous_blocked_reason
+        nonlocal conflict_status_reported, conflict_resolution_pending
         signature = (status, blocked_reason, pptx_fingerprint)
         if signature == sync_state_signature:
             return
-        sync_state_judgment = status
-        sync_state_signature = signature
         try:
             atomic_write_json(sync_state_dir(project_dir) / "sync-state.json", {
                 "judgment": status,
@@ -1712,6 +1770,30 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
         except OSError:
             # UI state is advisory and must not stop synchronization.
             pass
+        old_judgment = sync_state_judgment
+        if status != old_judgment:
+            if status == "qmd_changed":
+                status_event_log.append("start", "ビルド開始")
+            elif status == "pptx_changed":
+                status_event_log.append("start", "取り込み開始")
+            elif status == "in_sync":
+                if conflict_resolution_pending or old_judgment == "conflict":
+                    status_event_log.append("complete", "競合を解決")
+                    conflict_resolution_pending = False
+                    conflict_status_reported = False
+                elif old_judgment == "qmd_changed":
+                    status_event_log.append("complete", "ビルド完了")
+                elif old_judgment == "pptx_changed":
+                    status_event_log.append("complete", "取り込み完了")
+                elif old_judgment is not None and old_judgment != "conflict":
+                    status_event_log.append("complete", "同期済み")
+            sync_state_judgment = status
+            if status != "conflict" and status != "in_sync":
+                conflict_status_reported = False
+        if blocked_reason and blocked_reason != previous_blocked_reason:
+            status_event_log.append("progress", f"ブロック中: {blocked_reason}")
+        previous_blocked_reason = blocked_reason
+        sync_state_signature = signature
 
     def prepare_buffer_diff(result, fingerprints):
         nonlocal buffer_diff_attempted
@@ -1991,6 +2073,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             and conflict_episode_fingerprints is not None
                             and conflict_episode_fingerprints != conflict_fingerprint_key):
                         # A changed stable fingerprint is a new conflict episode.
+                        conflict_status_reported = False
                         for stale_name in ("conflict.json", "conflict-resolution.json",
                                            "conflict-whole-resolution.json"):
                             try:
@@ -2048,6 +2131,10 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                             **({"reason": import_failure_reason} if import_failure_reason else {}),
                             message="両側の変更が競合したため同期を停止しました。手動で解決してください。",
                         )
+                        if not conflict_status_reported and conflict_id:
+                            status_event_log.append("progress", "競合を検知")
+                            conflict_status_reported = True
+                            conflict_resolution_pending = True
                         conflict_episode_active = True
                         conflict_episode_fingerprints = conflict_fingerprint_key
                     elif sync_is_stable and status != "conflict":
@@ -2298,6 +2385,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                                     project_dir, pptx,
                                                     auto_open=qmd_open_blocked_episode != episode,
                                                 )
+                                                status_event_log.append("progress", "PowerPoint を開く要求")
                                             except OSError as exc:
                                                 emit_sync_event(
                                                     "sync_reopen_request_failed", status, result,
@@ -2573,6 +2661,7 @@ def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False
                                     if approved_request_id is not None:
                                         try:
                                             request = write_reopen_request(project_dir, pptx)
+                                            status_event_log.append("progress", "PowerPoint を開く要求")
                                         except OSError as exc:
                                             emit_sync_event(
                                                 "sync_reopen_request_failed", status, result,

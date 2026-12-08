@@ -1,64 +1,54 @@
-export type TerminalState = {
-  judgment?: string;
-  blockedReason?: string;
-  reopenRequest: boolean;
-  conflict: boolean;
-  conflictReported?: boolean;
-};
-
-export type TerminalLogSignal = {
+export type StatusEvent = {
+  seq: number;
   at: string;
-  deckName: string;
   stage: "start" | "progress" | "complete";
   message: string;
 };
 
+export type StatusEventConsumption = {
+  rows: string[];
+  lastSeq: number;
+};
+
 const stageBars = { start: "[█░░░]", progress: "[██░░]", complete: "[████]" } as const;
 
-export function decideStatusLogSignals(
-  previous: TerminalState | undefined,
-  current: TerminalState,
-): Omit<TerminalLogSignal, "at" | "deckName">[] {
-  if (!previous) return [];
-  const signals: Omit<TerminalLogSignal, "at" | "deckName">[] = [];
-  const oldJudgment = previous.judgment;
-  const judgment = current.judgment;
-  const conflictActive = judgment === "conflict" || current.conflict;
-  const conflictStarted = conflictActive && !previous.conflictReported;
-  const conflictResolved = judgment === "in_sync" && !current.conflict
-    && (oldJudgment === "conflict" || previous.conflict || previous.conflictReported);
-  if (judgment && judgment !== oldJudgment) {
-    if (judgment === "qmd_changed") signals.push({ stage: "start", message: "ビルド開始" });
-    else if (judgment === "pptx_changed") signals.push({ stage: "start", message: "取り込み開始" });
-    else if (judgment === "conflict") { /* emitted once below */ }
-    else if (judgment === "in_sync") {
-      if (current.conflict) { /* Do not claim synchronization while a conflict remains. */ }
-      else if (oldJudgment === "qmd_changed") signals.push({ stage: "complete", message: "ビルド完了" });
-      else if (oldJudgment === "pptx_changed") signals.push({ stage: "complete", message: "取り込み完了" });
-      else if (conflictResolved) {
-        signals.push({ stage: "complete", message: "競合を解決" });
-      } else if (oldJudgment && oldJudgment !== "conflict") {
-        signals.push({ stage: "complete", message: "同期済み" });
-      }
-    }
+function parseStatusEvent(line: string): StatusEvent | undefined {
+  try {
+    const value: unknown = JSON.parse(line);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    if (keys.join(",") !== "at,message,seq,stage"
+      || !Number.isSafeInteger(record.seq) || (record.seq as number) < 1
+      || typeof record.at !== "string" || Number.isNaN(Date.parse(record.at))
+      || !["start", "progress", "complete"].includes(record.stage as string)
+      || typeof record.message !== "string") return undefined;
+    return record as StatusEvent;
+  } catch {
+    return undefined;
   }
-  if (conflictStarted) signals.push({ stage: "progress", message: "競合を検知" });
-  if (conflictResolved && !signals.some(signal => signal.message === "競合を解決")) {
-    signals.push({ stage: "complete", message: "競合を解決" });
-  }
-  if (current.blockedReason && current.blockedReason !== previous.blockedReason) {
-    signals.push({ stage: "progress", message: `ブロック中: ${current.blockedReason}` });
-  }
-  if (current.reopenRequest && !previous.reopenRequest) {
-    signals.push({ stage: "progress", message: "PowerPoint を開く要求" });
-  }
-  return signals;
 }
 
-export function formatStatusLogRow(
-  signal: Omit<TerminalLogSignal, "at" | "deckName">,
+function localTime(at: string): string {
+  const date = new Date(at);
+  return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+}
+
+export function formatStatusLogRow(event: StatusEvent, deckName: string): string {
+  return `${localTime(event.at)} ${stageBars[event.stage]} ${deckName}: ${event.message}`;
+}
+
+/** Consume valid, unseen event rows. An undefined cursor marks the initial no-replay read. */
+export function consumeStatusEvents(
+  contents: string,
+  displayedSeq: number | undefined,
   deckName: string,
-  at: string,
-): string {
-  return `${at} ${stageBars[signal.stage]} ${deckName}: ${signal.message}`;
+): StatusEventConsumption {
+  const events = contents.split(/\r?\n/).map(parseStatusEvent).filter((event): event is StatusEvent => event !== undefined);
+  const lastSeq = Math.max(displayedSeq ?? 0, ...events.map(event => event.seq));
+  if (displayedSeq === undefined) return { rows: [], lastSeq };
+  return {
+    rows: events.filter(event => event.seq > displayedSeq).map(event => formatStatusLogRow(event, deckName)),
+    lastSeq,
+  };
 }
