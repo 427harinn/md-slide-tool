@@ -2,7 +2,7 @@
   "name": "md-slide-sync",
   "displayName": "md-slide Sync",
   "description": "VS Code state and import approval bridge for md-slide-tool.",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "publisher": "tinycompany",
   "engines": {
     "vscode": "^1.85.0"
@@ -26,7 +26,7 @@
   "scripts": {
     "compile": "tsc -p ./",
     "check": "tsc --noEmit -p ./",
-    "test": "npm run compile && node --test test/conflict.test.cjs test/statusLog.test.cjs",
+    "test": "npm run compile && node --test test/conflict.test.cjs test/statusLog.test.cjs test/terminalPoll.test.cjs",
     "vscode:prepublish": "npm run compile",
     "package": "npx @vscode/vsce package"
   },

@@ -3,6 +3,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { consumeStatusEvents } from "./statusLog";
+import { TerminalPollBursts } from "./terminalPoll";
 import {
   BufferDiffRecord, claimConflictNotification, ConflictRecord, createBufferDiffTextEdits,
   dirtyQmdPromptAction, DIRTY_QMD_COMPARE_LABEL, DIRTY_QMD_LATER_LABEL, DIRTY_QMD_SAVE_LABEL,
@@ -17,6 +18,7 @@ type ImportPrompt = { pptxFileName: string; requestId: string; requestedAt: stri
 type ProjectState = {
   projectDir: string;
   timer: NodeJS.Timeout;
+  terminalTimer?: NodeJS.Timeout;
   watchers: vscode.FileSystemWatcher[];
   statusItem: vscode.StatusBarItem;
   promptBusy: boolean;
@@ -30,6 +32,7 @@ type ProjectState = {
 
 const states = new Map<string, ProjectState>();
 const terminalUpdateQueues = new Map<string, Promise<void>>();
+const terminalPollBursts = new TerminalPollBursts();
 
 class StatusPseudoTerminal implements vscode.Pseudoterminal {
   private readonly writeEmitter = new vscode.EventEmitter<string>();
@@ -50,6 +53,22 @@ function ensureStatusTerminal(show = false): StatusPseudoTerminal {
   }
   if (show) statusTerminal.show(true);
   return statusPty!;
+}
+
+function startTerminalPolling(state: ProjectState): void {
+  if (state.terminalTimer) return;
+  state.terminalTimer = setInterval(() => { void updateTerminalLog(state.projectDir); }, 1000);
+}
+
+function stopTerminalPolling(state: ProjectState): void {
+  if (state.terminalTimer) clearInterval(state.terminalTimer);
+  state.terminalTimer = undefined;
+  terminalPollBursts.stop(state.projectDir);
+}
+
+function stopAllTerminalPolling(): void {
+  for (const state of states.values()) stopTerminalPolling(state);
+  terminalPollBursts.stopAll();
 }
 
 async function readAndUpdateTerminalLog(projectDir: string): Promise<void> {
@@ -537,8 +556,8 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
       void handleConflict(projectDir, context);
       void updateStatus(projectDir, context);
       void handleBufferDiff(projectDir, context);
-      void updateTerminalLog(projectDir);
     }, 5000),
+    terminalTimer: undefined,
     watchers: [watcher, syncWatcher, conflictWatcher, reopenWatcher, statusEventsWatcher, bufferDiffWatcher],
     statusItem: item,
     promptBusy: false,
@@ -546,6 +565,7 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
     bufferPromptBusy: false,
   };
   states.set(projectDir, state);
+  startTerminalPolling(state);
   watcher.onDidCreate(() => { void handlePrompt(projectDir); });
   watcher.onDidChange(() => { void handlePrompt(projectDir); });
   conflictWatcher.onDidCreate(() => { void handleConflict(projectDir, context); });
@@ -579,6 +599,7 @@ function refreshOpenProjects(context: vscode.ExtensionContext): void {
     void writeState(projectDir);
     if (!projectDirs.has(projectDir)) {
       clearInterval(state.timer);
+      stopTerminalPolling(state);
       state.watchers.forEach(item => item.dispose());
       state.statusItem.dispose();
       states.delete(projectDir);
@@ -589,19 +610,24 @@ function refreshOpenProjects(context: vscode.ExtensionContext): void {
 export function activate(context: vscode.ExtensionContext): void {
   ensureStatusTerminal(true);
   context.subscriptions.push({ dispose: () => {
+    stopAllTerminalPolling();
     statusTerminal?.dispose();
     statusTerminal = undefined;
     statusPty = undefined;
   } });
   context.subscriptions.push(vscode.window.onDidCloseTerminal(closed => {
     if (closed === statusTerminal) {
+      stopAllTerminalPolling();
       statusTerminal = undefined;
       statusPty = undefined;
     }
   }));
   context.subscriptions.push(vscode.commands.registerCommand("md-slide.showTerminal", () => {
     const pty = ensureStatusTerminal(true);
-    for (const state of states.values()) void updateTerminalLog(state.projectDir);
+    for (const state of states.values()) {
+      startTerminalPolling(state);
+      void updateTerminalLog(state.projectDir);
+    }
     return pty;
   }));
   context.subscriptions.push(vscode.commands.registerCommand(
@@ -615,11 +641,20 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidOpenTextDocument(() => refreshOpenProjects(context)),
     vscode.workspace.onDidCloseTextDocument(() => refreshOpenProjects(context)),
     vscode.workspace.onDidChangeTextDocument(() => refreshOpenProjects(context)),
-    vscode.workspace.onDidSaveTextDocument(() => refreshOpenProjects(context)),
+    vscode.workspace.onDidSaveTextDocument(document => {
+      refreshOpenProjects(context);
+      if (document.uri.scheme !== "file"
+        || path.extname(document.uri.fsPath).toLowerCase() !== ".qmd") return;
+      const projectDir = path.dirname(document.uri.fsPath);
+      if (!states.has(projectDir)) return;
+      void updateTerminalLog(projectDir);
+      terminalPollBursts.startOrExtend(projectDir, () => { void updateTerminalLog(projectDir); });
+    }),
   );
   context.subscriptions.push({ dispose: () => {
     for (const state of states.values()) {
       clearInterval(state.timer);
+      stopTerminalPolling(state);
       state.watchers.forEach(item => item.dispose());
     }
     states.clear();
@@ -629,6 +664,7 @@ export function activate(context: vscode.ExtensionContext): void {
 export function deactivate(): void {
   for (const state of states.values()) {
     clearInterval(state.timer);
+    stopTerminalPolling(state);
     state.watchers.forEach(item => item.dispose());
   }
   states.clear();

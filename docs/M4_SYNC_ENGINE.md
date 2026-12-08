@@ -92,7 +92,7 @@ python3 scripts/watch_supervisor.py
 
 supervisor は2秒間隔で `projects/<name>/<name>_pptx.qmd` だけを走査し、各 deck の `python3 scripts/m3_entry.py watch <qmd> --sync` を一度起動する。自身の管理外でも `/proc` の引数がこの script・QMD・`--sync` に完全一致する watcher がすでにあれば起動しない。deck フォルダが削除された watcher は SIGINT で停止し、タイムアウト時だけ terminate / kill へ進む。予期せず終了した watcher は再起動する。リポジトリ直下や `manual-check*` は走査対象ではない。Ctrl+C で管理下の watcher を停止する。
 
-VS Code 拡張は watcher が `.md-slide-tool/status-events.jsonl` に追記する状態イベントを `md-slide-tool` 疑似端末に時刻・デッキ名・段階バー付きで表示する。各 JSON Lines イベントは `seq`（デッキ単位の連番）、UTC ISO 8601 の `at`、`stage`、`message` の4キーを持つ。watcher 再起動後も既存の最後の正常な `seq` から続ける。追記直前に既存行が1000行を超えていれば、最後の500行を残して追記する。拡張は初回観測時に末尾の `seq` を表示済みとして過去ログを再生せず、その後は5秒ポーリングで表示済み最大 `seq` より大きいイベントだけを読む。ファイル watcher は早期表示のために併用する。壊れた JSON Lines は読み飛ばし、ターミナル表示にはイベントの `at` をローカル時刻へ変換して使う。既存の状態 JSON 形式とステータスバー表示は変えない。拡張の版は `0.2.7`。
+VS Code 拡張は watcher が `.md-slide-tool/status-events.jsonl` に追記する状態イベントを `md-slide-tool` 疑似端末に時刻・デッキ名・段階バー付きで表示する。各 JSON Lines イベントは `seq`（デッキ単位の連番）、UTC ISO 8601 の `at`、`stage`、`message` の4キーを持つ。watcher 再起動後も既存の最後の正常な `seq` から続ける。追記直前に既存行が1000行を超えていれば、最後の500行を残して追記する。拡張は初回観測時に末尾の `seq` を表示済みとして過去ログを再生せず、その後は1秒間隔の専用ポーリングで表示済み最大 `seq` より大きいイベントだけを読む。構成済みプロジェクト内の QMD 保存時は直ちに一度読み取り、続けて0.5秒間隔で10秒間の高速ポーリングを行う。同じプロジェクトで再保存された場合は高速ポーリングの終了時刻を10秒後へ延長する。ファイル watcher も早期表示のために併用する。壊れた JSON Lines は読み飛ばし、ターミナル表示にはイベントの `at` をローカル時刻へ変換して使う。既存の状態 JSON 形式、他の5秒ポーリング、ステータスバー表示は変えない。拡張の版は `0.2.8`。
 
 ## T-423: blocked 時点の確認と Yes 承認による保存・クローズ
 
