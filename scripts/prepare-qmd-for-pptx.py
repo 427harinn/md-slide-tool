@@ -11,7 +11,7 @@ from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m2_identity import atomic_write_text, new_id, validate_id
-from m6_style import parse_style
+from m6_style import parse_style, part_is_usable
 
 
 HEADING_PATTERN = re.compile(r'^\s*##\s+(.+?)\s*$')
@@ -204,13 +204,7 @@ def main() -> int:
         pattern_open = re.match(r"^\s*:::\s*\{\.(cols3v|cols3h|flowv|triangle|flowh|compare|band|grid)(?:\s|\})", line)
         if pattern_open:
             part = pattern_open.group(1)
-            frame_role = {
-                "cols3v": "card", "cols3h": "bar", "flowv": "bar",
-                "triangle": "card", "flowh": "card", "compare": "divider",
-                "band": "band", "grid": "card",
-            }[part]
-            geometry = style.get(f"{part}.{frame_role}", {})
-            usable = "frame" in style and part in style and all(key in geometry for key in ("x", "y", "w", "h"))
+            usable = part_is_usable(style, part)
             if not usable:
                 # Preserve unusable patterns as ordinary Quarto content; the
                 # postprocessor emits the detailed slide/part warning.

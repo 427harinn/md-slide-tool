@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import sys
+import math
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -11,13 +13,14 @@ from typing import Any
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE
+from pptx.enum.dml import MSO_THEME_COLOR
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.util import Cm, Pt
 
 try:
-    from m6_style import PARTS, ROLES, parse_style
+    from m6_style import PARTS, ROLES, parse_style, part_is_usable
 except ImportError:
-    from .m6_style import PARTS, ROLES, parse_style
+    from .m6_style import PARTS, ROLES, parse_style, part_is_usable
 
 EMU_PER_CM = 360000
 IMAGE_RE = re.compile(r"!\[(.*?)\]\(([^)]+)\)")
@@ -111,7 +114,11 @@ def role_box(style: dict[str, dict[str, Any]], part: str, role: str) -> dict[str
     data = style.get(f"{part}.{role}")
     if not data or "w" not in data or "h" not in data:
         return None
-    return {k: float(data[k]) for k in ("x", "y", "w", "h") if k in data}
+    result = {k: float(data[k]) for k in ("x", "y", "w", "h") if k in data}
+    if role in {"card", "bar", "band", "divider"}:
+        result.setdefault("x", 0.0)
+        result.setdefault("y", 0.0)
+    return result
 
 
 def baseline(style: dict[str, dict[str, Any]], part: str) -> tuple[float, float, float, float] | None:
@@ -158,11 +165,32 @@ def color(value: str) -> RGBColor:
     return RGBColor.from_string(value.lstrip("#"))
 
 
-def shape_color(style, part: str, role: str) -> RGBColor:
+THEME_COLORS = {
+    "dk1": MSO_THEME_COLOR.DARK_1, "lt1": MSO_THEME_COLOR.LIGHT_1,
+    "dk2": MSO_THEME_COLOR.DARK_2, "lt2": MSO_THEME_COLOR.LIGHT_2,
+    "tx1": MSO_THEME_COLOR.TEXT_1, "bg1": MSO_THEME_COLOR.BACKGROUND_1,
+    "tx2": MSO_THEME_COLOR.TEXT_2, "bg2": MSO_THEME_COLOR.BACKGROUND_2,
+    **{f"accent{i}": getattr(MSO_THEME_COLOR, f"ACCENT_{i}") for i in range(1, 7)},
+    "hlink": MSO_THEME_COLOR.HYPERLINK, "folhlink": MSO_THEME_COLOR.FOLLOWED_HYPERLINK,
+}
+
+
+def apply_color(color_format, value: str) -> None:
+    if value.startswith("theme:"):
+        token = value[6:]
+        scheme, marker, brightness = token.partition("@")
+        color_format.theme_color = THEME_COLORS[scheme.lower()]
+        if marker:
+            color_format.brightness = float(brightness)
+    else:
+        color_format.rgb = color(value)
+
+
+def shape_color(style, part: str, role: str) -> str:
     value = style_value(style, part, role, "fill")
     if not value or value == "none":
         value = style_value(style, part, role, "border-color", "#404040")
-    return color(value)
+    return value
 
 
 def draw_frame(slide, part: str, role: str, box: tuple[int, int, int, int], style, name: str):
@@ -179,19 +207,19 @@ def draw_frame(slide, part: str, role: str, box: tuple[int, int, int, int], styl
         shape.fill.background()
     else:
         shape.fill.solid()
-        shape.fill.fore_color.rgb = color(data["fill"])
+        apply_color(shape.fill.fore_color, data["fill"])
     width = float(data.get("border-width", 0))
     if width <= 0:
         shape.line.fill.background()
     else:
-        shape.line.color.rgb = color(data.get("border-color", "#404040"))
+        apply_color(shape.line.color, data.get("border-color", "#404040"))
         shape.line.width = Pt(width)
     return shape
 
 
-def draw_text(slide, text: str, part: str, role: str, box, style, name: str, slide_no: int) -> None:
+def draw_text(slide, text: str, part: str, role: str, box, style, name: str, slide_no: int) -> int:
     if not text.strip():
-        return
+        return 0
     shape = slide.shapes.add_textbox(*box)
     set_shape_name(shape, name)
     tf = shape.text_frame
@@ -214,13 +242,20 @@ def draw_text(slide, text: str, part: str, role: str, box, style, name: str, sli
             if props.get("font-name"):
                 run.font.name = props["font-name"]
             if props.get("font-color"):
-                run.font.color.rgb = color(props["font-color"])
-    max_chars = max((len(line) for line in lines), default=0)
-    font_size = float(style_value(style, part, role, "font-size", 18))
-    capacity = max(1, int(box[2] / max(1, Pt(font_size * 0.6))))
-    line_count = sum(max(1, (len(line) + capacity - 1) // capacity) for line in lines)
-    if line_count * font_size * 1.2 > box[3] / 12700:
+                apply_color(run.font.color, props["font-color"])
+    font_size = float(style_value(style, part, role, "font-size", 28 if role == "title" else 24 if role == "heading" else 18))
+    width_pt = box[2] / 12700
+    line_count = 0
+    for line in lines:
+        text_width = sum(font_size if unicodedata.east_asian_width(char) in {"F", "W"} else font_size * 0.5
+                         for char in line)
+        line_count += max(1, math.ceil(text_width / max(0.01, width_pt)))
+    line_height_emu = font_size * 1.2 * 12700
+    fitted_lines = int(box[3] // line_height_emu)
+    excess = max(0, int(line_count * line_height_emu - box[3])) if line_count > fitted_lines else 0
+    if excess:
         warn(slide_no, part, f"{role} text may overflow its allocated box")
+    return excess
 
 
 def parse_image(text: str) -> tuple[str, str] | None:
@@ -308,8 +343,8 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
     if "frame" not in style:
         warn(slide_no, part, "frame selector is missing; rendered as ordinary content")
         return False
-    if part not in style:
-        warn(slide_no, part, "part selector is missing; rendered as ordinary content")
+    if not part_is_usable(style, part):
+        warn(slide_no, part, "part or role selector / frame geometry is missing; rendered as ordinary content")
         return False
     items = part_items(pattern)
     columns_data = compare_columns(pattern) if part == "compare" else []
@@ -328,8 +363,8 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
     boxes = [role_box(style, part, r) for r in ROLES[part]]
     fixed = {"card", "bar", "band", "divider"}
     for role, box in zip(ROLES[part], boxes):
-        if role in fixed and (box is None or "x" not in box or "y" not in box):
-            warn(slide_no, part, f"required frame role {role} lacks x/y/w/h; rendered as ordinary content")
+        if role in fixed and box is None:
+            warn(slide_no, part, f"required frame role {role} lacks w/h; rendered as ordinary content")
             return False
         if role not in fixed and (box is None or not all(key in box for key in ("x", "y", "w", "h"))):
             warn(slide_no, part, f"role {role} lacks x/y/w/h; role omitted")
@@ -352,15 +387,32 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
             override = None
     if part == "flowv":
         cols, rows = 1, count_for_layout
+    elif part == "cols3h":
+        cols, rows = 1, count_for_layout
     else:
         cols, rows = grid_shape(count_for_layout, override) if part == "grid" else (count_for_layout, 1)
-    cell_w = (tw - cm(gap) * (cols - 1)) / cols
-    cell_h = (th - cm(gap_y) * (rows - 1)) / rows if part in {"grid", "flowv"} else th
+    cell_w = tw if part == "cols3h" else (tw - cm(gap) * (cols - 1)) / cols
+    cell_h = (th - cm(gap_y) * (rows - 1)) / rows if part in {"grid", "flowv", "cols3h"} else th
     frame_role = next((r for r in ("card", "bar", "band") if r in ROLES[part]), None)
     frame_style = role_box(style, part, frame_role) if frame_role else None
+    triangle_scale = 1.0
+    triangle_card_boxes: list[tuple[int, int, int, int]] = []
+    if part == "triangle" and frame_style:
+        triangle_scale = min(1.0, tw / max(1, 2 * cm(frame_style["w"])),
+                             th / max(1, 2 * cm(frame_style["h"])))
+        card_w, card_h = int(cm(frame_style["w"]) * triangle_scale), int(cm(frame_style["h"]) * triangle_scale)
+        triangle_card_boxes = [
+            (tx + (tw - card_w) // 2, ty, card_w, card_h),
+            (tx, ty + th - card_h, card_w, card_h),
+            (tx + tw - card_w, ty + th - card_h, card_w, card_h),
+        ]
+    triangle_centers: list[tuple[int, int]] = []
     for index in range(count):
         row, col = divmod(index, cols)
         cell = (tx + int(col * (cell_w + cm(gap))), ty + int(row * (cell_h + cm(gap_y))), int(cell_w), int(cell_h))
+        if part == "triangle" and index < len(triangle_card_boxes):
+            cell = triangle_card_boxes[index]
+            triangle_centers.append((cell[0] + cell[2] // 2, cell[1] + cell[3] // 2))
         element = index + 1
         if part == "compare":
             heading, body, image_path, image_alt = columns_data[index]
@@ -368,10 +420,13 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
         else:
             item = items[index] if index < len(items) else ("", "", "")
         image_path, title, body = item
+        overflow_entries: list[tuple[float, int]] = []
         for role, rbox in zip(ROLES[part], boxes):
             if rbox is None or not all(k in rbox for k in ("x", "y", "w", "h")):
                 continue
             if role == "arrow":
+                if part == "triangle":
+                    continue
                 if index >= count - 1:
                     continue
                 if part == "flowv":
@@ -396,21 +451,49 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
                           min(cm(rbox["w"]), col_width), min(cm(rbox["h"]), th))
             elif frame_style:
                 target_frame = (cell[0], cell[1], cell[2], cell[3])
-                clipped = placed_box(rbox, frame_style, target_frame, part, role, slide_no)
+                if part == "triangle":
+                    clipped = (
+                        cell[0] + int(cm(rbox["x"] - frame_style["x"]) * triangle_scale),
+                        cell[1] + int(cm(rbox["y"] - frame_style["y"]) * triangle_scale),
+                        int(cm(rbox["w"]) * triangle_scale), int(cm(rbox["h"]) * triangle_scale),
+                    )
+                    clipped = (clipped[0], clipped[1], min(clipped[2], cell[0] + cell[2] - clipped[0]),
+                               min(clipped[3], cell[1] + cell[3] - clipped[1]))
+                else:
+                    clipped = placed_box(rbox, frame_style, target_frame, part, role, slide_no)
                 if clipped is None:
                     continue
                 rb = clipped
             else:
                 # Unframed roles (arrows and compare decoration) retain reference size.
                 rb = (cell[0] + cm(rbox["x"] - base[0]), cell[1] + cm(rbox["y"] - base[1]), cm(rbox["w"]), cm(rbox["h"]))
+            if role not in {"card", "bar", "band", "arrow", "underline", "divider"}:
+                shift_y = sum(amount for anchor_y, amount in overflow_entries if rbox["y"] > anchor_y)
+                if shift_y:
+                    shifted_y = rb[1] + shift_y
+                    if frame_style and part != "compare":
+                        frame_bottom = cell[1] + cell[3]
+                        if shifted_y + rb[3] > frame_bottom:
+                            warn(slide_no, part, f"{role} shifted below its frame and was clipped")
+                            rb = (rb[0], shifted_y, rb[2], max(0, frame_bottom - shifted_y))
+                        else:
+                            rb = (rb[0], shifted_y, rb[2], rb[3])
+                    else:
+                        rb = (rb[0], shifted_y, rb[2], rb[3])
+                if rb[2] <= 0 or rb[3] <= 0:
+                    continue
             name = f"ms6:{part}:{role}" if part == "band" else f"ms6:{part}:{element}:{role}"
             if role in {"card", "bar", "band"}:
                 draw_frame(ppt_slide, part, role, rb, style, name)
             elif role in {"title", "heading"}:
-                draw_text(ppt_slide, title, part, role, rb, style, name, slide_no)
+                excess = draw_text(ppt_slide, title, part, role, rb, style, name, slide_no)
+                if excess:
+                    overflow_entries.append((rbox["y"], excess))
             elif role in {"body", "text"}:
                 contents = body.replace(" / ", "\n") if part == "cols3h" else body
-                draw_text(ppt_slide, contents, part, role, rb, style, name, slide_no)
+                excess = draw_text(ppt_slide, contents, part, role, rb, style, name, slide_no)
+                if excess:
+                    overflow_entries.append((rbox["y"], excess))
             elif role in {"image", "icon"}:
                 if image_path:
                     path = (qmd_dir / image_path).resolve()
@@ -426,13 +509,28 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
                     continue
                 shape = ppt_slide.shapes.add_shape(MSO_AUTO_SHAPE_TYPE.RECTANGLE, *rb)
                 set_shape_name(shape, f"ms6:{part}:{role}")
-                shape.fill.solid(); shape.fill.fore_color.rgb = shape_color(style, part, role)
+                shape.fill.solid(); apply_color(shape.fill.fore_color, shape_color(style, part, role))
                 shape.line.fill.background()
             elif role == "arrow" and index < count - 1:
                 # The arrow's own style coordinates define a native chevron/arrow box.
                 shape = ppt_slide.shapes.add_shape(MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW if part == "flowh" else MSO_AUTO_SHAPE_TYPE.DOWN_ARROW, *rb)
                 set_shape_name(shape, name)
-                shape.fill.solid(); shape.fill.fore_color.rgb = shape_color(style, part, role)
+                shape.fill.solid(); apply_color(shape.fill.fore_color, shape_color(style, part, role))
+                shape.line.fill.background()
+    if part == "triangle" and len(triangle_centers) == 3:
+        arrow_box = role_box(style, part, "arrow")
+        if arrow_box:
+            arrow_w, arrow_h = cm(arrow_box["w"]), cm(arrow_box["h"])
+            for index, (start, end) in enumerate(((triangle_centers[0], triangle_centers[1]),
+                                                   (triangle_centers[1], triangle_centers[2]),
+                                                   (triangle_centers[2], triangle_centers[0])), 1):
+                mid_x, mid_y = (start[0] + end[0]) // 2, (start[1] + end[1]) // 2
+                angle = math.degrees(math.atan2(end[1] - start[1], end[0] - start[0]))
+                shape = ppt_slide.shapes.add_shape(MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW,
+                                                   mid_x - arrow_w // 2, mid_y - arrow_h // 2, arrow_w, arrow_h)
+                shape.rotation = angle
+                set_shape_name(shape, f"ms6:{part}:{index}:arrow")
+                shape.fill.solid(); apply_color(shape.fill.fore_color, shape_color(style, part, "arrow"))
                 shape.line.fill.background()
     return True
 
@@ -444,7 +542,7 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
     slide_offset = 1 if re.search(r"(?m)^\s*title\s*:", front) else 0
     style = parse_style(style_path.read_text(encoding="utf-8")) if style_path.is_file() else {}
     ppt = Presentation(str(pptx_path))
-    if not any(s.patterns for s in slides):
+    if not any(s.patterns or "band-text" in s.attrs for s in slides):
         return
     original_shape_counts = [len(slide.shapes) for slide in ppt.slides]
     for source in slides:
@@ -462,7 +560,8 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
         y = top
         width = max(0.1, int(ppt.slide_width) / EMU_PER_CM - left - right)
         height = max(0.1, int(ppt.slide_height) / EMU_PER_CM - top - bottom)
-        automatic_band = source.patterns and source.attrs.get("band", "true").lower() != "false" and not any(p.part == "band" for p in source.patterns)
+        automatic_band = ("band-text" in source.attrs and source.attrs.get("band", "true").lower() != "false"
+                          and not any(p.part == "band" for p in source.patterns))
         band_h = baseline(style, "band")
         explicit_band = next((p for p in source.patterns if p.part == "band"), None)
         fixed_h = band_h[3] if automatic_band and band_h else 0
@@ -470,7 +569,7 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
             fixed_h = baseline(style, "band")[3] if baseline(style, "band") else 0
         parts = []
         for p in source.patterns:
-            if p.part in PARTS and p.part not in {"cover", "toc"} and p.part in style:
+            if p.part in PARTS and p.part not in {"cover", "toc"} and part_is_usable(style, p.part):
                 b = baseline(style, p.part)
                 if p.part == "band":
                     if b and b[3] > 0:
@@ -492,7 +591,7 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
         for p in source.patterns:
             if id(p) not in success_parts:
                 draw_pattern(slide, p, style, (cm(x), cm(y), cm(width), cm(height)), qmd_path.parent, slide_no)
-        if automatic_band and success_parts:
+        if automatic_band:
             pbox = baseline(style, "band")
             if pbox:
                 target = (x, y + height - pbox[3], width, pbox[3])

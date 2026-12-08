@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import zipfile
 from pathlib import Path
 
 from pptx import Presentation
+from pptx.dml.color import MSO_THEME_COLOR
 from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE
 from pptx.util import Cm
 
@@ -162,7 +164,32 @@ flowh.arrow { x: 2cm; y: 1cm; w: 0.8cm; h: 0.5cm; fill: #222222; }
         first = shapes["ms6:flowh:1:card"]
         self.assertEqual(arrow.left, first.left + first.width)
 
-    def test_triangle_has_three_cards_and_two_interstitial_arrows(self):
+    def test_cols3h_uses_three_full_width_stacked_bars_with_left_images(self):
+        from PIL import Image
+        Image.new("RGB", (20, 20), "red").save(self.root / "bar-image.png")
+        style = STYLE + """
+cols3h { gap-y: 0.4cm; }
+cols3h.bar { x: 0cm; y: 0cm; w: 20cm; h: 3cm; fill: #EEEEEE; }
+cols3h.image { x: 0.5cm; y: 0.5cm; w: 2cm; h: 2cm; }
+cols3h.title { x: 3cm; y: 0.4cm; w: 8cm; h: 0.6cm; }
+cols3h.body { x: 3cm; y: 1.2cm; w: 15cm; h: 1.5cm; }
+"""
+        rows = "\n".join(
+            f"- ![photo](bar-image.png) | Title {i} | Body {i}" for i in range(3)
+        )
+        _, slide = self.render(self.qmd_text(f"::: {{.cols3h}}\n{rows}\n:::"), style)
+        shapes = self.named(slide)
+        bars = [shapes[f"ms6:cols3h:{i}:bar"] for i in range(1, 4)]
+        self.assertEqual(len({bar.left for bar in bars}), 1)
+        self.assertTrue(bars[0].top < bars[1].top < bars[2].top)
+        self.assertTrue(all(bar.width == Cm(33.87 - 2 - 2) for bar in bars))
+        for index in range(1, 4):
+            self.assertLess(
+                shapes[f"ms6:cols3h:{index}:image"].left,
+                shapes[f"ms6:cols3h:{index}:title"].left,
+            )
+
+    def test_triangle_uses_three_corner_layout_and_three_cycle_arrows(self):
         style = STYLE + """
 triangle { gap-x: 0.8cm; }
 triangle.card { x: 0cm; y: 0cm; w: 5cm; h: 4cm; }
@@ -172,8 +199,32 @@ triangle.arrow { x: 2cm; y: 1cm; w: 0.8cm; h: 0.5cm; fill: #222222; }
 """
         qmd = self.qmd_text("::: {.triangle}\n- One | A\n- Two | B\n- Three | C\n:::")
         _, slide = self.render(qmd, style)
-        self.assertEqual(sum(s.name.endswith(":card") for s in slide.shapes), 3)
-        self.assertEqual(sum(s.name.endswith(":arrow") for s in slide.shapes), 2)
+        shapes = self.named(slide)
+        cards = [shapes[f"ms6:triangle:{i}:card"] for i in range(1, 4)]
+        self.assertEqual(len(cards), 3)
+        centers = [
+            (card.left + card.width / 2, card.top + card.height / 2)
+            for card in cards
+        ]
+        self.assertLess(cards[0].top, cards[1].top)
+        self.assertLess(cards[0].top, cards[2].top)
+        self.assertAlmostEqual(centers[0][0], (centers[1][0] + centers[2][0]) / 2, delta=Cm(1))
+        self.assertLess(centers[1][0], centers[2][0])
+        self.assertEqual(sum(s.name.endswith(":arrow") for s in slide.shapes), 3)
+        for index, (start_index, end_index) in enumerate(((0, 1), (1, 2), (2, 0)), start=1):
+            arrow = shapes[f"ms6:triangle:{index}:arrow"]
+            midpoint = (
+                (centers[start_index][0] + centers[end_index][0]) / 2,
+                (centers[start_index][1] + centers[end_index][1]) / 2,
+            )
+            arrow_center = (arrow.left + arrow.width / 2, arrow.top + arrow.height / 2)
+            self.assertAlmostEqual(arrow_center[0], midpoint[0], delta=Cm(0.5))
+            self.assertAlmostEqual(arrow_center[1], midpoint[1], delta=Cm(0.5))
+            expected_angle = math.degrees(math.atan2(
+                centers[end_index][1] - centers[start_index][1],
+                centers[end_index][0] - centers[start_index][0],
+            )) % 360
+            self.assertAlmostEqual(arrow.rotation % 360, expected_angle, delta=2)
 
     def test_fixed_count_warning_and_missing_inner_role_warning(self):
         qmd = self.qmd_text("::: {.cols3v}\n- One | A\n- Two | B\n:::")
@@ -211,13 +262,19 @@ triangle.arrow { x: 2cm; y: 1cm; w: 0.8cm; h: 0.5cm; fill: #222222; }
         self.assertIn("Left", texts)
         self.assertIn("Right", texts)
 
-    def test_automatic_band_and_suppression(self):
+    def test_automatic_band_requires_band_text_and_respects_suppression(self):
         part = "::: {.grid}\n- A | B\n- C | D\n:::\n"
         _, slide = self.render(self.qmd_text(part))
-        self.assertIn("ms6:band:band", self.named(slide))
+        self.assertNotIn("ms6:band:band", self.named(slide))
         self.pptx.unlink()
         prs = Presentation(); prs.slide_width = Cm(33.87); prs.slide_height = Cm(19.05); prs.slides.add_slide(prs.slide_layouts[6]); prs.save(self.pptx)
-        _, slide = self.render(self.qmd_text(part, "## Sample {band=false}"))
+        _, slide = self.render(self.qmd_text(part, '## Sample {band-text="Key point"}'))
+        shapes = self.named(slide)
+        self.assertIn("ms6:band:band", shapes)
+        self.assertEqual(shapes["ms6:band:text"].text, "Key point")
+        self.pptx.unlink()
+        prs = Presentation(); prs.slide_width = Cm(33.87); prs.slide_height = Cm(19.05); prs.slides.add_slide(prs.slide_layouts[6]); prs.save(self.pptx)
+        _, slide = self.render(self.qmd_text(part, '## Sample {band-text="Key point" band=false}'))
         self.assertNotIn("ms6:band:band", self.named(slide))
 
     def test_band_text_and_explicit_band_use_aggregate_names(self):
@@ -229,9 +286,102 @@ triangle.arrow { x: 2cm; y: 1cm; w: 0.8cm; h: 0.5cm; fill: #222222; }
         self.assertEqual(shapes["ms6:band:text"].text, "Takeaway")
         self.pptx.unlink()
         prs = Presentation(); prs.slide_width = Cm(33.87); prs.slide_height = Cm(19.05); prs.slides.add_slide(prs.slide_layouts[6]); prs.save(self.pptx)
+        _, slide = self.render(self.qmd_text("Ordinary slide text.", '## Sample {band-text="Ordinary takeaway"}'))
+        shapes = self.named(slide)
+        self.assertIn("ms6:band:band", shapes)
+        self.assertEqual(shapes["ms6:band:text"].text, "Ordinary takeaway")
+        self.pptx.unlink()
+        prs = Presentation(); prs.slide_width = Cm(33.87); prs.slide_height = Cm(19.05); prs.slides.add_slide(prs.slide_layouts[6]); prs.save(self.pptx)
         _, slide = self.render(self.qmd_text("::: {.band}\nSummary\n:::\n"))
         self.assertIn("ms6:band:band", self.named(slide))
         self.assertIn("ms6:band:text", self.named(slide))
+
+    def test_role_selector_only_compare_and_band_are_usable_with_frame(self):
+        compare_style = """frame { margin-left: 1cm; }
+compare.divider { x: 16cm; y: 0cm; w: 0.1cm; h: 8cm; }
+"""
+        compare_qmd = self.qmd_text("::: {.compare}\n### Left\n- A\n### Right\n- B\n:::")
+        _, slide = self.render(compare_qmd, compare_style)
+        self.assertIn("ms6:compare:divider", self.named(slide))
+        self.style.write_text(compare_style, encoding="utf-8")
+        self.qmd.write_text(compare_qmd, encoding="utf-8")
+        prepared_qmd = self.root / "prepared.qmd"
+        metadata = self.root / "images.json"
+        subprocess.run(
+            [sys.executable, "scripts/prepare-qmd-for-pptx.py", "--input", str(self.qmd),
+             "--output", str(prepared_qmd), "--images-json", str(metadata)],
+            check=True, capture_output=True,
+        )
+        self.assertNotIn("### Left", prepared_qmd.read_text(encoding="utf-8"))
+
+        self.pptx.unlink()
+        prs = Presentation(); prs.slide_width = Cm(33.87); prs.slide_height = Cm(19.05); prs.slides.add_slide(prs.slide_layouts[6]); prs.save(self.pptx)
+        band_style = """frame { margin-left: 1cm; }
+band.band { x: 1cm; y: 1cm; w: 20cm; h: 1cm; fill: #FFCC00; }
+"""
+        band_qmd = self.qmd_text("::: {.band}\nSummary\n:::")
+        _, slide = self.render(band_qmd, band_style)
+        self.assertIn("ms6:band:band", self.named(slide))
+        self.style.write_text(band_style, encoding="utf-8")
+        self.qmd.write_text(band_qmd, encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "scripts/prepare-qmd-for-pptx.py", "--input", str(self.qmd),
+             "--output", str(prepared_qmd), "--images-json", str(metadata)],
+            check=True, capture_output=True,
+        )
+        self.assertNotIn("Summary", prepared_qmd.read_text(encoding="utf-8"))
+
+        self.pptx.unlink()
+        prs = Presentation(); prs.slide_width = Cm(33.87); prs.slide_height = Cm(19.05); prs.slides.add_slide(prs.slide_layouts[6]); prs.save(self.pptx)
+        output, slide = self.render(compare_qmd, "frame { margin-left: 1cm; }\n")
+        self.assertNotIn("ms6:compare:divider", self.named(slide))
+        self.assertIn("compare", output)
+
+    def test_theme_fill_applies_theme_color_and_brightness(self):
+        style = STYLE + """
+band.band { x: 0cm; y: 0cm; w: 25cm; h: 1cm; fill: theme:accent3@0.60; }
+"""
+        _, slide = self.render(self.qmd_text("::: {.band}\nSummary\n:::"), style)
+        band = self.named(slide)["ms6:band:band"]
+        self.assertEqual(band.fill.fore_color.theme_color, MSO_THEME_COLOR.ACCENT_3)
+        self.assertAlmostEqual(band.fill.fore_color.brightness, 0.60, places=2)
+
+    def test_wrapped_title_pushes_body_below_estimated_title_height(self):
+        style = STYLE.replace(
+            "grid.title { x: 0.4cm; y: 0.4cm; w: 7cm; h: 0.8cm;",
+            "grid.title { x: 0.4cm; y: 0.4cm; w: 2cm; h: 0.5cm;",
+        ).replace("font-size: 20pt;", "font-size: 10pt;")
+        short_qmd = self.qmd_text("::: {.grid}\n- OK | Body\n- Other | Body\n:::")
+        _, short_slide = self.render(short_qmd, style)
+        short_body_y = self.named(short_slide)["ms6:grid:1:body"].top
+
+        self.pptx.unlink()
+        prs = Presentation(); prs.slide_width = Cm(33.87); prs.slide_height = Cm(19.05); prs.slides.add_slide(prs.slide_layouts[6]); prs.save(self.pptx)
+        long_title = "A" * 44
+        long_qmd = self.qmd_text(f"::: {{.grid}}\n- {long_title} | Body\n- Other | Body\n:::")
+        _, long_slide = self.render(long_qmd, style)
+        shapes = self.named(long_slide)
+        title = shapes["ms6:grid:1:title"]
+        body = shapes["ms6:grid:1:body"]
+        self.assertGreater(body.top, short_body_y)
+
+        font_cm = Cm(10 / 72 * 2.54)
+        text_width = len(long_title) * font_cm * 0.5
+        estimated_lines = (text_width + Cm(2) - 1) // Cm(2)
+        line_height = font_cm * 1.2
+        self.assertGreater(estimated_lines, 1)
+        self.assertGreaterEqual(body.top, title.top + estimated_lines * line_height)
+
+    def test_lower_role_shift_past_frame_is_clipped_and_omitted(self):
+        style = STYLE.replace(
+            "grid.title { x: 0.4cm; y: 0.4cm; w: 7cm; h: 0.8cm;",
+            "grid.title { x: 0.4cm; y: 0.4cm; w: 0.5cm; h: 0.2cm;",
+        )
+        qmd = self.qmd_text(f"::: {{.grid}}\n- {'A' * 300} | Body\n- Other | Body\n:::")
+        output, slide = self.render(qmd, style)
+
+        self.assertNotIn("ms6:grid:1:body", self.named(slide))
+        self.assertIn("body shifted below its frame and was clipped", output)
 
     def test_two_parts_are_stacked_in_baseline_height_ratio(self):
         body = "::: {.grid}\n- A | B\n- C | D\n:::\n\n::: {.cols3v}\n- A | T | B\n- B | T | B\n- C | T | B\n:::"
@@ -258,10 +408,10 @@ triangle.arrow { x: 2cm; y: 1cm; w: 0.8cm; h: 0.5cm; fill: #222222; }
         output, _ = self.render(qmd, "grid { gap-x: 0.8cm; }\ngrid.card { x: 0cm; y: 0cm; h: 5cm; }\n")
         self.assertIn("frame selector is missing", output)
         output, _ = self.render(qmd, "frame { margin-left: 1cm; }\n")
-        self.assertIn("part selector is missing", output)
+        self.assertIn("selector", output)
         broken = "frame { margin-left: 1cm; }\ngrid { gap-x: 0.8cm; }\ngrid.card { x: 0cm; y: 0cm; h: 5cm; }\n"
         output, _ = self.render(qmd, broken)
-        self.assertIn("lacks x/y/w/h", output)
+        self.assertIn("frame geometry is missing", output)
         no_frame = "grid { gap-x: 0.8cm; }\ngrid.card { x: 0cm; y: 0cm; w: 8cm; h: 6cm; }\nband { gap-x: 0.8cm; }\nband.band { x: 0cm; y: 0cm; w: 25cm; h: 1cm; fill: #FFCC00; }\n"
         output, slide = self.render(qmd, no_frame)
         self.assertIn("frame selector is missing", output)
@@ -407,7 +557,7 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
         self.style.write_text("frame { margin-left: 1cm; }\ngrid.card { x: 0cm; y: 0cm; w: 8cm; h: 6cm; }\n", encoding="utf-8")
         subprocess.run([sys.executable, "scripts/prepare-qmd-for-pptx.py", "--input", str(self.qmd),
                         "--output", str(rendered), "--images-json", str(metadata)], check=True, capture_output=True)
-        self.assertIn("- ![chart](img/chart.png) | Title | Body", rendered.read_text(encoding="utf-8"))
+        self.assertNotIn("- ![chart](img/chart.png) | Title | Body", rendered.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
