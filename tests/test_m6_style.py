@@ -51,6 +51,18 @@ class M6StyleTests(unittest.TestCase):
         }
         self.assertEqual(parse_style(write_style(style)), style)
 
+    def test_theme_color_values_round_trip_for_all_color_properties(self):
+        style = {
+            "band.band": {"fill": "theme:accent3@0.60"},
+            "grid.card": {"border-color": "theme:accent1"},
+            "grid.title": {"font-color": "theme:dk2@-0.20"},
+        }
+        css = write_style(style)
+        self.assertIn("fill: theme:accent3@0.60;", css)
+        self.assertIn("border-color: theme:accent1;", css)
+        self.assertIn("font-color: theme:dk2@-0.20;", css)
+        self.assertEqual(parse_style(css), style)
+
     def test_parser_accepts_whitespace_and_ignores_unknown_selector_and_property(self):
         parsed = parse_style(
             """

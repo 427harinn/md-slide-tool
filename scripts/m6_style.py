@@ -31,6 +31,40 @@ PROPERTY_ORDER = (
 )
 _LENGTH_CM = {"x", "y", "w", "h", "gap-x", "gap-y", "margin-left", "margin-right", "margin-top", "margin-bottom"}
 _SELECTOR_RE = re.compile(r"^(?:frame|[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)?)$")
+_THEME_COLOR_RE = re.compile(r"theme:([a-z][a-z0-9]*)(?:@([+-]?(?:\d+(?:\.\d*)?|\.\d+)))?", re.I)
+_THEME_SCHEMES = {"accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
+                  "dk1", "lt1", "dk2", "lt2", "tx1", "bg1", "tx2", "bg2", "hlink", "folhlink"}
+FRAME_ROLES = {"cols3v": "card", "cols3h": "bar", "flowv": "bar", "triangle": "card",
+               "flowh": "card", "compare": "divider", "band": "band", "grid": "card"}
+
+
+def part_is_usable(style: dict[str, dict[str, Any]], part: str) -> bool:
+    """Whether a mapped pattern has enough style data for pre/postprocessing."""
+    frame_role = FRAME_ROLES.get(part)
+    if not frame_role or "frame" not in style:
+        return False
+    has_part_or_role = part in style or any(f"{part}.{role}" in style for role in ROLES.get(part, ()))
+    frame = style.get(f"{part}.{frame_role}", {})
+    return has_part_or_role and all(key in frame for key in ("w", "h"))
+
+
+def _color_token(prop: str, value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{prop} must be #RRGGBB or a theme color")
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        return value.upper()
+    match = _THEME_COLOR_RE.fullmatch(value)
+    if not match:
+        raise ValueError(f"{prop} must be #RRGGBB or theme:<scheme>[@<brightness>]")
+    scheme, brightness = match.groups()
+    if scheme.lower() not in _THEME_SCHEMES:
+        raise ValueError(f"{prop} has an unknown theme scheme: {scheme}")
+    if brightness is not None:
+        number = _round(brightness, 2)
+        if number < -1 or number > 1:
+            raise ValueError(f"{prop} theme brightness must be between -1 and 1")
+        return f"theme:{scheme.lower()}@{number:.2f}"
+    return f"theme:{scheme.lower()}"
 
 
 def _round(value: Any, places: int) -> Decimal:
@@ -83,15 +117,11 @@ def _format_value(prop: str, value: Any) -> str:
     if prop == "radius":
         return f"{_round(value, 3):.3f}"
     if prop in {"border-color", "font-color"}:
-        if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-            raise ValueError(f"{prop} must be #RRGGBB")
-        return value.upper()
+        return _color_token(prop, value)
     if prop == "fill":
         if value == "none":
             return "none"
-        if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-            raise ValueError("fill must be #RRGGBB or none")
-        return value.upper()
+        return _color_token(prop, value)
     if prop == "font-name":
         if not isinstance(value, str):
             raise ValueError("font-name must be a string")
@@ -153,15 +183,11 @@ def _parse_value(prop: str, token: str) -> Any:
     if prop == "radius":
         return numeric(token)
     if prop in {"border-color", "font-color"}:
-        if not re.fullmatch(r"#[0-9a-fA-F]{6}", token):
-            raise ValueError(f"{prop} must be #RRGGBB")
-        return token.upper()
+        return _color_token(prop, token)
     if prop == "fill":
         if token.lower() == "none":
             return "none"
-        if not re.fullmatch(r"#[0-9a-fA-F]{6}", token):
-            raise ValueError("fill must be #RRGGBB or none")
-        return token.upper()
+        return _color_token(prop, token)
     if prop == "font-name":
         if len(token) < 2 or token[0] != '"' or token[-1] != '"':
             raise ValueError("font-name must be quoted")
