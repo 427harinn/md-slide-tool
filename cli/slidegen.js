@@ -311,7 +311,7 @@ program
     .command("watch")
     .description("managed PPTX/QMD pairをpollingで監視し、安定した状態遷移をJSON Linesで出力する")
     .argument("<file>", "M3-managed PPTXまたは対応するQMDファイル")
-    .option("--interval-ms <milliseconds>", "polling間隔（ミリ秒）", "1000")
+    .option("--interval-ms <milliseconds>", "polling間隔（ミリ秒）", "500")
     .option("--emit-initial", "初回判定もJSON Linesイベントとして出力する")
     .option("--sync", "安定したQMD変更を既存render経路でPPTXへ同期する")
     .action(async (file, options) => {
