@@ -17,7 +17,7 @@ from pptx.dml.color import MSO_THEME_COLOR
 from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE
 from pptx.util import Cm
 
-from scripts.m6_generate import generate, parse_qmd
+from scripts.m6_generate import clamp_box, generate, parse_qmd
 from scripts.m6_style import parse_style
 
 
@@ -225,6 +225,25 @@ triangle.arrow { x: 2cm; y: 1cm; w: 0.8cm; h: 0.5cm; fill: #222222; }
                 centers[end_index][0] - centers[start_index][0],
             )) % 360
             self.assertAlmostEqual(arrow.rotation % 360, expected_angle, delta=2)
+
+    def test_triangle_inner_role_negative_xy_is_clamped_to_card(self):
+        style = STYLE + """
+triangle { gap-x: 0.8cm; }
+triangle.card { x: 0cm; y: 0cm; w: 5cm; h: 4cm; }
+triangle.title { x: -0.5cm; y: -0.2cm; w: 4cm; h: 1cm; }
+triangle.body { x: 0.2cm; y: 1cm; w: 4cm; h: 2cm; }
+triangle.arrow { x: 2cm; y: 1cm; w: 0.8cm; h: 0.5cm; fill: #222222; }
+"""
+        output, slide = self.render(self.qmd_text(
+            "::: {.triangle}\n- One | A\n- Two | B\n- Three | C\n:::"), style)
+        shapes = self.named(slide)
+        card = shapes["ms6:triangle:1:card"]
+        title = shapes["ms6:triangle:1:title"]
+        self.assertGreaterEqual(title.left, card.left)
+        self.assertGreaterEqual(title.top, card.top)
+        self.assertLessEqual(title.left + title.width, card.left + card.width)
+        self.assertLessEqual(title.top + title.height, card.top + card.height)
+        self.assertIn("title role clipped to fit its frame", output)
 
     def test_fixed_count_warning_and_missing_inner_role_warning(self):
         qmd = self.qmd_text("::: {.cols3v}\n- One | A\n- Two | B\n:::")
@@ -528,6 +547,55 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
         self.assertEqual(title.top, card.top + Cm(4))
         self.assertEqual(title.left + title.width, card.left + card.width)
         self.assertIn("title role clipped", output)
+
+    def test_negative_inner_role_offset_is_clamped_on_left_and_remains_inside_card(self):
+        style = STYLE.replace(
+            "cols3v.body { x: 0.4cm; y: 4cm; w: 7cm; h: 3cm;",
+            "cols3v.body { x: -1.07cm; y: 4cm; w: 7cm; h: 3cm;",
+        )
+        rows = "\n".join(f"- T{i} | Body" for i in range(3))
+        output, slide = self.render(self.qmd_text(f"::: {{.cols3v}}\n{rows}\n:::"), style)
+        shapes = self.named(slide)
+        card = shapes["ms6:cols3v:1:card"]
+        body = shapes["ms6:cols3v:1:body"]
+        self.assertGreaterEqual(body.left, card.left)
+        self.assertLessEqual(body.left + body.width, card.left + card.width)
+        self.assertIn("body role clipped to fit its frame", output)
+
+    def test_box_clamp_intersects_each_edge_and_rejects_disjoint_boxes(self):
+        bounds = (10, 10, 100, 100)
+        self.assertEqual(clamp_box((5, 20, 20, 10), bounds), (10, 20, 15, 10))
+        self.assertEqual(clamp_box((20, 5, 10, 20), bounds), (20, 10, 10, 15))
+        self.assertEqual(clamp_box((105, 20, 20, 10), bounds), (105, 20, 5, 10))
+        self.assertEqual(clamp_box((20, 105, 10, 20), bounds), (20, 105, 10, 5))
+        self.assertIsNone(clamp_box((200, 200, 10, 10), bounds))
+
+    def test_generated_textboxes_use_top_anchor_without_sp_autofit(self):
+        _, slide = self.render(self.qmd_text("::: {.grid}\n- Title | Body\n- Second | More body\n:::"))
+        textboxes = [shape for shape in slide.shapes if shape.name.endswith((":title", ":heading", ":body", ":text"))]
+        self.assertTrue(textboxes)
+        for shape in textboxes:
+            body_pr = shape._element.txBody.bodyPr
+            self.assertEqual(body_pr.get("anchor"), "t")
+            self.assertNotIn("spAutoFit", body_pr.xml)
+
+    def test_compare_image_is_clipped_to_stacked_part_allocation_after_body_wrap(self):
+        from PIL import Image
+
+        Image.new("RGB", (20, 20), "blue").save(self.root / "compare.png")
+        long_body = "A" * 200
+        body = (
+            f"::: {{.compare}}\n### Left\n- {long_body}\n![visual](compare.png)\n"
+            "### Right\n- Short\n![visual](compare.png)\n:::\n\n"
+            "::: {.grid}\n- A | B\n- C | D\n:::\n"
+        )
+        output, slide = self.render(self.qmd_text(body))
+        shapes = self.named(slide)
+        divider = shapes["ms6:compare:divider"]
+        image = shapes["ms6:compare:1:image"]
+        self.assertLessEqual(image.top, divider.top + divider.height)
+        self.assertLessEqual(image.top + image.height, divider.top + divider.height)
+        self.assertIn("image role clipped to fit its column", output)
 
     def test_gap_defaults_to_point_eight_and_missing_style_preserves_qmd(self):
         no_gaps = STYLE.replace("gap-y: 0.5cm;", "")

@@ -7,6 +7,13 @@
 - Exercise the postprocess integration on a generated synthetic PPTX, confirm ordinary slides remain unchanged when no supported pattern exists, and check `slidegen new` copies template siblings without affecting a pre-existing project.
 - Run focused M6b tests, the existing M6a style/extractor tests, `npm test`, Python compile, CLI smoke checks as relevant, and `git diff --check`. Report real-render skips and their reasons precisely; do not alter or rely on untracked manual-check/project fixtures.
 - M6 correction round 1 regressions: compare/band generation and preprocessor retention with role selectors only; ordinary-content fallback with no selectors; three cols3h bars sharing x with increasing y and image left of title; triangle card center ordering, shrink-to-fit, and 3 correctly rotated cycle arrows; long-title wrapping shifts body without overlap and clips/warns at the frame; ordinary slide with `band-text` draws the band/text, `band=false` suppresses it, part slides without `band-text` create no automatic band, and explicit band remains drawable.
+- M6 correction round 2 regressions: clamp role rectangles on all four sides of their frame/compare column/band or part allocation, including after wrap shifts; verify negative cols3v body offsets and triangle inner offsets; confirm long compare body text cannot move an image below the part allocation; inspect generated text `bodyPr` for `anchor="t"` and absence of `spAutoFit`.
+
+### M6 correction round 2 execution record (2026-12-09)
+
+- `python -m unittest tests.test_m6_generate`: PASS, 30/30. This includes four-edge helper cases, negative-offset cols3v and triangle roles, textbox XML, and compare image clipping after body wrap.
+- `npm test` through a temporary PATH shim for the WindowsApps `python3` stub: exit 0; Python 180 total / 116 passed / 64 skipped; VS Code extension compile and 23/23 tests PASS. All 64 skipped tests require Quarto, Bash, and Pandoc for real-render integration (`real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`); this is not a full render-integration pass.
+- Dev Container run: not run because Docker engine access was denied by the sandbox (`docker info` could not access the Docker pipe). Python compile and `git diff --check`: PASS. Independent Test / Review / Architecture gates: PASS.
 
 ## M6a style extraction and loading
 

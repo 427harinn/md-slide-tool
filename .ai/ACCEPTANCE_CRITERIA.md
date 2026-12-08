@@ -10,6 +10,12 @@
 - **AC-M6B-06:** `docs/M6_GENERATE.md`, `.ai/TASKS.md`, and this test plan document syntax, layout, warning, fallback, and template-copy behavior; focused and full requested tests pass without VS Code extension changes.
 - **AC-M6B-07:** Pattern availability is identical in preprocessing and generation when `frame`, a part or role selector, and frame-role w/h are present. `cols3h` renders 3 full-width vertical bars; `triangle` renders the specified 3-card layout with three center-directed arrows. Wrapped text moves lower roles by estimated overflow and clips with warning at the frame. Automatic bands require `band-text`, obey `band=false`, work on ordinary slides, and do not duplicate explicit band divs.
 
+### M6 correction round 2 (2026-12-09)
+
+- **AC-M6B-08:** Generated role rectangles are clamped on all four sides to their containing card/bar, compare column, band, or assigned part rectangle. Width/height shrink with the intersection and clipping emits a warning, including for roles shifted by wrapped text.
+- **AC-M6B-09:** Every generated textbox uses a top vertical anchor and disables autofit; generated XML has `bodyPr anchor="t"` and no `spAutoFit` element.
+- **Verification:** PASS — focused M6b tests 30/30; `npm test` exit 0 with Python 180 total / 116 passed / 64 real-render integration tests skipped for missing Quarto/Bash/Pandoc, extension compile and 23/23 passed. Dev Container verification remains unrun because Docker engine access was denied by the sandbox. Independent Test / Review / Architecture: PASS.
+
 ## M6a: Style extraction and loading
 
 - **AC-M6A-01:** `scripts/m6_style.py` parses the specified CSS-like selectors/properties, ignores unknown selectors/properties, raises on malformed blocks/declarations, and writes only the allowed selectors/properties with stable selector/property order and specified rounding.

@@ -14,7 +14,7 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE
 from pptx.enum.dml import MSO_THEME_COLOR
-from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR, MSO_AUTO_SIZE
 from pptx.util import Cm, Pt
 
 try:
@@ -135,19 +135,28 @@ def baseline(style: dict[str, dict[str, Any]], part: str) -> tuple[float, float,
 def placed_box(box: dict[str, float], frame_box: dict[str, float],
                frame_target: tuple[int, int, int, int], part: str,
                role: str, slide_no: int) -> tuple[int, int, int, int] | None:
-    """Place an inner role at its reference offset and clip only its size."""
+    """Place an inner role at its reference offset and clip it on all sides."""
     x = frame_target[0] + cm(box["x"] - frame_box["x"])
     y = frame_target[1] + cm(box["y"] - frame_box["y"])
-    right = frame_target[0] + frame_target[2]
-    bottom = frame_target[1] + frame_target[3]
     w, h = cm(box["w"]), cm(box["h"])
-    clipped_w, clipped_h = min(w, right - x), min(h, bottom - y)
-    if clipped_w != w or clipped_h != h:
+    clipped = clamp_box((x, y, w, h), frame_target)
+    if clipped != (x, y, w, h):
         warn(slide_no, part, f"{role} role clipped to fit its frame")
-    if clipped_w <= 0 or clipped_h <= 0:
+    if clipped is None:
         warn(slide_no, part, f"{role} role is outside its frame and was omitted")
         return None
-    return x, y, clipped_w, clipped_h
+    return clipped
+
+
+def clamp_box(box: tuple[int, int, int, int], bounds: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """Intersect a shape with bounds, moving its origin when it crosses the top or left edge."""
+    x, y, w, h = box
+    bx, by, bw, bh = bounds
+    left, top = max(x, bx), max(y, by)
+    right, bottom = min(x + w, bx + bw), min(y + h, by + bh)
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right - left, bottom - top
 
 
 def style_value(style: dict[str, dict[str, Any]], part: str, role: str, key: str, default: Any = None) -> Any:
@@ -225,11 +234,12 @@ def draw_text(slide, text: str, part: str, role: str, box, style, name: str, sli
     tf = shape.text_frame
     tf.clear()
     tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
     tf.margin_left = Cm(0.04)
     tf.margin_right = Cm(0.04)
     tf.margin_top = Cm(0.02)
     tf.margin_bottom = Cm(0.02)
-    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    tf.vertical_anchor = MSO_ANCHOR.TOP
     lines = text.split("\n")
     for index, line in enumerate(lines):
         p = tf.paragraphs[0] if index == 0 else tf.add_paragraph()
@@ -452,13 +462,17 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
             elif frame_style:
                 target_frame = (cell[0], cell[1], cell[2], cell[3])
                 if part == "triangle":
-                    clipped = (
+                    transformed = (
                         cell[0] + int(cm(rbox["x"] - frame_style["x"]) * triangle_scale),
                         cell[1] + int(cm(rbox["y"] - frame_style["y"]) * triangle_scale),
                         int(cm(rbox["w"]) * triangle_scale), int(cm(rbox["h"]) * triangle_scale),
                     )
-                    clipped = (clipped[0], clipped[1], min(clipped[2], cell[0] + cell[2] - clipped[0]),
-                               min(clipped[3], cell[1] + cell[3] - clipped[1]))
+                    clipped = clamp_box(transformed, target_frame)
+                    if clipped != transformed:
+                        warn(slide_no, part, f"{role} role clipped to fit its frame")
+                    if clipped is None:
+                        warn(slide_no, part, f"{role} role is outside its frame and was omitted")
+                        continue
                 else:
                     clipped = placed_box(rbox, frame_style, target_frame, part, role, slide_no)
                 if clipped is None:
@@ -467,6 +481,15 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
             else:
                 # Unframed roles (arrows and compare decoration) retain reference size.
                 rb = (cell[0] + cm(rbox["x"] - base[0]), cell[1] + cm(rbox["y"] - base[1]), cm(rbox["w"]), cm(rbox["h"]))
+            if part == "compare" and role != "divider":
+                col_bounds = (int(col_x), ty, int(col_width), th)
+                clipped = clamp_box(rb, col_bounds)
+                if clipped != rb:
+                    warn(slide_no, part, f"{role} role clipped to fit its column")
+                if clipped is None:
+                    warn(slide_no, part, f"{role} role is outside its column and was omitted")
+                    continue
+                rb = clipped
             if role not in {"card", "bar", "band", "arrow", "underline", "divider"}:
                 shift_y = sum(amount for anchor_y, amount in overflow_entries if rbox["y"] > anchor_y)
                 if shift_y:
@@ -482,6 +505,23 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
                         rb = (rb[0], shifted_y, rb[2], rb[3])
                 if rb[2] <= 0 or rb[3] <= 0:
                     continue
+            if part == "compare" and role != "divider":
+                col_bounds = (int(col_x), ty, int(col_width), th)
+                clipped = clamp_box(rb, col_bounds)
+                if clipped != rb:
+                    warn(slide_no, part, f"{role} role clipped to fit its column")
+                if clipped is None:
+                    warn(slide_no, part, f"{role} role is outside its column and was omitted")
+                    continue
+                rb = clipped
+            allocation = (tx, ty, tw, th)
+            clipped = clamp_box(rb, allocation)
+            if clipped != rb:
+                warn(slide_no, part, f"{role} role clipped to fit its part allocation")
+            if clipped is None:
+                warn(slide_no, part, f"{role} role is outside its part allocation and was omitted")
+                continue
+            rb = clipped
             name = f"ms6:{part}:{role}" if part == "band" else f"ms6:{part}:{element}:{role}"
             if role in {"card", "bar", "band"}:
                 draw_frame(ppt_slide, part, role, rb, style, name)
@@ -526,8 +566,15 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
                                                    (triangle_centers[2], triangle_centers[0])), 1):
                 mid_x, mid_y = (start[0] + end[0]) // 2, (start[1] + end[1]) // 2
                 angle = math.degrees(math.atan2(end[1] - start[1], end[0] - start[0]))
+                arrow_box = clamp_box((mid_x - arrow_w // 2, mid_y - arrow_h // 2, arrow_w, arrow_h),
+                                      (tx, ty, tw, th))
+                if arrow_box is None:
+                    warn(slide_no, part, f"arrow role is outside its part allocation and was omitted")
+                    continue
+                if arrow_box != (mid_x - arrow_w // 2, mid_y - arrow_h // 2, arrow_w, arrow_h):
+                    warn(slide_no, part, "arrow role clipped to fit its part allocation")
                 shape = ppt_slide.shapes.add_shape(MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW,
-                                                   mid_x - arrow_w // 2, mid_y - arrow_h // 2, arrow_w, arrow_h)
+                                                   *arrow_box)
                 shape.rotation = angle
                 set_shape_name(shape, f"ms6:{part}:{index}:arrow")
                 shape.fill.solid(); apply_color(shape.fill.fore_color, shape_color(style, part, "arrow"))
@@ -609,6 +656,13 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
                             continue
                     else:
                         continue
+                    clipped = clamp_box(mapped, band_target)
+                    if clipped != mapped:
+                        warn(slide_no, "band", f"{role} role clipped to fit its part allocation")
+                    if clipped is None:
+                        warn(slide_no, "band", f"{role} role is outside its part allocation and was omitted")
+                        continue
+                    mapped = clipped
                     if role == "band":
                         draw_frame(slide, "band", role, mapped, style, "ms6:band:band")
                     elif role == "text":
