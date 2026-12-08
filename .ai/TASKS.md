@@ -1,5 +1,14 @@
 # TASKS
 
+## M6b: パターン生成器
+
+- **状態**：実装・ローカル検証済み（Issue #122、`codex/m6b-generator`）。
+- **範囲**：QMD の cols3v / cols3h / flowv / triangle / flowh / compare / band / grid を M6a style.css に基づき、既存 PPTX 後処理で標準 PowerPoint 図形へ変換する。未知・不完全なスタイルと収まり警告を含む。`slidegen new` はテンプレートフォルダの付属ファイルを一式コピーする。
+- **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-M6B-01〜06。
+- **検証**：`.ai/TEST_PLAN.md` の grid / cols3v / flowv / compare / band / stack / warning / missing-style coverage、既存 M6a focused tests、`npm test`。VS Code 拡張と同期基盤は変更しない。
+- **制約**：`manual-check*` と未追跡 `projects/sampledayo/` は変更しない。M6a style schema は変更しない。push は行わない。
+- **M6b execution record (2026-12-09)**：`tests.test_m6_generate` 20/20 PASS。`npm test` final run: Python 165 total / 101 passed / 64 skipped; VS Code extension 23/23 passed / 0 skipped. The 64 skips require Quarto, Bash, and Pandoc (`real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`). Python compile and `git diff --check` PASS. Independent Test, Review, and Architecture gates PASS. No VS Code extension or sync/watcher/checkpoint code changed. Real render integration remains unverified in this Windows environment.
+
 ## M6a: スタイル抽出と読み込み
 
 - **状態**：実装・自動検証済み（`codex/m6a-style-extract`）。

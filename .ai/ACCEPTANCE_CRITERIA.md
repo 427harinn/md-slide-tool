@@ -1,5 +1,14 @@
 # ACCEPTANCE_CRITERIA
 
+## M6b: Pattern generation
+
+- **AC-M6B-01:** Supported QMD pattern divs parse per the specified syntax and render as native PowerPoint shapes; unknown or unusable pattern divs produce slide/part warnings and remain ordinary QMD content.
+- **AC-M6B-02:** Supported roles use M6a style geometry and properties, missing declaration defaults, frame margins, 0.8cm default/part-level gaps, responsive horizontal layout, computed baseline height/width ranges, and fixed-band plus proportional variable-height stacking.
+- **AC-M6B-03:** Grid column defaults, fixed/limited element counts, compare columns, arrows, inline images, and missing-image warnings follow the M6b rules; overflow warns and rendering continues.
+- **AC-M6B-04:** Pattern shapes are named `ms6:<part>:<element>:<role>` or `ms6:<part>:<role>` for aggregate shapes; generation modifies the rendered PPTX without changing its template/master/theme and leaves ordinary rendering behavior intact.
+- **AC-M6B-05:** `slidegen new` copies all files from a template folder, including style.css and deck.pptx when present, into new projects; existing projects are not rewritten.
+- **AC-M6B-06:** `docs/M6_GENERATE.md`, `.ai/TASKS.md`, and this test plan document syntax, layout, warning, fallback, and template-copy behavior; focused and full requested tests pass without VS Code extension changes.
+
 ## M6a: Style extraction and loading
 
 - **AC-M6A-01:** `scripts/m6_style.py` parses the specified CSS-like selectors/properties, ignores unknown selectors/properties, raises on malformed blocks/declarations, and writes only the allowed selectors/properties with stable selector/property order and specified rounding.

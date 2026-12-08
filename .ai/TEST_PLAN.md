@@ -1,5 +1,12 @@
 # TEST_PLAN
 
+## M6b pattern generation
+
+- Add `tests/test_m6_generate.py` using small handwritten style/QMD fixtures and python-pptx to verify grid 4/6 geometry and `cols` override, cols3v shape/image/text/font output, flowv arrows, compare divider/headings, automatic band and `band=false`, proportional vertical stacking, and required shape names.
+- Cover unknown pattern and missing image warnings; invalid element counts; overflow continuation; absent frame/part selectors (including preprocessor retention); unusable frame dimensions; role dimensions omitted; the specified per-property defaults; 0.8cm gaps when part gap declarations are absent (never read gaps from `frame`); role offset preservation and clipping warnings; and ordinary-content preservation when style is unavailable.
+- Exercise the postprocess integration on a generated synthetic PPTX, confirm ordinary slides remain unchanged when no supported pattern exists, and check `slidegen new` copies template siblings without affecting a pre-existing project.
+- Run focused M6b tests, the existing M6a style/extractor tests, `npm test`, Python compile, CLI smoke checks as relevant, and `git diff --check`. Report real-render skips and their reasons precisely; do not alter or rely on untracked manual-check/project fixtures.
+
 ## M6a style extraction and loading
 
 - Style tests cover parse/write round-trip, deterministic selector and property order, cm / pt / radius / font-size rounding, unknown selector/property tolerance, and malformed syntax errors.

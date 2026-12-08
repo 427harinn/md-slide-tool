@@ -11,6 +11,7 @@ from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m2_identity import atomic_write_text, new_id, validate_id
+from m6_style import parse_style
 
 
 HEADING_PATTERN = re.compile(r'^\s*##\s+(.+?)\s*$')
@@ -93,6 +94,13 @@ def main() -> int:
 
     with input_path.open("r", encoding="utf-8", newline="") as source_file:
         text = source_file.read()
+    style = {}
+    style_path = input_path.parent / "style.css"
+    if style_path.is_file():
+        try:
+            style = parse_style(style_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"[WARN] M6 style.css could not be read: {exc}")
     lines = text.splitlines(keepends=True)
 
     output_lines: List[str] = []
@@ -126,6 +134,7 @@ def main() -> int:
             in_fence = True
             fence_token = fence_match.group(1)
             continue
+
         heading_match = HEADING_PATTERN.match(line)
         if heading_match:
             attrs_match = re.search(r"\{([^{}]*)\}\s*$", heading_match.group(1))
@@ -150,6 +159,8 @@ def main() -> int:
     in_front_matter = False
     in_fence = False
     fence_token = ""
+    in_pattern_div = False
+    render_pattern_div = True
     for i, line in enumerate(lines):
         stripped = line.strip()
 
@@ -179,6 +190,40 @@ def main() -> int:
             fence_token = fence_match.group(1)
             output_lines.append(line)
             source_lines.append(line)
+            continue
+
+        if in_pattern_div:
+            source_lines.append(line)
+            if not render_pattern_div:
+                output_lines.append(line)
+            if line.strip() == ":::":
+                in_pattern_div = False
+                render_pattern_div = True
+            continue
+
+        pattern_open = re.match(r"^\s*:::\s*\{\.(cols3v|cols3h|flowv|triangle|flowh|compare|band|grid)(?:\s|\})", line)
+        if pattern_open:
+            part = pattern_open.group(1)
+            frame_role = {
+                "cols3v": "card", "cols3h": "bar", "flowv": "bar",
+                "triangle": "card", "flowh": "card", "compare": "divider",
+                "band": "band", "grid": "card",
+            }[part]
+            geometry = style.get(f"{part}.{frame_role}", {})
+            usable = "frame" in style and part in style and all(key in geometry for key in ("x", "y", "w", "h"))
+            if not usable:
+                # Preserve unusable patterns as ordinary Quarto content; the
+                # postprocessor emits the detailed slide/part warning.
+                output_lines.append(line)
+                source_lines.append(line)
+                in_pattern_div = True
+                render_pattern_div = False
+                continue
+            # Valid patterns are drawn after Quarto has rendered the deck.
+            # Retain source bytes while removing duplicate rendered body text.
+            source_lines.append(line)
+            in_pattern_div = True
+            render_pattern_div = True
             continue
 
         heading_match = HEADING_PATTERN.match(line)
