@@ -370,5 +370,5 @@ while ($true) {
     }
 
     }
-    Start-Sleep -Seconds 2
+    Start-Sleep -Milliseconds 500
 }

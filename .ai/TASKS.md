@@ -110,6 +110,12 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **やったこと**：Dev Container の使い捨て `/tmp` fixture で render を計測し、stable slide ID による差し替え、media / relationship / assets / layout 参照を検証した。実験スクリプトはリポジトリに残していない。本体コードは変更していない。
 - **次の候補**：T-426 として、ホストヘルパーの2秒ポーリングを500ミリ秒にした際の end-to-end 遅延と CPU / I/O を測定する。
 
+### T-426: ポーリング間隔の短縮による同期時差の削減調査
+
+- **状態**：調査・既定値変更済み（2026-12-06）。計測と結論は [`docs/M4_T426_POLLING_INVESTIGATION.md`](../docs/M4_T426_POLLING_INVESTIGATION.md)。ホスト helper の期限切れ依頼検出中央値は1,131ms（2秒）から164ms（500ms）へ、Dev Container watcher の安定検出中央値は1,390ms（1,000ms）から660ms（500ms）へ短縮した。画像入り20枚 fixture の fingerprint は CPU 約1.3ms/回で、500ms polling 時の読み取り量は約3.43MB/s。物理読み取りは OS cache により観測されなかった。
+- **変更**：helper と `slidegen watch` の既定 polling interval を500msに変更した。安定判定、同期分類、安全性のロジックは変更していない。
+- **検証**：Dev Container `npm test` 全94件 PASS、Windows PowerShell 5.1 parser PASS。PR CI の結果は完了報告に記録する。
+- **次**：PR を作成し、CI PASS を確認してマージする。
 ### T-427: 開いたまま取り込み（PowerPoint を閉じずに保存のたびに取り込む）
 
 - **状態**：実装・自動検証済み（2026-12-06）。Dev Container の T-427 実 render 7件、比較器回帰5件、`npm test` 105件が PASS。独立 Review / Architecture PASS。

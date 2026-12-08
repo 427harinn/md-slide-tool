@@ -1672,7 +1672,7 @@ def document_lock_held(lock_path: Path) -> bool:
         stream.close()
 
 
-def watch_pair(target: Path, interval_ms: int = 1000, emit_initial: bool = False,
+def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
                sync: bool = False) -> int:
     """Poll a managed pair and emit stable checkpoint-classification transitions."""
     target = target.resolve(strict=True)
@@ -2783,7 +2783,7 @@ def main() -> int:
     resume.add_argument("file")
     watch = sub.add_parser("watch")
     watch.add_argument("file")
-    watch.add_argument("--interval-ms", type=int, default=1000)
+    watch.add_argument("--interval-ms", type=int, default=500)
     watch.add_argument("--emit-initial", action="store_true")
     watch.add_argument("--sync", action="store_true")
     args = parser.parse_args()
