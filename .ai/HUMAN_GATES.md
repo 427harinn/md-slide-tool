@@ -188,18 +188,22 @@ HUMAN_REQUIRED
 H-M5B-01: Verify conflict review and resolution in Windows VS Code / PowerPoint
 
 Steps:
-1. Install `extensions/vscode/md-slide-sync-0.2.0.vsix` in the intended VS Code host and open a managed QMD.
+1. Install `extensions/vscode/md-slide-sync-0.2.5.vsix` in the intended VS Code host and open a managed QMD.
 2. Save different edits to the same slide in QMD and PowerPoint. Confirm one notification for the conflict ID and choose「差分を見る」.
 3. Confirm QMD text is shown first, PPTX differences and image notices are readable, QMD is selected by default, and each slide can choose either side.
 4. Close one panel without applying; confirm the conflict remains. Reopen the conflict panel and apply a mixed selection.
 5. With PowerPoint closed, confirm the selected text/image returns to the rendered presentation and the watcher reaches `in_sync`.
 6. Repeat with PowerPoint open. Confirm QMD is resolved while the open PPTX is unchanged; close PowerPoint and confirm delayed render updates it.
+7. Reproduce a no-diff conflict by presenting a PPTX whose embedded document identity differs from the paired `assets.json`. Open the conflict panel and confirm it explains that the PPTX belongs to a different deck and shows the import failure reason.
+8. Choose「QMD を正として再生成」and confirm the watcher re-renders the QMD deck and returns to `in_sync`.
+9. Create another conflict and choose「結合する」on a slide. Confirm its text area starts with the merge proposal, edit it, apply it, and confirm the result reaches `in_sync` with the edited body in QMD. Confirm unresolved `<<<<<<<` / `>>>>>>>` lines disable Apply and show the explanation.
 
 Expected:
 - Notification appears once per conflictId.
 - Closing without applying writes no resolution and changes no files.
 - Applying writes a resolution, then watcher applies it and removes the conflict files.
 - An open PPTX is not overwritten; render follows after it closes.
+- A no-diff conflict shows its reason; QMD whole-deck resolution regenerates the paired PPTX and reaches `in_sync`.
 
 Result: HUMAN_REQUIRED
 ```

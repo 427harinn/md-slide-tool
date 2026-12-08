@@ -465,6 +465,12 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 
 
 
+### M4 follow-up: QMD render auto-open
+
+- **AC-M4-62:** A successful QMD-origin render, including the initial build, publishes one `reopen-request.json` with `autoOpen: true` when the paired PPTX has no lock file. Open-PPTX episodes, pending-render normalization, and failed renders do not publish an auto-open request. Existing T-422 reopen confirmation and the request's 120-second expiry remain unchanged.
+  - Verification: AUTOMATED watcher integration tests, PowerShell helper branch probe, request expiry regression, and UTF-8 BOM check.
+  - Status: PASS — Pandoc-enabled `npm test` passed 138 Python tests and 11 VS Code extension tests. Startup QMD change, no-lock auto-open, open-lock confirmation, failure, pending-render exclusion, helper Start-Process dispatch, expiry validation, and BOM were verified.
+
 ## M5a: Content-equivalent conflict recheck
 
 - **AC-M5A-01:** Every successful render/import/snapshot-checkpoint path records `contentHash`, computed from the T-427 normalized QMD Pandoc AST, normalized assets representation, referenced image byte hashes, and the SHA-256 of exact QMD front matter. The front matter is stored only as `frontMatterHash`, never as text. During PPTX trial-import comparison, the checkpointed `frontMatterHash` is used because PPTX import cannot reproduce QMD front matter. Old checkpoints without either hash remain unchanged and are not eligible for reclassification.
@@ -485,6 +491,9 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-M5A-06:** `npm test` passes all tests, including M1-M3, DOCX, and T-422 through T-427 regressions; M5a design and test behavior are documented.
   - Verification: full `npm test`, self-review, and documentation review.
   - Status: PASS — Dev Container `npm test` passed all 113 tests; syntax check, `git diff --check`, independent review, and architecture review passed. The independent Test Agent could not access the Dev Container to rerun it.
+- **AC-M5A-07 (Issue #100):** Content comparison maps Pandoc `SoftBreak` nodes inside `Para`/`Plain` blocks to `Space` without changing QMD bytes. `LineBreak`, headings, list/block structure, blank-line paragraph boundaries, and fenced code remain distinct. Checkpoint hashing, conflict recheck, and slide-level conflict comparison treat only ordinary paragraph soft-break differences as equivalent; a real one-sided edit remains detectable.
+  - Verification: deterministic AST/hash and slide-diff tests plus a Pandoc-enabled real-render watcher roundtrip; run the full suite with Pandoc available and unavailable, recording skips and reasons separately.
+  - Status: PASS for automated coverage — Dev Container `npm test` passed 143 Python and 12 extension tests with Pandoc/Quarto/Bash available, 0 skipped (349.682 seconds). Pandoc-absent host run passed all 35 executed Python tests and 12 extension tests; 54 real-render integration tests skipped because Quarto, Bash, and Pandoc are unavailable on the host. This is not a full-suite pass.
 
 ## M5b: 本物の競合の差分表示と解決
 
@@ -503,3 +512,123 @@ AC-M4-35 through AC-M4-60 describe a proposed editor-integration/freeze design. 
 - **AC-M5B-05:** 解決後にconflict markerを消し、既存M1–M3 / DOCX / T-422〜T-427 / M5aの動作を保つ。拡張バージョンは0.2.0、ローカルVSIXを更新する。
   - Verification: full `npm test`, extension check/package, review.
   - Status: PASS - Dev Container npm test passed 123 Python tests and 2 extension tests; version 0.2.0 VSIX packaged; Review, Test, and Architecture passed. GUI remains under AC-M5B-02.
+
+## M5b buffer-diff flow acceptance addendum (fix round 2)
+
+- **AC-M5B-06:** `vscode-buffer.json` binds its capture to the exact blocked PPTX fingerprint. `buffer-diff.json` stores only diff identity/fingerprint/hash/path metadata and the conflict-shaped per-slide text payload; Apply locates selected sections in the hash-verified live editor buffer and preserves front matter/unselected content.
+  - Verification: extension schema/section-edit tests and watcher stale-capture integration test.
+  - Status: UNVERIFIED pending focused and full-suite rerun.
+- **AC-M5B-07:** A buffer-diff episode is permanently deleted when the watcher observes a different stable PPTX fingerprint; restoring the previous PPTX fingerprint cannot reactivate the old choice.
+  - Verification: changed-then-restored watcher integration test and backend helper test.
+  - Status: UNVERIFIED pending focused and full-suite rerun.
+- **AC-M5B-08:** A saved PPTX-side buffer choice advances the checkpoint to `in_sync` only after full QMD content, assets, and referenced image comparison succeeds. QMD remains untouched while dirty.
+  - Verification: Dev Container watcher integration test using a candidate-import QMD save and checkpoint fingerprint assertions.
+  - Status: UNVERIFIED pending focused and full-suite rerun.
+- **AC-M5B-09:** Real VS Code dirty-buffer WorkspaceEdit behavior and PowerPoint COM prompts are validated on Windows.
+  - Verification: manual VS Code / PowerPoint check.
+  - Status: HUMAN_REQUIRED.
+
+## Issue #106: Refresh VS Code QMD after approved import
+
+- **AC-106-01:** While the document remains open and clean and disk content equals the editor buffer, the scheduled refresh keeps polling so it can observe the later watcher write.
+  - Verification: AUTOMATED pure decision test.
+  - Status: PASS — extension suite verifies the unchanged state returns `wait`.
+- **AC-106-02:** Once disk content differs from a clean editor buffer, refresh reverts the document; dirty or closed documents stop without reverting; reaching the existing 60-attempt limit stops polling.
+  - Verification: AUTOMATED pure decision tests for each outcome.
+  - Status: PASS — extension suite verifies changed/clean `revert`, dirty/closed/max `stop`.
+- **AC-106-03:** The VS Code extension package version is 0.2.3, with no Python watcher changes.
+  - Verification: AUTOMATED package/source diff review.
+  - Status: PASS — package metadata is 0.2.3; no watcher/Python files changed.
+- **AC-106-04:** The complete repository test suite passes with Pandoc available and unavailable; any skipped integration tests and their reasons are explicitly reported.
+  - Verification: AUTOMATED.
+  - Status: UNVERIFIED — Pandoc-present `npm test` passed (138 Python, 12 extension); no-Pandoc `npm test` exited 0 but skipped 51 real-render integration tests because Pandoc was unavailable. CI has not run on this unpushed commit.
+
+
+## Issue #107: Carry QMD reopen approval through conflict resolution
+
+- **AC-107-01:** A fresh T-423 approval for the QMD-origin `qmd_changed` episode remains associated with that episode if PowerPoint closes and both sides then form a conflict. After the conflict is resolved and the deferred render succeeds with the deck closed, the watcher writes one `reopen-request.json` for the paired PPTX without another prompt. The matching `reopen-approved.json` remains available until the host helper handles the request, then is consumed without another prompt. The existing 300-second freshness limit remains enforced.
+  - Verification: Dev Container watcher integration test checks the blocked QMD change, approval, post-close conflict, resolution, successful pending render, and matching reopen request. A Windows PowerShell helper probe verifies the request is opened through the approval path and both state files are consumed without a confirmation dialog.
+- **AC-107-02:** A conflict resolved while the deck is closed does not reopen it without a matching fresh approval. Existing #104 open-at-resolution prompt/approval/deferred-render flow, T-422 confirmation, and #105 auto-open exclusions remain unchanged.
+  - Verification: negative closed-deck integration test plus existing T-422, T-423, pending-render, and auto-open regression tests.
+- **AC-107-03:** Pandoc-present and Pandoc-absent test runs report suite totals and skip counts/reasons; a run with required integration tests skipped is not called a full-suite pass.
+  - Verification: full test harness in both environments and recorded outputs.
+  - Status: PASS. Pandoc-present `npm test`: 140 Python tests and 12 extension tests, no skips. Pandoc-absent `npm test`: 140 Python tests, 53 real-render integration skips, 12 extension tests; non-skipped checks passed and the run is not claimed as a full-suite pass.
+
+### Issue #107 execution record (2026-12-07)
+
+- AC-107-01 / AC-107-02: PASS: the two new Dev Container real-render watcher integration tests passed; existing #104 and related reopen regressions passed in the full suite. `tests/test_reopen_helper.ps1` passed with a mocked process launch, verifying approval-based no-dialog open and consumption of both helper state files.
+- Pandoc-present Dev Container `npm test`: PASS: Python 140/140, VS Code extension 12/12, 0 skipped (339.162 seconds). A prior full attempt had one transient existing event timeout; its isolated rerun passed, followed by this green full run.
+- Pandoc-absent `npm test`: PASS for available checks (not a full-suite pass): Python 140 total, 53 real-render integration tests skipped because Pandoc was hidden from PATH (the test gate also lists Quarto/Bash prerequisites), 87 executed successfully; extension 12/12. This is not recorded as a full-suite pass.
+- `py_compile`, `git diff --check`, and independent Review / Test / Architecture gates: PASS. PR #45 CI Smoke test passed on head 0ff18ab; desktop PowerPoint UI was not exercised.
+
+## Issue #108: Recoverable trial-import failure conflicts
+
+- **AC-108-01:** When trial import fails, the exact exception message is retained in the empty conflict record and the matching `sync_conflict` event. The normal conflict record and event protocol remain unchanged when slide diffs are available.
+  - Verification: watcher integration test with a PPTX whose assets `documentId` does not match; assert message in both outputs and no synchronized-file/checkpoint mutation from the failed trial import.
+  - Status: PASS — Pandoc-enabled Dev Container integration test verified the mismatch reason in both outputs and preserved synchronized bytes.
+- **AC-108-02:** An empty-diff conflict panel displays the recorded reason and offers a QMD-whole-deck resolution. The request uses a separate, conflictId-bound file/format; existing `conflict-resolution.json` remains backward compatible and per-slide resolution behavior is unchanged.
+  - Verification: extension tests cover reason rendering/parsing and creation of the whole-QMD request; existing slide-resolution tests remain passing.
+  - Status: PASS — extension tests 14/14; empty-diff reason and dedicated request writer are covered.
+- **AC-108-03:** Watcher validates and applies the whole-QMD request by rendering the current QMD through the existing synchronization pipeline, clearing conflict state and converging to `in_sync`. Stale/malformed requests do not mutate synchronized content. No PPTX-whole-deck choice is offered for an unimportable deck.
+  - Verification: the same documentId-mismatch watcher integration scenario sends the panel-equivalent whole-QMD request and waits for render success and `in_sync`.
+  - Status: PASS — the integration scenario rendered from QMD, reached `in_sync`, and removed conflict/request markers. Whole-resolution validation also rejects non-empty slide diffs.
+- **AC-108-04:** Extension package version is 0.2.4; existing slide-level conflict flow, `slidegen render`, DOCX, and M1–M5 regressions remain intact.
+  - Verification: extension check/package and full test harness.
+  - Status: PASS — extension version 0.2.4; Pandoc-enabled full `npm test` passed.
+- **AC-108-05:** Complete test suites pass with Pandoc available and unavailable. Report totals and skip counts/reasons separately; a Pandoc-absent run that skips required real-render integration tests is not a full-suite pass.
+  - Verification: full `npm test` in both environments.
+  - Status: PARTIAL — Pandoc-present full suite passed (Python 145/145, extension 14/14, 0 skips). Pandoc-absent suite ran 145 Python tests with 55 real-render integration skips and passed extension 14/14; because required integration tests were skipped, the Pandoc-absent run is not a full-suite pass.
+
+## Issue #109: Three-way merged conflict resolution
+
+- **AC-109-01:** Every render, import, applied conflict resolution, and other checkpoint-advance path stores the exact synchronized QMD bytes at `.md-slide-tool/checkpoints/<document-id>.baseline.qmd` in the same safe commit boundary; checkpoint JSON schema remains unchanged.
+  - Verification: automated render/import/conflict-resolution and checkpoint-advance tests compare baseline bytes with synchronized QMD bytes.
+  - Status: PASS — Pandoc-enabled Dev Container `npm test` passed all 155 Python tests with no skips; render, import, direct checkpoint advancement, conflict apply, and fallback integration assertions confirmed baseline bytes match synchronized QMD.
+- **AC-109-02:** Conflict slides include `mergedText`, computed by line-based three-way merge from baseline, current QMD and trial-import PPTX text, including headings. One-sided and identical changes are adopted; distinct pure insertions at the same location are ordered QMD then PPTX without markers; other overlapping changes use the specified QMD/PPTX conflict markers. Missing baseline/slide falls back to QMD text.
+  - Verification: deterministic unit coverage for every specified merge case and baseline fallback.
+  - Status: PASS for deterministic unit coverage — all seven merge cases and missing-baseline / missing-slide fallback cases pass in `ConflictDiffTests`.
+- **AC-109-03:** `conflict-resolution.json` accepts `choices` values `qmd`, `pptx`, and `merged`. The `mergedTexts` key set exactly matches merged choices, each value is text without lines beginning `<<<<<<<` or `>>>>>>>`, and invalid requests preserve the conflict without modifying synchronized files. Legacy resolutions without `mergedTexts` remain valid when no slide selects merged.
+  - Verification: integration tests for valid merged application and missing/extra/marker-bearing payload rejection.
+  - Status: PASS — the Pandoc-enabled full suite passed watcher tests for edited merged application, missing-baseline fallback, and rejection of missing/extra/marker-bearing payloads while preserving conflict state; protocol and lock revalidation unit tests also passed.
+- **AC-109-04:** The VS Code panel adds an editable third “結合する” choice initialized from `mergedText`; merged text is sent in `mergedTexts`. Marker-bearing text prevents Apply and shows a clear reason. Merged slides use QMD asset handling. Existing choices and #108 whole-document resolution keep working.
+  - Verification: extension unit tests, TypeScript check and VSIX packaging; Windows VS Code interaction remains HUMAN_REQUIRED.
+  - Status: HUMAN_REQUIRED — extension tests 16/16, TypeScript compilation and VSIX packaging pass; actual Windows VS Code Webview interaction remains pending under H-M5B-01.
+- **AC-109-05:** Extension metadata and `scripts/devcontainer-setup.sh` use version/VSIX name 0.2.5, and `docs/M4_SYNC_ENGINE.md`, `.ai/TASKS.md`, and `.ai/TEST_PLAN.md` document the feature.
+  - Verification: source/package checks and documentation review.
+  - Status: PASS — package metadata and setup filename use 0.2.5; VSIX packaging succeeded and the required docs are updated.
+- **AC-109-06:** All automated suites pass with Pandoc available and unavailable; report Python and extension totals plus skip counts/reasons independently. A Pandoc-absent run that skips required integration tests is not a full-suite pass. Existing slide-level choices, #108 whole-document resolution, render, DOCX, M1–M5 regressions remain intact.
+  - Verification: full `npm test` in both environments and independent Test / Review / Architecture gates.
+  - Status: PARTIAL — Pandoc-enabled Dev Container `npm test` passed Python 155/155 and extension 16/16 with 0 skips (334.648 seconds). With Pandoc/Quarto hidden, the suite ran 155 Python tests: 96 passed and 59 real-render integration tests skipped because Quarto, Bash, and Pandoc were unavailable; extension 16/16 passed. The absent run is not a full-suite pass.
+
+## Issue #110: Preserve QMD soft line breaks in trial-import candidates
+
+- **AC-110-01:** `preflight_snapshot_import` restores QMD line formatting for candidate body lines whose content is equivalent under the existing Pandoc AST soft-break normalization. It operates only on matching slide IDs and body text, chooses the longest matching contiguous QMD run greedily from the start, and never reuses a QMD line.
+- **AC-110-02:** Blank lines, headings, list items, fenced code and code contents, image/link-only or other non-paragraph lines, and hard breaks delimit or exclude runs. Changed candidate content remains unchanged. Slides found on only one side are not reformatted. A fully equal result flows through existing content recheck to `in_sync`.
+- **AC-110-03:** The behavior is exercised through the shared preflight for regular PPTX import, conflict PPTX text and PPTX resolution, #109 merged PPTX proposals, and buffer-diff candidates. Conflict resolution keeps PPTX-edited content while restoring QMD formatting for equivalent text.
+- **AC-110-04:** #100 soft-break-only comparisons remain non-conflicting; #109 merged conflict resolution, existing render behavior and DOCX functionality remain intact. No VS Code extension change is required; do not bump its version unless extension code actually changes.
+- **AC-110-05:** The complete `npm test` suite passes with Pandoc available and unavailable. Report Python/extension pass and skip counts and reasons separately. If required integration tests are skipped, do not report the run as a full-suite pass.
+
+### Issue #110 execution record (2026-12-07)
+
+- **AC-110-01 / AC-110-02:** PASS — unit coverage verifies matching two-line restoration, content changes preserved, greedy longest-match selection, no source-line reuse, slide-id matching, multiple candidate lines, blank / heading / list / fence / image / link / reference / thematic-break boundaries, hard-break exclusion, and unresolved versus defined reference labels.
+- **AC-110-03:** PASS — Dev Container real-render integrations passed for regular import, PPTX-selected conflict resolution, #109 merged proposal, and buffer-diff candidate (4/4).
+- **AC-110-04:** PASS — full Pandoc-enabled suite includes #100 soft-break and #109 merge regressions; existing render and DOCX suites passed.
+- **AC-110-05:** PARTIAL — Pandoc-enabled `npm test`: Python 170/170, 0 skipped; extension 16/16, 0 skipped. With Pandoc and Quarto hidden: Python 170 total, 107 passed, 63 real-render integrations skipped because `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`; extension 16/16, 0 skipped. The absent-tools run is not a full-suite pass.
+- Independent Test / Review / Architecture gates: PASS for automated scope. Windows VS Code version unchanged at 0.2.5; no extension source changed.
+
+## Issue #111: Status terminal, repository-wide helper, and new-deck supervision
+
+- **AC-111-01:** The VS Code extension creates one `md-slide-tool` pseudo-terminal on activation and recreates it if closed. For open decks, a pure function maps previous/new `sync-state.json` judgments and `blockedReason`, plus `reopen-request.json` / `conflict.json` presence, to a timestamped, deck-named single-line log with a stage bar. It covers build/import start and completion, conflict detection/resolution, PowerPoint reopen, blocked reason, and other transitions to `in_sync`. Existing status bar text and watcher state-file protocols remain unchanged.
+- **AC-111-02:** Extension unit tests cover the pure log-row decision for each required transition, including conflict presence/removal, reopen-request appearance, blocked reason, and generic `in_sync`; extension tests, compilation, and VSIX packaging pass. Package and Dev Container VSIX pin use version 0.2.6.
+- **AC-111-03:** `scripts/host/reopen-powerpoint.ps1` accepts a repository root and processes `reopen-request.json` and `reopen-prompt.json` in descendant deck state folders. Passing a deck folder with an immediate `.md-slide-tool` preserves single-deck behavior. Existing expiry, auto-open, confirmation timeout, file consumption, and UTF-8 BOM rules remain in force, with in-flight / completed request deduplication.
+- **AC-111-04:** `scripts/watch_supervisor.py` discovers only `projects/<name>/<name>_pptx.qmd`, starts one `python3 scripts/m3_entry.py watch <qmd> --sync` process per deck, and detects an already-running exact invocation even when it was started outside the supervisor or predates supervisor startup. It stops a deck's watcher when its folder disappears, first using SIGINT and falling back after timeout. Process discovery/start/stop are injectable and unit tested without launching real watcher processes. The documented resident start command is present in `docs/M4_SYNC_ENGINE.md`.
+- **AC-111-05:** `tests/test_reopen_helper.ps1` verifies repository-root multi-deck processing and legacy deck-folder mode. Existing helper expiry, dialogs, approvals, and request consumption behavior remain covered.
+- **AC-111-06:** `.ai/ACCEPTANCE_CRITERIA.md`, `.ai/TASKS.md`, `.ai/TEST_PLAN.md`, and `docs/M4_SYNC_ENGINE.md` describe the delivered behavior. Full `npm test` passes with Pandoc present and absent; Python/extension totals, skip counts, and reasons are recorded separately. A run skipping required integration tests is not called a full-suite pass.
+
+### Issue #111 execution record (2026-12-07)
+
+- **AC-111-01 / AC-111-02:** Automated status-log function tests, TypeScript compile, and VSIX packaging PASS. Windows VS Code terminal lifecycle and live transitions remain HUMAN_REQUIRED.
+- **AC-111-03 / AC-111-05:** Windows PowerShell helper tests PASS for approval-based deck mode and repository-root mode with two deck requests plus a prompt; PowerShell parser and UTF-8 BOM checks PASS.
+- **AC-111-04:** Supervisor unit tests PASS 6/6, including direct project discovery, prior exact watcher detection, duplicate prevention, folder-removal stop, and graceful signal escalation. `py_compile` PASS.
+- **AC-111-06:** Pandoc / Quarto available Dev Container `npm test`: PASS, Python 176/176 and extension 25/25, no skips (354.068 seconds). With Pandoc, Quarto, and Bash hidden by a temporary PATH whitelist: Python 176 total, 113 passed and 63 render integrations skipped; extension 25/25, no skips. Skip reason: `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`. The absent-tools run is not a full-suite pass.
+- **Independent gates:** Review PASS; Architecture PASS. No automated blocker remains. Windows VS Code / PowerPoint dialog and COM behavior remains HUMAN_REQUIRED.

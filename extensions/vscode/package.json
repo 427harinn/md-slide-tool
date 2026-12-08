@@ -2,17 +2,31 @@
   "name": "md-slide-sync",
   "displayName": "md-slide Sync",
   "description": "VS Code state and import approval bridge for md-slide-tool.",
-  "version": "0.2.1",
+  "version": "0.2.8",
   "publisher": "tinycompany",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other"],
-  "activationEvents": ["workspaceContains:**/*.qmd"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/*.qmd"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "md-slide.showTerminal", "title": "Show md-slide-tool Status Terminal" }
+    ]
+  },
   "main": "./out/extension.js",
-  "files": ["out/**", "README.md"],
+  "files": [
+    "out/**",
+    "README.md"
+  ],
   "scripts": {
     "compile": "tsc -p ./",
     "check": "tsc --noEmit -p ./",
-    "test": "npm run compile && node --test test/conflict.test.cjs",
+    "test": "npm run compile && node --test test/conflict.test.cjs test/statusLog.test.cjs test/terminalPoll.test.cjs",
     "vscode:prepublish": "npm run compile",
     "package": "npx @vscode/vsce package"
   },

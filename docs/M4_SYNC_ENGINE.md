@@ -72,15 +72,27 @@ render は `m3_render_commit.py`、import は `import-pptx.py` の既存 `FileTr
 
 ## T-422: QMD 同期成功後の PowerPoint 再オープン
 
-`watch --sync` は、`qmd_changed` が `sync_blocked` / `reason: "pptx_open"` で止まった変更エピソードを記憶する。そのエピソードのロック解除後に render が成功した場合だけ、プロジェクト状態フォルダの `.md-slide-tool/reopen-request.json` を発行する。通常の QMD render、PPTX 起点の同期、競合、render 失敗では発行しない。依頼ファイルの作成に失敗しても同期結果は成功のままとし、`sync_reopen_request_failed` を JSON Lines に記録する。発行成功時は `sync_reopen_requested` として `pptxFileName`、`requestedAt`（UTC ISO 8601）、`requestId` を出す。依頼はエピソードごとに1回。
+`watch --sync` は、QMD 起点の render が成功し、対象 PPTX が閉じている場合にプロジェクト状態フォルダの `.md-slide-tool/reopen-request.json` を発行する。PPTX が開いておらず、QMD 起点 episode が PowerPoint open による blocked を経ていない場合は `autoOpen: true` を付け、ホストヘルパーが確認なしで開く。これにより初回 build と通常の QMD 変更の成功後も自動で開く。`autoOpen` の要求には既存の120秒期限とロック確認が適用される。
 
-Docker / Dev Container 内の watch はアプリを起動しない。Windows ホストで次の単一プロジェクト用ヘルパーを起動しておく。
+同じ QMD episode が PPTX open で blocked になった後、ロック解除後に成功した場合は `autoOpen` を付けず、T-422 の再オープン確認（または T-423 承認済みの直接オープン）を使う。PPTX 起点の同期、取り込み後の `pending-render` 正規化 render、競合、render 失敗では自動オープン要求を出さない。依頼ファイルの作成に失敗しても同期結果は成功のままとし、`sync_reopen_request_failed` を JSON Lines に記録する。発行成功時は `sync_reopen_requested` として `pptxFileName`、`requestedAt`（UTC ISO 8601）、`requestId` を出し、automatic open の場合は `autoOpen: true` も出す。依頼は episode ごとに1回。
+
+Docker / Dev Container 内の watch はアプリを起動しない。Windows ホストでリポジトリ全体を監視するヘルパーを起動しておく。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\host\reopen-powerpoint.ps1 "C:\path\to\deck-folder"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\host\reopen-powerpoint.ps1 "C:\path\to\md-slide-tool"
 ```
 
-ヘルパーは2秒間隔で依頼を監視する。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。形式・期限・対象ファイル・ロックの検証を通過し、実際に PPTX を開く直前に Windows PowerShell の `WScript.Shell.Popup` で「同期が完了しました。PowerPoint で '<ファイル名>' を開き直しますか？」と確認する。Yes を選んだ場合だけ拡張子の関連付けで PPTX を開く。No または60秒のタイムアウトでは開かず、依頼を消費する。起動の成否にかかわらず依頼を消費し、処理ログは標準出力へ1行ずつ出す。ダイアログ表示と Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
+ヘルパーは2秒間隔で配下の全 `.md-slide-tool/reopen-request.json` と `reopen-prompt.json` を探す。直下に `.md-slide-tool` があるデッキフォルダを渡した場合は、そのデッキだけを見る互換モードになる。同一 state-file と request ID は処理中・処理済み集合で重複実行しない。依頼時刻から120秒以上経過していれば削除して無視し、対象 PPTX の `~$<ファイル名>` があれば開かず依頼を消費する。`autoOpen: true` は即時に開き、それ以外は Windows PowerShell の `WScript.Shell.Popup` で確認する。No または60秒のタイムアウトでは開かず、依頼を消費する。承認・依頼 JSON の書き込みとこのスクリプトは UTF-8 BOM 付きにする。ダイアログ表示と Microsoft PowerPoint デスクトップでの起動確認は Windows 実機確認に含める。
+
+新しい `slidegen new <name> --type pptx` デッキは、Dev Container 内で supervisor を常駐起動して監視する。既存の VS Code terminal / tmux などでリポジトリルートから実行する。
+
+```bash
+python3 scripts/watch_supervisor.py
+```
+
+supervisor は2秒間隔で `projects/<name>/<name>_pptx.qmd` だけを走査し、各 deck の `python3 scripts/m3_entry.py watch <qmd> --sync` を一度起動する。自身の管理外でも `/proc` の引数がこの script・QMD・`--sync` に完全一致する watcher がすでにあれば起動しない。deck フォルダが削除された watcher は SIGINT で停止し、タイムアウト時だけ terminate / kill へ進む。予期せず終了した watcher は再起動する。リポジトリ直下や `manual-check*` は走査対象ではない。Ctrl+C で管理下の watcher を停止する。
+
+VS Code 拡張は watcher が `.md-slide-tool/status-events.jsonl` に追記する状態イベントを `md-slide-tool` 疑似端末に時刻・デッキ名・段階バー付きで表示する。各 JSON Lines イベントは `seq`（デッキ単位の連番）、UTC ISO 8601 の `at`、`stage`、`message` の4キーを持つ。watcher 再起動後も既存の最後の正常な `seq` から続ける。追記直前に既存行が1000行を超えていれば、最後の500行を残して追記する。拡張は初回観測時に末尾の `seq` を表示済みとして過去ログを再生せず、その後は1秒間隔の専用ポーリングで表示済み最大 `seq` より大きいイベントだけを読む。構成済みプロジェクト内の QMD 保存時は直ちに一度読み取り、続けて0.5秒間隔で10秒間の高速ポーリングを行う。同じプロジェクトで再保存された場合は高速ポーリングの終了時刻を10秒後へ延長する。ファイル watcher も早期表示のために併用する。壊れた JSON Lines は読み飛ばし、ターミナル表示にはイベントの `at` をローカル時刻へ変換して使う。既存の状態 JSON 形式、他の5秒ポーリング、ステータスバー表示は変えない。拡張の版は `0.2.8`。
 
 ## T-423: blocked 時点の確認と Yes 承認による保存・クローズ
 
@@ -116,10 +128,10 @@ cd extensions/vscode
 npm install
 npm run check
 npx @vscode/vsce package
-code --install-extension md-slide-sync-0.2.0.vsix
+code --install-extension md-slide-sync-0.2.5.vsix
 ```
 
-生成した `extensions/vscode/md-slide-sync-0.2.0.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
+生成した `extensions/vscode/md-slide-sync-0.2.5.vsix` がある場合、Dev Container セットアップも `code --install-extension` を試す。インストール失敗は警告を出すが、セットアップは継続する。VS Code の確認ダイアログ、QMD 保存、ステータスバーの実挙動は Windows 実機で確認する。
 
 ## 両側変更時の扱い
 
@@ -219,17 +231,20 @@ M5a の再判定後も `conflict` のまま残った場合、watcher は既存 Q
       "heading": "QMD 側の見出し（なければ PPTX 側）",
       "qmdText": ["QMD側の行"],
       "pptxText": ["PPTX側の行"],
+      "mergedText": "## 見出し\n結合案",
       "kind": "text"
     }
   ]
 }
 ```
 
-`qmdText` / `pptxText` は見出し行と本文行の配列で、片側にだけあるスライドはもう一方を空配列にする。画像は slide-id / element-id ごとの画像バイトハッシュで比較し、画像自体は保存・表示せず `kind: "image"` またはテキストと画像の両方が異なる `kind: "both"` で示す。安全な試行取り込みに失敗して比較元が得られない場合も競合を記録し、`slides: []` として選択 UI を無効にする。
+`qmdText` / `pptxText` は見出し行と本文行の配列で、片側にだけあるスライドはもう一方を空配列にする。`mergedText` はベースラインを祖先とする行単位の3方向マージ案である。片側だけの変更と同一変更は採用し、同じ位置に異なる行を挿入しただけなら QMD 側、PPTX 側の順に並べる。それ以外の重複変更には `<<<<<<< QMD` / `=======` / `>>>>>>> PPTX` を置き、利用者が編集欄で解決してから適用する。見出しも通常の行としてマージする。ベースラインまたは対象スライドがない場合は QMD 行を案として使う。画像は slide-id / element-id ごとの画像バイトハッシュで比較し、画像自体は保存・表示せず `kind: "image"` またはテキストと画像の両方が異なる `kind: "both"` で示す。安全な試行取り込みに失敗して比較元が得られない場合も競合を記録し、`slides: []` として選択 UI を無効にする。
+
+3方向マージの祖先は `.md-slide-tool/checkpoints/<document-id>.baseline.qmd` に同期済み QMD のバイト列そのままで保存する。render、import、競合解決適用、snapshot / content checkpoint 前進で checkpoint と同じ transaction 境界に保存する。既存の checkpoint JSON 形式は変えない。
 
 VS Code 拡張は既存の5秒ポーリングで conflict.json を読み、`conflictId` ごとに一度だけ「差分を見る」「後で」を通知する。「差分を見る」では QMD 側を先に表示し、競合したスライドごとに QMD / PPTX の採用を選ぶ。選択の初期値は QMD。パネルを閉じるだけではファイルを書かない。
 
-「解決を適用」を押した場合だけ、拡張は `.md-slide-tool/conflict-resolution.json` を原子的に作る。
+「結合する」を選ぶと編集欄に `mergedText` が入り、編集できる。`<<<<<<<` で始まる行または `>>>>>>>` で始まる行が残る間は適用できず、理由を表示する。「解決を適用」を押した場合だけ、拡張は `.md-slide-tool/conflict-resolution.json` を原子的に作る。
 
 ```json
 {
@@ -237,11 +252,51 @@ VS Code 拡張は既存の5秒ポーリングで conflict.json を読み、`conf
   "resolvedAt": "<ISO 8601 UTC>",
   "choices": {
     "slide-<uuid>": "qmd",
-    "slide-<uuid>": "pptx"
-  }
+    "slide-<uuid>": "pptx",
+    "slide-<uuid>": "merged"
+  },
+  "mergedTexts": { "slide-<uuid>": "## 見出し\n編集済み結合本文" }
 }
 ```
 
+`mergedTexts` のキー集合は `choices` で `merged` を選んだ slide-id 集合と一致し、値は文字列で unresolved marker 行を含まない。古い形式の解決ファイルは merged 選択がなければ引き続き有効。`merged` のスライド本文は入力された文字列を使い、画像・assets は `qmd` 選択と同じ扱いにする。
+
 watcher は現在の `conflictId` と一致する選択だけを受け入れる。選んだ側の QMD セクションと assets / 参照画像を組み立て、M3 の回復可能 transaction 内で QMD、assets、checkpoint、pending-render marker、競合ファイルを更新する。適用前の読み取り・検証・transaction が失敗した場合は同期ファイルと checkpoint を変えず、`sync_failed`（`phase: "conflict_resolution"`）を出して競合を残す。適用できたら `sync_conflict_resolved` を出す。
 
+VS Code 拡張は Apply の成功後、該当 QMD の既存 editor refresh を開始する。watcher によるディスク更新後、エディタが clean でディスクと内容が異なる場合だけ既存の revert 経路で再読み込みする。再度 dirty になった場合は再読み込みを中止し、古い buffer で解決結果を上書きしない。
+
 PPTX が閉じていれば watcher は pending-render 経由で再 render する。PPTX が開いていれば開いたファイルを上書きせず、解決済み QMD と checkpoint だけを更新する。`pending-render/<document-id>` は watcher が `in_sync` を維持するため、M5a の内容再判定で競合へ戻らない。PPTX の lock が消えた後に既存 T-427 の遅延 render が一度動き、PowerPoint 側へ反映する。
+
+競合解決を適用した時点で PPTX が開いており、`render_deferred` となった場合は、既存の `.md-slide-tool/reopen-prompt.json` を使って保存・終了を尋ねる。prompt には `reason: "conflict_resolved"` を記録し、通常の QMD 変更 prompt と区別する。helper は競合解決結果を伝える文面を表示し、前面化フラグ 4132 を保つ。Yes の場合は既存の COM 保存・終了と承認記録を使う。watcher は lock 解除後、pending render の前に通常の fingerprint／judgment と QMD dirty gate を再評価する。まだ承認済みの解決状態である場合だけ render し、成功後に既存 `reopen-request.json` を発行する。保存で追加の PowerPoint 編集が書き出されて `in_sync` でなくなった場合は pending render を実行せず、通常の import approval／競合判定へ戻す。No の場合は何も変更せず、後から手動で閉じたとき既存 watcher が再判定・反映する。
+
+lock がユーザー回答前に解けた場合は、次の watcher 評価で競合解決由来の prompt を取り消す。prompt は既存ヘルパーの有効期限 120 秒にも従う。自動テストは prompt の一度だけの発行、lock 解除時の取消、Yes 承認後の遅延 render と再オープン要求、および追加保存時に通常判定へ戻る動作を確認する。実際の Windows PowerPoint COM とダイアログ操作は実機確認の対象とする。
+
+## M5b dirty-QMD buffer-diff acceptance checks
+
+1. `sync-state.json` reports a stable `blockedReason: qmd_dirty` and PPTX fingerprint while the QMD is dirty.
+2. The extension prompts only once per blocked fingerprint; Later suppresses repeats until the QMD is saved or the fingerprint changes.
+3. A buffer capture is bound to the authorized PPTX fingerprint; stale captures are discarded and cannot produce a diff.
+4. Buffer-diff generation uses captured unsaved text as its QMD side and the trial-import result as its PPTX side.
+5. Buffer Apply uses WorkspaceEdit, leaves the editor dirty, and writes a receipt without writing the QMD file.
+6. Receipt consumption waits until QMD is clean/saved and requires matching diff ID, PPTX fingerprint, and exact saved slide text.
+7. Post-Apply edits and changed PPTX fingerprints invalidate the matching choice; image/mixed rows remain unresolved conflicts.
+8. PPTX choice advances the checkpoint only after complete content and asset equality; dirty state never writes QMD or advances a checkpoint.
+
+Required evidence: watcher integration tests for blocked-state stability and buffer-diff generation; unit tests for exact capture schema, prompt dedupe, WorkspaceEdit text composition, saved receipt consumption, post-edit invalidation, changed-fingerprint invalidation, and image/mixed-row preservation. Run the full suite with Pandoc present and absent; do not count skipped sync-render integration tests as passing.
+## M5b buffer-diff record schema and editor application
+
+`vscode-buffer.json` is `{relativePath, text, updatedAt, pptxFingerprint}`. The fingerprint binds the captured text to the specific dirty-QMD prompt; the watcher discards a capture whose fingerprint does not match the current blocked PPTX.
+
+`buffer-diff.json` keeps the required conflict-shaped `slides` array (`slideId`, `heading`, `qmdText`, `pptxText`, `kind`) plus only `diffId`, `detectedAt`, `relativePath`, `bufferUpdatedAt`, `bufferHash`, and `pptxFingerprint`. It does not persist another full copy of QMD/PPTX section maps or their prefixes. The extension verifies `bufferHash`, locates section ranges by their stable `slide-id` in the live buffer, and builds one WorkspaceEdit from only the selected slide text. Front matter and untouched slide sections come directly from the verified live buffer.
+
+When the watcher observes a stable PPTX fingerprint different from a saved buffer-diff episode, it deletes that episode. The decision cannot become active again if PPTX bytes later return to the earlier fingerprint. A PPTX choice advances the checkpoint only after a full candidate import comparison of QMD content, assets, and referenced image bytes.
+
+## M5c: QMD段落改行を使った試行 import 候補の整形（Issue #110）
+
+すべての試行 import 候補は `preflight_snapshot_import` を通る。通常 import、競合の `pptxText` と PPTX 選択、#109 の結合案に使う PPTX 本文、buffer-diff の候補を組み立てる共通地点で、返却前に現在の QMD と候補 QMD を整形する。スライドは既存の `slide-id` で対応付け、見出しと front matter は変更しない。片側だけにあるスライドはそのままにする。
+
+整形対象はスライド本文の通常段落行だけ。候補の1行を、QMD側の同一スライド内にある未使用の連続した本文行（2行以上）を半角スペースで連結した値と比較する。比較基準は M5a と同じ Pandoc AST 正規化で、段落の `SoftBreak` と `Space` を同一視する。Pandoc が使えない場合も、既存比較ヘルパーの安全な完全一致 fallback を保つ。候補行ごとに QMD を先頭から探索し、最長一致を採用する。同じ長さなら先に現れる QMD 行列を採り、一度採用した QMD 行は再利用しない。
+
+空行、見出し、リスト項目、コードフェンスと内部、画像またはリンクだけの行は連結範囲を区切る。末尾2スペースまたはバックスラッシュによるハード改行も対象外で、内容差として扱う。内容が異なる候補行は PPTX 側のまま残る。整形後に QMD と完全一致した候補は、既存の内容再チェックにより `in_sync` へ収束させる。特別な収束処理は追加しない。
+
+必須検証は、2行復元、変更行の維持、構造境界とハード改行、複数段落、貪欲な最長一致と非再利用、および slide-id 対応を含む formatter 単体テストとする。実レンダー統合では PPTX 選択の競合解決と通常 import を通し、同じ段落の改行を QMD から保ちながら編集行は PPTX の内容にする。#100 の改行だけの差による非競合、#109 の結合、buffer-diff、render / docx 回帰を維持する。Pandoc あり・なしの全 `npm test` 結果を個別に記録し、skip があれば理由と件数を示す。

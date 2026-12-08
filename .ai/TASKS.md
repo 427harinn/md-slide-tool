@@ -141,3 +141,55 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **範囲**：M5a 再判定ロジックは変更せず、本物の競合の slide-id 差分を `conflict.json` に記録する。VS Code 拡張は5秒ポーリングで一度だけ通知し、QMD を既定にした差分表示とスライド単位の採用選択を提供する。解決選択は `conflict-resolution.json` に書き、watcher が一致する conflictId の解決だけをM3 transactionと既存 pending-render 経由で適用する。
 - **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-M5B-01〜05 を参照。
 - Not done: Windows VS Code and desktop PowerPoint manual gate H-M5B-01 remains. No PR or push.
+
+### Issue #108: Recoverable trial-import failure conflicts
+
+- **状態**：自動実装・Pandocあり全件検証済み。Pandocなしでは実レンダー統合55件をskip（理由：Quarto / Bash / Pandoc不足）したため、その実行は全件PASSとして扱わない。
+- **Scope:** Preserve failed trial-import exception messages in empty conflict records and `sync_conflict` events; show the reason in the VS Code panel and provide a separate conflictId-bound QMD-whole-deck resolution request handled by Watcher/Core.
+- **Compatibility:** Keep ordinary slide-diff conflict and `conflict-resolution.json` protocol unchanged. Do not offer PPTX adoption when the deck cannot be imported. Bump the extension from 0.2.3 to 0.2.4.
+- **Verification:** Add documentId-mismatch watcher integration coverage for reason persistence and QMD whole resolution through `in_sync`, plus extension coverage for empty-diff reason and whole-resolution request. Run full suites with Pandoc available and unavailable; report skips/reasons and do not call a run complete if required integration coverage is skipped.
+- **Restrictions:** Keep branch `codex/fix-round-2`; do not commit, push, close Issue #108, or touch any `manual-check*` directory.
+
+### Issue #109: Three-way merged conflict resolution
+
+- Add T-428 for Issue #109: store the exact synchronized QMD bytes beside the unchanged checkpoint JSON on every checkpoint advance; generate per-slide `mergedText` from baseline/QMD/trial-import PPTX text using the specified line-based three-way rules; accept validated `merged` choices and `mergedTexts`; expose the editable merge proposal in the VS Code panel and bump its package/VSIX version to 0.2.5.
+- Keep this task within the existing M5 conflict-resolution path. Do not change the checkpoint JSON schema, add dependencies, or alter existing QMD/PPTX choices and #108 whole-document resolution.
+- Run the required three-way merge unit cases, baseline lifecycle cases, merged resolution integration and invalid-payload rejection cases, no-baseline fallback, extension tests, and full `npm test` in Pandoc-present and Pandoc-absent environments. Record exact test totals and skip reasons; Pandoc-absent integration skips are not a full pass.
+- Update `docs/M4_SYNC_ENGINE.md`, acceptance criteria, and test plan with baseline storage and the merged-resolution protocol.
+
+### T-428 execution record (2026-12-07)
+
+- **状態**：実装・自動検証済み。Docker Dev Container の Pandocあり `npm test` は Python 155/155、VS Code extension 16/16、skip 0 で PASS（334.648秒）。Pandoc/Quarto を PATH から隠した `npm test` は Python 155 total、59 skipped、96 pass、extension 16/16。59件は実レンダー統合テストで、理由は `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`。この実行は利用可能なチェックの PASS であり、全件PASSとは扱わない。
+- **追加確認**：影響する5 watcher統合テスト PASS。Python merge rule 10件 PASS。VSIX `md-slide-sync-0.2.5.vsix` package、TypeScript compile、`git diff --check` PASS。独立 Review / Test / Architecture は自動範囲 PASS。
+- **未実施事項**：Windows VS Code Webview の結合編集・marker操作は H-M5B-01 HUMAN_REQUIRED。push と Issue close は行わない。
+
+### Issue #110: Preserve QMD formatting in trial imports
+
+- Format imported candidate QMD inside the shared `preflight_snapshot_import` path so regular import, conflict PPTX text/resolution, #109 merge PPTX proposals and buffer-diff candidates all receive the same behavior.
+- Match only body text in slides paired by stable slide ID. Restore a candidate line from the longest unused contiguous QMD line run when existing Pandoc AST comparison treats the joined run and candidate as equivalent. Structure lines, non-paragraph lines and hard breaks delimit/exclude runs; changed text and unmatched slides remain untouched.
+- Add deterministic unit tests and real-render watcher integrations for import and conflict PPTX resolution, including preservation of PPTX edits alongside QMD paragraph formatting, #100 and #109 regressions, and Pandoc-present/absent complete `npm test` runs with exact skip reporting.
+- Update `docs/M4_SYNC_ENGINE.md`, acceptance criteria and this test plan. No VS Code extension change is expected; do not bump its version unless extension code changes.
+- Keep branch `codex/fix-round-2`; do not push, close Issue #110 or touch any `manual-check*` directory.
+
+### T-429 execution record (Issue #110, 2026-12-07)
+
+- **状態**：実装と Pandoc 有り全スイート検証済み。通常 import、PPTX 競合選択、#109 結合案、buffer-diff を同じ preflight 候補へ接続した。
+- **検証**：Dev Container の Pandoc / Quarto 有り `npm test` は Python 170/170、拡張16/16、skip 0で PASS。Pandoc / Quarto を PATH から隠した実行は Python 170 total、107 passed、63 real-render integration skips、拡張16/16 PASS。この実行は全件PASSではない。対象4 watcher 統合は4/4 PASS。
+- **変更**：`scripts/m3_entry.py`、`scripts/m3_content.py`、`scripts/import-pptx.py`、watcher tests、M4 sync docs、AC / TEST_PLAN。
+- **VS Code**：拡張コード変更なし、version 0.2.5 のまま。
+- **状態**：PR #45 用の `codex/fix-round-2`。push と Issue close は未実施。`manual-check*` は変更していない。
+
+### Issue #111: 状態ターミナル、ヘルパー全体監視、新規デッキ自動監視
+
+- **範囲**：拡張の疑似ターミナルへ既存状態ファイル由来の遷移ログを出す。ホスト PowerPoint ヘルパーに repository-root 再帰監視を追加し、projects 配下の新規 PPTX デッキに `watch --sync` を起動する supervisor を追加する。
+- **制約**：既存 watcher 状態ファイル形式・ステータスバー・`slidegen render`・DOCX 機能を維持する。`manual-check*` と既存の未追跡 fixture には触れない。`codex/fix-round-2` を維持し、push / Issue close はしない。
+- **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-111-01〜06。
+- **検証**：純粋関数と supervisor の単体テスト、PowerShell helper の複数デッキと互換モード、拡張テスト・VSIX、Pandoc 有無での全 `npm test`、skip 数と理由の記録。
+
+#### T-430 execution record (Issue #111, 2026-12-07)
+
+- **状態**：実装・自動検証済み。拡張状態ログは既存 JSON ファイルのみを読み、競合 marker と judgment の到着順に依存しない。helper は repository-root / 単一 deck 両モードに対応し、supervisor は `projects/` の正規 deck のみを追跡する。
+- **検証**：Pandocあり `npm test` は Python 176/176、拡張25/25、skip 0。Pandoc/Bash/Quarto なしでは Python 176 total、113 passed、63 render integration skipped、拡張25/25。これは全件PASSではない。supervisor 6/6、PowerShell helper、拡張 compile、VSIX 0.2.6、`py_compile`、PowerShell parser、`git diff --check` は PASS。
+- **独立 gate**：Review / Architecture PASS。
+- **未実施**：Windows VS Code terminal と PowerPoint dialog / COM の実機確認。push と Issue close は未実施。
+- **レシート**：verified — 自動 suite と focused checks 上記 PASS。unmet — Windows VS Code / PowerPoint 実機確認。next — Windows で端末の close / 再表示、QMD/PPTX/競合遷移、および複数 deck の reopen を確認する。

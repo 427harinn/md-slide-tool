@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m3_core import valid_document_id, validate_assets
-from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path
+from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path, baseline_path
 from m3_content import content_hash_for_pair, front_matter_hash_from_bytes
 from m3_transaction import FileTransaction
 
@@ -47,6 +47,7 @@ def main() -> int:
     tx.stage(checkpoint_path(qmd.parent, document_id), checkpoint_bytes(
         document_id, "render", fingerprint_bytes(qmd_bytes, pptx_bytes, assets_bytes),
         content_hash, front_hash))
+    tx.stage(baseline_path(qmd.parent, document_id), qmd_bytes)
     if hashlib.sha256(qmd.read_bytes()).hexdigest() != args.qmd_sha256:
         raise ValueError("QMD changed during render; refusing to commit stale output")
     tx.commit()

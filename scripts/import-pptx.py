@@ -20,7 +20,7 @@ from m3_core import (
     validate_assets, validate_crop, valid_document_id, write_custom_properties,
 )
 from m3_transaction import FileTransaction
-from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path
+from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path, baseline_path
 from m3_content import checkpoint_content_hashes_or_legacy
 
 from pptx import Presentation
@@ -148,7 +148,8 @@ def slide_is_title_role(slide, document_id):
 
 def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTransaction,
                 write_back_pptx: bool = True, defer_render: bool = False,
-                bypass_qmd_baseline_guard: bool = False):
+                bypass_qmd_baseline_guard: bool = False,
+                candidate_qmd_path: Path | None = None):
     props = read_custom_properties(pptx_path)
     if props.get("md-slide-tool.managed") != "1" or props.get("md-slide-tool.format-version") != "1":
         raise ValueError("unmanaged/unsupported PPTX; render with an M3-capable version first")
@@ -299,6 +300,8 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
         raise ValueError("orphan caption marker")
     body = ("\n\n" if rebuilt else "").join(rebuilt)
     new_qmd = front + body.encode("utf-8")
+    if candidate_qmd_path is not None:
+        new_qmd = candidate_qmd_path.read_bytes()
 
     # Drop deleted images from imported storage only; never delete source files.
     present_ids = set(element_ids)
@@ -355,6 +358,7 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
     tx.stage(checkpoint_path(qmd_path.parent, document_id), checkpoint_bytes(
         document_id, "import", fingerprint_bytes(new_qmd, checkpoint_pptx, new_assets_bytes),
         content_hash, front_hash))
+    tx.stage(baseline_path(qmd_path.parent, document_id), new_qmd)
     if defer_render:
         pending = qmd_path.parent / ".md-slide-tool" / "pending-render" / document_id
         tx.stage(pending, b"\n")
@@ -369,6 +373,7 @@ def main():
     parser.add_argument("--read-only-pptx", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--defer-render", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bypass-qmd-baseline-guard", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--candidate-qmd", help=argparse.SUPPRESS)
     args = parser.parse_args()
     pptx_path = Path(args.pptx).resolve(strict=True)
     if not args.locked:
@@ -388,6 +393,8 @@ def main():
         write_back_pptx=not args.read_only_pptx,
         defer_render=args.defer_render,
         bypass_qmd_baseline_guard=args.bypass_qmd_baseline_guard,
+        candidate_qmd_path=(Path(args.candidate_qmd).resolve(strict=True)
+                            if args.candidate_qmd else None),
     )
     tx.commit()
     print(f"Imported {slides} slides and {images} images from {pptx_path}")
