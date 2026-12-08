@@ -1,5 +1,13 @@
 # TEST_PLAN
 
+## M6a style extraction and loading
+
+- Style tests cover parse/write round-trip, deterministic selector and property order, cm / pt / radius / font-size rounding, unknown selector/property tolerance, and malformed syntax errors.
+- Synthetic `python-pptx` decks cover name-first role assignment, inferred text/image/arrow/frame roles, theme-color omission, extracted geometry/border/radius/font/alignment, repeated-role gaps and dimension warnings, frame margins, unassigned reporting, and unmapped-slide reporting.
+- CLI check confirms `slidegen template extract` passes deck/map/output arguments to `scripts/m6_extract.py` and returns the child exit status.
+- Run both M6a test modules and the full `npm test`; also run Python compile, CLI help, and `git diff --check`. No PowerPoint desktop or VS Code UI gate is required.
+- **Execution:** M6a focused suite 9/9 PASS. `npm test` via temporary Windows `python3` PATH shim: Python 129 total, 65 passed, 64 skipped; extension 23/23. Skips require Quarto/Bash/Pandoc and were not run in the Dev Container. CLI help and CLI forwarding / exit propagation tests PASS.
+
 ## Purpose
 
 Current milestone: M5b conflict diff and resolution.

@@ -216,6 +216,29 @@ program
     });
 
 program
+    .command("template")
+    .description("PPTX見本デッキからスタイルを抽出する")
+    .command("extract")
+    .description("見本デッキとスライド対応表からスタイルファイルを生成する")
+    .argument("<deck.pptx>", "見本デッキの PPTX ファイル")
+    .requiredOption("--map <map.json>", "スライド番号とパーツ名の対応表")
+    .requiredOption("--out <style.css>", "出力するスタイルファイル")
+    .action(async (deck, options) => {
+        const entryPath = path.join(rootDir, "scripts", "m6_extract.py");
+        process.exitCode = await new Promise((resolve) => {
+            const child = spawn(pythonCommand, [entryPath, deck, "--map", options.map, "--out", options.out], {
+                stdio: "inherit",
+                shell: false,
+            });
+            child.once("error", (error) => {
+                console.error(`Error: failed to start template extract: ${error.message}`);
+                resolve(1);
+            });
+            child.once("close", (code, signal) => resolve(signal ? 1 : (code ?? 1)));
+        });
+    });
+
+program
     .command("import")
     .description("M3 managed PPTXから対応するQMDへ手動インポートする")
     .argument("<file>", "M3-managed PPTXファイル")

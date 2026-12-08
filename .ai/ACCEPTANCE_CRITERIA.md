@@ -1,5 +1,20 @@
 # ACCEPTANCE_CRITERIA
 
+## M6a: Style extraction and loading
+
+- **AC-M6A-01:** `scripts/m6_style.py` parses the specified CSS-like selectors/properties, ignores unknown selectors/properties, raises on malformed blocks/declarations, and writes only the allowed selectors/properties with stable selector/property order and specified rounding.
+- **AC-M6A-02:** `scripts/m6_extract.py` reads the slide map, skips unmapped slides, rejects unknown part names, classifies regular slide shapes using the specified precedence, extracts supported geometry/style values, and reports role counts, unassigned shapes, warnings and theme-color omissions.
+- **AC-M6A-03:** Extracted frame margins exclude title placeholders and are calculated over mapped slides. Available repeated-role gaps and rounded-dimension consistency are reported/stored as specified.
+- **AC-M6A-04:** `slidegen template extract <deck.pptx> --map <map.json> --out <style.css>` forwards arguments to the Python extractor and propagates its exit status.
+- **AC-M6A-05:** `docs/M6_STYLE.md` and this task record describe the delivered format and workflow. Synthetic PPTX and style unit tests cover the required cases; `npm test` passes without changing the VS Code extension.
+
+### M6a execution record
+
+- **AC-M6A-01 / 02 / 03:** PASS — style and synthetic-PPTX focused tests pass 9/9, including ordering/rounding, inference precedence, dimensions/gaps/frame, omitted theme colors, and reporting.
+- **AC-M6A-04:** PASS — CLI test confirms map/output forwarding and child exit-code propagation.
+- **AC-M6A-05:** PASS — docs and task/test plan updated. Shimmed Windows `npm test`: Python 129 total, 65 pass, 64 render-integration skips; extension 23/23. Skips require Quarto, Bash and Pandoc and were not run in the Dev Container.
+- **Independent gates:** Test, Review and Architecture PASS. `.ai/MILESTONE.md` and `docs/ROADMAP.md` retain their pre-existing M4 / PPTX-to-Word milestone descriptions; the supplied task specification governed M6a scope.
+
 ## Purpose and format
 
 Acceptance criteria define observable requirements before implementation. Keep IDs stable across follow-up revisions; add a new ID rather than reusing an old one.

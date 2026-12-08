@@ -1,5 +1,19 @@
 # TASKS
 
+## M6a: スタイル抽出と読み込み
+
+- **状態**：実装・自動検証済み（`codex/m6a-style-extract`）。
+- **範囲**：見本 PPTX とスライド対応表から CSS 風スタイルを抽出し、決定的に読み書きする。`slidegen template extract`、`docs/M6_STYLE.md`、単体テストを追加する。生成器（M6b）、QMD フェンス文法、往復対応（M6c）、VS Code 拡張は対象外。
+- **制約**：`slidegen render`、docx、同期基盤・プロトコルを維持する。実見本デッキをコミットしない。
+- **検証**：`tests/test_m6_style.py`、`tests/test_m6_extract.py`、既存を含む `npm test`、Python compile、CLI help、`git diff --check`。件数・skip と理由を記録する。
+
+### M6a execution record
+
+- **変更**：`scripts/m6_style.py`、`scripts/m6_extract.py`、`slidegen template extract`、M6a docs and tests.
+- **検証**：M6a 集中テスト 9/9 PASS。WindowsApps の `python3.exe` が起動できないため、一時 PATH shim 経由の `npm test` は Python 129 total / 65 passed / 64 skipped、VS Code extension 23/23 PASS。skip は Quarto、Bash、Pandoc が必要な実レンダー統合テストで、Dev Container では未実行。
+- **独立 gate**：Test、Review、Architecture PASS。
+- **未実施**：Dev Container 上の実レンダー統合テスト。PowerPoint GUI は本タスクの必須確認外。
+
 ## M4: Docker Sync Engine（v3）
 
 T-401〜T-410 は v1 前提のため本タスクリストから削除した。履歴は Git と PR #20 を参照する。
