@@ -1,5 +1,17 @@
 # TASKS
 
+## M6b: パターン生成器
+
+- **状態**：実装・ローカル検証済み（Issue #122、`codex/m6b-generator`）。
+- **範囲**：QMD の cols3v / cols3h / flowv / triangle / flowh / compare / band / grid を M6a style.css に基づき、既存 PPTX 後処理で標準 PowerPoint 図形へ変換する。未知・不完全なスタイルと収まり警告を含む。`slidegen new` はテンプレートフォルダの付属ファイルを一式コピーする。
+- **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-M6B-01〜07。
+- **検証**：`.ai/TEST_PLAN.md` の grid / cols3v / flowv / compare / band / stack / warning / missing-style coverage、既存 M6a focused tests、`npm test`。VS Code 拡張と同期基盤は変更しない。
+- **制約**：`manual-check*` と未追跡 `projects/sampledayo/` は変更しない。通常は M6a style schema を維持する。push は行わない。
+- **M6 修正ラウンド1（2026-12-09）**：ユーザー確定仕様に従い、M6a 抽出の代表要素一貫性と theme 色表記を追加し、M6b の selector 判定、cols3h、triangle、折り返しずらし、自動帯条件を修正する。このラウンドは style schema に `theme:<scheme>` / `theme:<scheme>@<brightness>` を追加する例外である。受入は AC-M6A-06 / AC-M6B-07、テストは `.ai/TEST_PLAN.md` の M6 correction round 1 を参照。実装・抽出側テストを先に検証してから生成側を検証し、`npm test`、compile、diff check、独立 Test / Review / Architecture を記録する。既存の `manual-check*` / `projects/*` 未追跡データは変更しない。
+- **M6 修正ラウンド1 実行結果（2026-12-09）**：集中テスト 55/55 PASS。`npm test` PASS — Python 175 total / 111 passed / 64 skipped、VS Code extension 23/23 passed / 0 skipped。64 skip は Quarto、Bash、Pandoc を要する実レンダー統合テスト（`real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`）。Python compile、`git diff --check` PASS。独立 Test / Review / Architecture PASS。実レンダー統合64件はこの Windows 環境では未実施。
+- **M6b execution record (2026-12-09)**：`tests.test_m6_generate` 20/20 PASS。`npm test` final run: Python 165 total / 101 passed / 64 skipped; VS Code extension 23/23 passed / 0 skipped. The 64 skips require Quarto, Bash, and Pandoc (`real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`). Python compile and `git diff --check` PASS. Independent Test, Review, and Architecture gates PASS. No VS Code extension or sync/watcher/checkpoint code changed. Real render integration remains unverified in this Windows environment.
+- **M6 修正ラウンド2（2026-12-09）**：四辺クランプを card/bar/triangle/compare/band と最終パーツ割当領域に適用し、折り返しシフト後の compare image と自動 band も切り詰める。テキストボックスは `anchor="t"`、`MSO_AUTO_SIZE.NONE` とする。`tests.test_m6_generate` 30/30 PASS。`npm test` exit 0 — Python 180 total / 116 passed / 64 skipped、VS Code extension compile + 23/23 PASS。64 skip は Quarto、Bash、Pandoc が必要な実レンダー統合（Dev Container は Docker pipe access denied のため未実施）。Python compile、`git diff --check`、独立 Test / Review / Architecture PASS。commit は `codex/m6b-generator` に作成、push は行わない。
+
 ## M6a: スタイル抽出と読み込み
 
 - **状態**：実装・自動検証済み（`codex/m6a-style-extract`）。

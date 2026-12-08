@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sys
+from decimal import Decimal, ROUND_HALF_EVEN
 from pathlib import Path
 from typing import Any
 
@@ -349,12 +350,47 @@ def _shape_records(slide: Any, part: str, slide_width: float) -> list[dict[str, 
     return records
 
 
+def _brightness_from_modifiers(modifiers: dict[str, int]) -> tuple[float | None, bool]:
+    if not modifiers:
+        return None, True
+    if set(modifiers) - {"lumMod", "lumOff"}:
+        return None, False
+    scale = 100000
+    if "lumMod" in modifiers and "lumOff" in modifiers:
+        brightness = modifiers["lumOff"] / scale
+        if abs((1 - brightness) * scale - modifiers["lumMod"]) > 1:
+            return None, False
+    elif "lumMod" in modifiers:
+        brightness = modifiers["lumMod"] / scale - 1
+    else:
+        brightness = modifiers["lumOff"] / scale
+    rounded = (Decimal(str(brightness)) / Decimal("0.05")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN) * Decimal("0.05")
+    return float(rounded), True
+
+
 def _color_value(color: Any, label: str, warnings: list[str], shape_name: str) -> str | None:
     try:
         if color.type == MSO_COLOR_TYPE.RGB and color.rgb is not None:
             return f"#{color.rgb}"
+        if color.type == MSO_COLOR_TYPE.SCHEME:
+            color_node = color._color._xClr
+            scheme = color_node.get("val")
+            if not scheme:
+                raise ValueError("scheme color has no name")
+            modifiers: dict[str, int] = {}
+            for child in color_node:
+                name = child.tag.rsplit("}", 1)[-1]
+                if name in {"lumMod", "lumOff"}:
+                    modifiers[name] = int(child.get("val"))
+                else:
+                    modifiers[name] = 0
+            brightness, supported = _brightness_from_modifiers(modifiers)
+            if modifiers and not supported:
+                warnings.append(f"テーマ色の明度調整を省略（未対応の修飾子）: {shape_name} ({label})")
+            token = f"theme:{scheme}"
+            return f"{token}@{brightness:.2f}" if brightness is not None else token
         if color.type is not None:
-            warnings.append(f"テーマ色のため省略: {shape_name} ({label})")
+            warnings.append(f"RGB / テーマ色以外のため省略: {shape_name} ({label})")
     except Exception:
         pass
     return None
@@ -465,6 +501,89 @@ def _gaps(records: list[dict[str, Any]]) -> tuple[dict[str, float], list[str]]:
     return result, warnings
 
 
+def _representative_groups(instances: list[dict[str, Any]], part: str,
+                           slide_width: float) -> tuple[list[str], dict[int, str]]:
+    frames = [item for item in instances if item["assigned"] in FRAME_ROLES]
+    grouped: list[tuple[str, list[dict[str, Any]], float, float, int]] = []
+    record_group: dict[int, str] = {}
+    if part == "band":
+        by_slide: dict[int, list[dict[str, Any]]] = {}
+        for item in instances:
+            by_slide.setdefault(item["slide_number"], []).append(item)
+        for slide_no, records in by_slide.items():
+            band_frames = [item for item in records if item["assigned"] == "band"]
+            for index, frame in enumerate(band_frames):
+                key = f"band:{slide_no}:{index}"
+                grouped.append((key, [frame], frame["geom"]["y"], frame["geom"]["x"], slide_no))
+                record_group[id(frame)] = key
+            for item in records:
+                if item["assigned"] == "band":
+                    continue
+                center_x = item["geom"]["x"] + item["geom"]["w"] / 2
+                center_y = item["geom"]["y"] + item["geom"]["h"] / 2
+                containing = [frame for frame in band_frames
+                              if frame["geom"]["x"] <= center_x <= frame["geom"]["right"]
+                              and frame["geom"]["y"] <= center_y <= frame["geom"]["bottom"]]
+                if containing:
+                    frame = min(containing, key=lambda r: r["geom"]["w"] * r["geom"]["h"])
+                    record_group[id(item)] = f"band:{slide_no}:{band_frames.index(frame)}"
+    elif part == "compare":
+        by_slide: dict[int, list[dict[str, Any]]] = {}
+        for item in instances:
+            by_slide.setdefault(item["slide_number"], []).append(item)
+        for slide_no, records in by_slide.items():
+            dividers = [r for r in records if r["assigned"] == "divider"]
+            split = ((dividers[0]["geom"]["x"] + dividers[0]["geom"]["right"]) / 2
+                     if dividers else slide_width / 2)
+            for item in records:
+                if item["assigned"] == "divider":
+                    continue
+                center_x = item["geom"]["x"] + item["geom"]["w"] / 2
+                key = f"compare:{slide_no}:{'left' if center_x < split else 'right'}"
+                record_group[id(item)] = key
+            for side in ("left", "right"):
+                key = f"compare:{slide_no}:{side}"
+                side_records = [r for r in records if record_group.get(id(r)) == key]
+                if side_records:
+                    grouped.append((key, side_records, min(r["geom"]["y"] for r in side_records),
+                                    min(r["geom"]["x"] for r in side_records), slide_no))
+    else:
+        by_slide: dict[int, list[dict[str, Any]]] = {}
+        for item in instances:
+            by_slide.setdefault(item["slide_number"], []).append(item)
+        for slide_no, records in by_slide.items():
+            slide_frames = [r for r in records if r["assigned"] in FRAME_ROLES]
+            for index, frame in enumerate(slide_frames):
+                key = f"{part}:{slide_no}:{index}"
+                grouped.append((key, [frame], frame["geom"]["y"], frame["geom"]["x"], slide_no))
+                record_group[id(frame)] = key
+            for item in records:
+                if item["assigned"] in FRAME_ROLES:
+                    continue
+                center_x = item["geom"]["x"] + item["geom"]["w"] / 2
+                center_y = item["geom"]["y"] + item["geom"]["h"] / 2
+                containing = [frame for frame in slide_frames
+                              if frame["geom"]["x"] <= center_x <= frame["geom"]["right"]
+                              and frame["geom"]["y"] <= center_y <= frame["geom"]["bottom"]]
+                if containing:
+                    frame = min(containing, key=lambda r: r["geom"]["w"] * r["geom"]["h"])
+                    frame_index = slide_frames.index(frame)
+                    record_group[id(item)] = f"{part}:{slide_no}:{frame_index}"
+
+    # Sort by reading rows, allowing small vertical jitter within each row.
+    ordered = sorted(grouped, key=lambda entry: (entry[2], entry[3], entry[4]))
+    rows: list[list[tuple[str, list[dict[str, Any]], float, float, int]]] = []
+    for entry in ordered:
+        row = next((candidate for candidate in rows if abs(entry[2] - candidate[0][2]) <= 1.0), None)
+        if row is None:
+            rows.append([entry])
+        else:
+            row.append(entry)
+    rows.sort(key=lambda row: min(entry[2] for entry in row))
+    flattened = [entry for row in rows for entry in sorted(row, key=lambda entry: (entry[3], entry[4]))]
+    return [entry[0] for entry in flattened], record_group
+
+
 def extract_style(deck_path: str | Path, slide_map: dict[str, str]) -> tuple[dict[str, dict[str, Any]], str]:
     """Return a typed style mapping and a human-readable extraction report."""
     if not isinstance(slide_map, dict):
@@ -521,18 +640,28 @@ def extract_style(deck_path: str | Path, slide_map: dict[str, str]) -> tuple[dic
                 else:
                     report.append(f"frame 算出から除外: スライド {slide_number}: {record['name']}")
 
-    for selector, instances in role_instances.items():
-        representative = min(instances, key=lambda item: (item["geom"]["y"], item["geom"]["x"]))
-        style[selector] = representative["style"].copy()
-        role = selector.rsplit(".", 1)[-1]
-        if len(instances) > 1:
-            dimensions = {(round(item["geom"]["w"], 2), round(item["geom"]["h"], 2)) for item in instances}
-            if role in FRAME_ROLES and len(dimensions) > 1:
-                warnings.append(f"寸法不一致: {selector} の w/h は丸め後に一致しません。代表インスタンスの値を採用")
-            gaps, gap_warnings = _gaps(instances) if role in GAP_ROLES else ({}, [])
-            warnings.extend(f"{selector}: {warning}" for warning in gap_warnings)
-            part = selector.split(".", 1)[0]
-            style.setdefault(part, {}).update(gaps)
+    for part in PARTS:
+        part_instances = [item for selector, values in role_instances.items()
+                          if selector.startswith(part + ".") for item in values]
+        if not part_instances:
+            continue
+        group_order, record_group = _representative_groups(part_instances, part, _cm(presentation.slide_width))
+        primary = group_order[0] if group_order else None
+        for role in ROLES[part]:
+            selector = f"{part}.{role}"
+            instances = role_instances.get(selector, [])
+            if not instances:
+                continue
+            local = [item for item in instances if record_group.get(id(item)) == primary] if primary else []
+            representative = min(local or instances, key=lambda item: (item["geom"]["y"], item["geom"]["x"]))
+            style[selector] = representative["style"].copy()
+            if len(instances) > 1:
+                dimensions = {(round(item["geom"]["w"], 2), round(item["geom"]["h"], 2)) for item in instances}
+                if role in FRAME_ROLES and len(dimensions) > 1:
+                    warnings.append(f"寸法不一致: {selector} の w/h は丸め後に一致しません。代表インスタンスの値を採用")
+                gaps, gap_warnings = _gaps(instances) if role in GAP_ROLES else ({}, [])
+                warnings.extend(f"{selector}: {warning}" for warning in gap_warnings)
+                style.setdefault(part, {}).update(gaps)
 
     if frame_shapes:
         style["frame"] = {

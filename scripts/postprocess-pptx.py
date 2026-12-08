@@ -992,6 +992,11 @@ def main() -> int:
             slide.name = f"mdst-title-{document_id.removeprefix('document-')}"
     prs.save(str(pptx_path))
     if args.qmd:
+        # M6 pattern shapes are added to the rendered deck after the existing
+        # image and M3 metadata postprocessing, using the deck-local style copy.
+        from m6_generate import generate as generate_m6_patterns
+        qmd_file = Path(args.qmd).resolve()
+        generate_m6_patterns(pptx_path, qmd_file, qmd_file.parent / "style.css")
         write_custom_properties(pptx_path, {
             "md-slide-tool.managed": "1",
             "md-slide-tool.format-version": "1",

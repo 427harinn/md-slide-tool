@@ -459,6 +459,120 @@ class M6ExtractTests(unittest.TestCase):
         self.assertEqual(style["grid.title"]["x"], 3.0)
         self.assertEqual(style["grid.title"]["font-size"], 10.0)
 
+    def test_representative_values_are_selected_from_one_card_group_despite_jitter(self):
+        prs = self._new_deck()
+        prs.slide_width = Cm(33.87)
+        prs.slide_height = Cm(19.05)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        # Shapes deliberately use the measured three-card layout, including
+        # small y jitter and different image dimensions. The second card has
+        # the topmost image, while title/body/card representatives must still
+        # come from the first card in reading order.
+        cards = [(1.61, 1.86), (12.12, 1.84), (22.69, 1.86)]
+        title_positions = [(3.51, 2.72), (14.02, 2.73), (24.60, 2.73)]
+        image_positions = [
+            (2.45, 5.36, 2.0, 2.0),
+            (12.74, 6.52, 3.4, 2.8),
+            (24.60, 5.14, 1.2, 1.1),
+        ]
+        body_positions = [(0.54, 13.36), (11.04, 13.67), (21.62, 13.88)]
+        for index, (x, y) in enumerate(cards, start=1):
+            card = slide.shapes.add_shape(
+                MSO_AUTO_SHAPE_TYPE.ROUNDED_RECTANGLE,
+                Cm(x), Cm(y), Cm(9.64), Cm(13.0),
+            )
+            card.name = "cols3v.card"
+            title_x, title_y = title_positions[index - 1]
+            title = self._add_named_text(
+                slide, "cols3v.title", title_x, title_y, 4.0, 0.6,
+                f"Title {index}", font_size=12 + index,
+            )
+            title.text_frame.paragraphs[0].runs[0].font.size = Pt(12 + index)
+            image_x, image_y, image_w, image_h = image_positions[index - 1]
+            picture = slide.shapes.add_picture(
+                io.BytesIO(PNG), Cm(image_x), Cm(image_y), Cm(image_w), Cm(image_h)
+            )
+            picture.name = f"photo-{index}"
+            body_x, body_y = body_positions[index - 1]
+            body = self._add_named_text(
+                slide, "cols3v.body", body_x, body_y,
+                11.78, 1.2, f"Body {index}", font_size=10 + index,
+            )
+            body.text_frame.paragraphs[0].runs[0].font.size = Pt(10 + index)
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "cols3v"})
+
+        self.assertEqual(style["cols3v.card"]["x"], 1.61)
+        self.assertEqual(style["cols3v.title"]["x"], 3.51)
+        self.assertEqual(style["cols3v.title"]["font-size"], 13.0)
+        self.assertEqual(style["cols3v.image"]["x"], 2.45)
+        self.assertEqual((style["cols3v.image"]["w"], style["cols3v.image"]["h"]), (2.0, 2.0))
+        self.assertEqual(style["cols3v.body"]["x"], 0.54)
+        self.assertEqual(style["cols3v.body"]["font-size"], 11.0)
+        title_offset = style["cols3v.title"]["x"] - style["cols3v.card"]["x"]
+        self.assertGreaterEqual(title_offset, 0)
+        self.assertLessEqual(title_offset, style["cols3v.card"]["w"])
+
+    def test_theme_colors_and_brightness_are_preserved_in_extracted_style(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        band = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(1), Cm(1), Cm(20), Cm(1)
+        )
+        band.name = "band.band"
+        band.fill.solid()
+        band.fill.fore_color.theme_color = MSO_THEME_COLOR.ACCENT_3
+        band.fill.fore_color.brightness = 0.6
+        band.line.color.theme_color = MSO_THEME_COLOR.ACCENT_1
+        band.line.color.brightness = -0.4
+        text = self._add_named_text(slide, "band.text", 2, 1, 10, 0.8, "Takeaway")
+        text.text_frame.paragraphs[0].runs[0].font.color.theme_color = MSO_THEME_COLOR.ACCENT_2
+        text.text_frame.paragraphs[0].runs[0].font.color.brightness = 0.2
+        prs.save(self.deck_path)
+
+        style, report = extract_style(self.deck_path, {"1": "band"})
+
+        self.assertEqual(style["band.band"]["fill"], "theme:accent3@0.60")
+        self.assertEqual(style["band.band"]["border-color"], "theme:accent1@-0.40")
+        self.assertEqual(style["band.text"]["font-color"], "theme:accent2@0.20")
+        self.assertNotIn("テーマ色のため省略", report)
+
+    def test_unsupported_theme_modifier_keeps_scheme_and_reports_brightness_omission(self):
+        from pptx.oxml.xmlchemy import OxmlElement
+
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        band = slide.shapes.add_shape(MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(1), Cm(1), Cm(20), Cm(1))
+        band.name = "band.band"
+        band.fill.solid()
+        band.fill.fore_color.theme_color = MSO_THEME_COLOR.ACCENT_3
+        alpha = OxmlElement("a:alpha")
+        alpha.set("val", "50000")
+        band.fill.fore_color._color._xClr.append(alpha)
+        prs.save(self.deck_path)
+
+        style, report = extract_style(self.deck_path, {"1": "band"})
+
+        self.assertEqual(style["band.band"]["fill"], "theme:accent3")
+        self.assertIn("明度調整を省略", report)
+
+    def test_band_text_representative_comes_from_first_band_element(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for index, (y, title) in enumerate(((2, "First"), (8, "Second")), 1):
+            band = slide.shapes.add_shape(MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(1), Cm(y), Cm(20), Cm(2))
+            band.name = "band.band"
+            band.fill.solid()
+            title_box = self._add_named_text(slide, "band.text", 2, y + 0.2, 18, 1, title, 18)
+        prs.save(self.deck_path)
+
+        style, _ = extract_style(self.deck_path, {"1": "band"})
+
+        self.assertEqual(style["band.band"]["y"], 2.0)
+        self.assertEqual(style["band.text"]["y"], 2.2)
+        self.assertEqual(style["band.text"]["font-size"], 18.0)
+
     def test_extracts_geometry_style_gaps_frame_and_font_values(self):
         style, report = extract_style(self.deck_path, {"1": "grid"})
 
@@ -504,9 +618,9 @@ class M6ExtractTests(unittest.TestCase):
         self.assertEqual(style["flowv.arrow"]["w"], 1.5)
         self.assertEqual(style["toc.image"]["w"], 5.0)
         self.assertEqual(style["band.band"]["w"], 3.0)
-        self.assertNotIn("fill", style["band.band"])
-        self.assertNotIn("font-color", style["band.text"])
-        self.assertIn("テーマ色のため省略", report)
+        self.assertEqual(style["band.band"]["fill"], "theme:accent1")
+        self.assertEqual(style["band.text"]["font-color"], "theme:accent1")
+        self.assertNotIn("テーマ色のため省略", report)
 
     def test_missing_mapped_slide_is_skipped_and_unknown_part_fails(self):
         style, report = extract_style(self.deck_path, {"1": "grid"})
