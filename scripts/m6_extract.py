@@ -20,8 +20,9 @@ from m6_style import PARTS, ROLES, write_style
 
 EMU_PER_CM = 360000
 EMU_PER_PT = 12700
-TITLE_PLACEHOLDER_TYPES = {1, 3}  # TITLE, CENTER_TITLE
 FRAME_ROLES = {"card", "bar", "band"}
+GAP_ROLES = {"card", "bar"}
+TITLE_PLACEHOLDER_TYPES = {1, 3}  # TITLE, CENTER_TITLE
 
 
 def _cm(emu: int) -> float:
@@ -38,6 +39,13 @@ def _shape_type_name(shape: Any) -> str:
         return str(value).split(" (", 1)[0].upper()
     except Exception:
         return ""
+
+
+def _is_placeholder(shape: Any) -> bool:
+    try:
+        return bool(shape.is_placeholder)
+    except Exception:
+        return False
 
 
 def _is_title_placeholder(shape: Any) -> bool:
@@ -97,19 +105,22 @@ def _geometry(shape: Any) -> dict[str, float]:
     }
 
 
-def _shape_records(slide: Any, part: str) -> list[dict[str, Any]]:
+def _shape_records(slide: Any, part: str, slide_width: float) -> list[dict[str, Any]]:
     records = []
     for shape in slide.shapes:
         geom = _geometry(shape)
         records.append({
             "shape": shape, "name": shape.name, "text": _text(shape), "geom": geom,
-            "assigned": None, "placeholder_title": _is_title_placeholder(shape),
+            "assigned": None, "placeholder": _is_placeholder(shape),
+            "title_placeholder": _is_title_placeholder(shape),
         })
 
-    # Repeated bordered rectangles with the greatest area form the card/bar/band frame.
+    # Repeated bordered rectangles with the greatest area form the card/bar frame.
     groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     for record in records:
         shape = record["shape"]
+        if record["placeholder"] and part not in {"cover", "toc"}:
+            continue
         if not _is_rectangle(shape) or not _has_line(shape):
             continue
         g = record["geom"]
@@ -118,8 +129,17 @@ def _shape_records(slide: Any, part: str) -> list[dict[str, Any]]:
     repeated = [(max(r["geom"]["w"] * r["geom"]["h"] for r in group), group)
                 for group in groups.values() if len(group) > 1]
     frame_group = max(repeated, key=lambda pair: pair[0])[1] if repeated else []
+    if part == "band":
+        band_candidates = [
+            record for record in records
+            if not record["placeholder"]
+            and _is_rectangle(record["shape"])
+            and record["geom"]["w"] > slide_width / 2
+            and (_has_solid_or_picture_fill(record["shape"]) or _has_line(record["shape"]))
+        ]
+        frame_group = [max(band_candidates, key=lambda item: item["geom"]["w"] * item["geom"]["h"])] if band_candidates else []
 
-    text_records = [r for r in records if r["text"]]
+    text_records = [r for r in records if r["text"] and (not r["placeholder"] or part in {"cover", "toc"})]
     largest_text = max(
         (r for r in text_records if not r["text"].startswith("タイトル")),
         key=lambda r: r["geom"]["w"] * r["geom"]["h"], default=None,
@@ -131,12 +151,14 @@ def _shape_records(slide: Any, part: str) -> list[dict[str, Any]]:
 
     for record in records:
         shape = record["shape"]
+        if record["placeholder"] and part not in {"cover", "toc"}:
+            continue
         name_match = re.fullmatch(rf"{re.escape(part)}\.([a-z][a-z0-9_-]*)", record["name"])
         if name_match and name_match.group(1) in ROLES[part]:
             record["assigned"] = name_match.group(1)
             continue
 
-        if record["placeholder_title"] and "title" in ROLES[part]:
+        if record["title_placeholder"] and part in {"cover", "toc"} and "title" in ROLES[part]:
             record["assigned"] = "title"
             continue
 
@@ -271,27 +293,52 @@ def _shape_style(record: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
     return values
 
 
-def _gaps(records: list[dict[str, Any]]) -> dict[str, float]:
-    result = {}
-    horizontal = []
-    vertical = []
-    for left in records:
-        a = left["geom"]
-        for right in records:
-            if left is right:
+def _gaps(records: list[dict[str, Any]]) -> tuple[dict[str, float], list[str]]:
+    result: dict[str, float] = {}
+    warnings: list[str] = []
+    slides: dict[int, list[dict[str, Any]]] = {}
+    for record in records:
+        slides.setdefault(record["slide_number"], []).append(record)
+
+    horizontal: list[float] = []
+    vertical: list[float] = []
+    for same_slide in slides.values():
+        for current in same_slide:
+            same_row = [
+                item for item in same_slide
+                if item is not current
+                and item["geom"]["x"] > current["geom"]["x"]
+                and abs(current["geom"]["y"] - item["geom"]["y"]) <= 0.5
+            ]
+            if not same_row:
                 continue
-            b = right["geom"]
-            if b["x"] >= a["right"] and min(a["bottom"], b["bottom"]) > max(a["y"], b["y"]):
-                horizontal.append((b["x"] - a["right"], a["y"], left, right))
-            if b["y"] >= a["bottom"] and min(a["right"], b["right"]) > max(a["x"], b["x"]):
-                vertical.append((b["y"] - a["bottom"], a["x"], left, right))
-    if horizontal:
-        gap, _, _, _ = min(horizontal, key=lambda item: (item[0], item[1]))
-        result["gap-x"] = gap
-    if vertical:
-        gap, _, _, _ = min(vertical, key=lambda item: (item[0], item[1]))
-        result["gap-y"] = gap
-    return result
+            following = min(same_row, key=lambda item: item["geom"]["x"])
+            gap = following["geom"]["x"] - current["geom"]["right"]
+            if gap >= 0:
+                horizontal.append(gap)
+
+        for current in same_slide:
+            same_column = [
+                item for item in same_slide
+                if item is not current
+                and item["geom"]["y"] > current["geom"]["y"]
+                and abs(current["geom"]["x"] - item["geom"]["x"]) <= 0.5
+            ]
+            if not same_column:
+                continue
+            following = min(same_column, key=lambda item: item["geom"]["y"])
+            gap = following["geom"]["y"] - current["geom"]["bottom"]
+            if gap >= 0:
+                vertical.append(gap)
+
+    for name, values in (("gap-x", horizontal), ("gap-y", vertical)):
+        if not values:
+            continue
+        rounded = {round(value, 2) for value in values}
+        if len(rounded) > 1:
+            warnings.append(f"{name} 不一致: 複数の隣接ペアがあり、最小値を採用")
+        result[name] = round(min(values), 2)
+    return result, warnings
 
 
 def extract_style(deck_path: str | Path, slide_map: dict[str, str]) -> tuple[dict[str, dict[str, Any]], str]:
@@ -326,28 +373,37 @@ def extract_style(deck_path: str | Path, slide_map: dict[str, str]) -> tuple[dic
         if part is None:
             report.append(f"スライド {slide_number}: map にないためスキップ")
             continue
-        records = _shape_records(slide, part)
+        records = _shape_records(slide, part, _cm(presentation.slide_width))
         for record in records:
             role = record["assigned"]
             if role is None:
+                if record["placeholder"] and part not in {"cover", "toc"}:
+                    continue
                 unassigned.append(f"スライド {slide_number}: {record['name']}")
                 continue
             record["slide_number"] = slide_number
             record["part"] = part
             record["style"] = _shape_style(record, warnings)
             role_instances.setdefault(f"{part}.{role}", []).append(record)
-            if not record["placeholder_title"]:
-                frame_shapes.append(record)
+            if part not in {"cover", "toc"}:
+                geom = record["geom"]
+                slide_width = _cm(presentation.slide_width)
+                slide_height = _cm(presentation.slide_height)
+                if geom["x"] >= 0 and geom["y"] >= 0 and geom["right"] <= slide_width and geom["bottom"] <= slide_height:
+                    frame_shapes.append(record)
+                else:
+                    report.append(f"frame 算出から除外: スライド {slide_number}: {record['name']}")
 
     for selector, instances in role_instances.items():
-        first = instances[0]
-        style[selector] = first["style"].copy()
+        representative = min(instances, key=lambda item: (item["geom"]["y"], item["geom"]["x"]))
+        style[selector] = representative["style"].copy()
         role = selector.rsplit(".", 1)[-1]
         if len(instances) > 1:
             dimensions = {(round(item["geom"]["w"], 2), round(item["geom"]["h"], 2)) for item in instances}
             if role in FRAME_ROLES and len(dimensions) > 1:
-                warnings.append(f"寸法不一致: {selector} の w/h は丸め後に一致しません。最初の値を採用")
-            gaps = _gaps(instances)
+                warnings.append(f"寸法不一致: {selector} の w/h は丸め後に一致しません。代表インスタンスの値を採用")
+            gaps, gap_warnings = _gaps(instances) if role in GAP_ROLES else ({}, [])
+            warnings.extend(f"{selector}: {warning}" for warning in gap_warnings)
             part = selector.split(".", 1)[0]
             style.setdefault(part, {}).update(gaps)
 

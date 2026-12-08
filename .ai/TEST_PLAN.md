@@ -3,10 +3,11 @@
 ## M6a style extraction and loading
 
 - Style tests cover parse/write round-trip, deterministic selector and property order, cm / pt / radius / font-size rounding, unknown selector/property tolerance, and malformed syntax errors.
-- Synthetic `python-pptx` decks cover name-first role assignment, inferred text/image/arrow/frame roles, theme-color omission, extracted geometry/border/radius/font/alignment, repeated-role gaps and dimension warnings, frame margins, unassigned reporting, and unmapped-slide reporting.
+- Synthetic `python-pptx` decks cover name-first role assignment, all-placeholder exclusion on part slides and preserved cover/toc title-placeholder extraction, full text/image/arrow/frame role aggregation, topmost/leftmost representative selection, theme-color omission, extracted geometry/border/radius/font/alignment, adjacency-only card/bar gaps and dimension/gap warnings, in-bounds part-only frame margins and excluded-shape reporting, fill-only band recognition, bar-contained cols3h images, unassigned reporting, and unmapped-slide reporting.
 - CLI check confirms `slidegen template extract` passes deck/map/output arguments to `scripts/m6_extract.py` and returns the child exit status.
 - Run both M6a test modules and the full `npm test`; also run Python compile, CLI help, and `git diff --check`. No PowerPoint desktop or VS Code UI gate is required.
 - **Execution:** M6a focused suite 9/9 PASS. `npm test` via temporary Windows `python3` PATH shim: Python 129 total, 65 passed, 64 skipped; extension 23/23. Skips require Quarto/Bash/Pandoc and were not run in the Dev Container. CLI help and CLI forwarding / exit propagation tests PASS.
+- **Real-deck correction regressions (2026-12-09):** Synthetic fixtures assert grid gaps 0.79/0.71cm, frame margins 0.62/0.88cm, y/x pair threshold chains and inconsistent-gap warning/minimum, three-card title/body aggregation without title/body placeholders, preserved cover title-placeholder extraction, part-only in-bounds frame calculation, fill-only band, and three cols3h bar-contained images. Focused M6a suite: 18/18 PASS. `npm test`: Python 138 total / 74 passed / 64 skipped; extension 23/23 PASS. All skips require Quarto, Bash, and Pandoc and remain unrun outside Dev Container.
 
 ## Purpose
 

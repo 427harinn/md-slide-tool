@@ -7,6 +7,20 @@
 - **制約**：`slidegen render`、docx、同期基盤・プロトコルを維持する。実見本デッキをコミットしない。
 - **検証**：`tests/test_m6_style.py`、`tests/test_m6_extract.py`、既存を含む `npm test`、Python compile、CLI help、`git diff --check`。件数・skip と理由を記録する。
 
+### M6a 実デッキ照合後の修正要件
+
+- gap は同一スライド上の `card` / `bar` インスタンス間だけで計算する。同じ行・列は y/x の差 0.5cm 以内、隣接ペアのみを使い、負値は除外する。値が丸め後に異なる場合は最小値と警告を出す。
+- `cover` / `toc` 以外では全プレースホルダをロール推定から除外する。テキストロールも全インスタンスを集約し、全ロール共通の代表は y 最小、同点なら x 最小とする。
+- frame は `cover` / `toc` 以外のパーツ型スライドにある、ロール割当済みかつスライド内に完全に収まる図形から算出する。範囲外の割当図形名をレポートする。
+- band は塗りまたは枠線があり、スライド幅の半分を超える四角形のうち最大面積を選ぶ。
+- cols3h のバー内画像を含む画像ロール集約を回帰テストで確認する。
+
+### M6a 実デッキ照合後の修正記録（2026-12-09）
+
+- **検証**：M6a 集中テスト 18/18 PASS。`npm test` は Python 138件中74 PASS・64 skip、VS Code extension 23/23 PASS。64 skip は `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)` によるもので、Dev Container の実レンダー統合は未実施。
+- **補助確認**：Python compile、CLI help、`git diff --check` PASS。
+- **独立レビュー**：PASS。隣接ペアの許容差判定、同一ロール画像集約、実見本のgap/frame値を確認した。タイトル・本文プレースホルダ除外とcoverタイトル例外もテスト済み。
+
 ### M6a execution record
 
 - **変更**：`scripts/m6_style.py`、`scripts/m6_extract.py`、`slidegen template extract`、M6a docs and tests.

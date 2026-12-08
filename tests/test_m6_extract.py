@@ -119,6 +119,202 @@ class M6ExtractTests(unittest.TestCase):
 
         prs.save(self.deck_path)
 
+    def _new_deck(self):
+        prs = Presentation()
+        prs.slide_width = Inches(10)
+        prs.slide_height = Inches(7.5)
+        return prs
+
+    def _add_named_text(self, slide, name, x, y, width, height, text, font_size=18):
+        shape = slide.shapes.add_textbox(Cm(x), Cm(y), Cm(width), Cm(height))
+        shape.name = name
+        self._set_text_style(shape, text)
+        shape.text_frame.paragraphs[0].runs[0].font.size = Pt(font_size)
+        return shape
+
+    def test_title_placeholder_is_excluded_and_three_card_text_roles_aggregate(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        placeholder = slide.shapes.title
+        placeholder.name = "layout-title"
+        self._set_text_style(placeholder, "layout title")
+        placeholder.text_frame.paragraphs[0].runs[0].font.size = Pt(42)
+        body_placeholder = next(shape for shape in slide.placeholders if shape is not placeholder)
+        body_placeholder.name = "layout-body"
+        self._set_text_style(body_placeholder, "文章 placeholder")
+
+        # Shapes are intentionally added in an order different from their
+        # reading order so role aggregation cannot depend on insertion order.
+        cards = [(7, 5), (2, 5), (2, 1)]
+        for index, (x, y) in enumerate(cards, start=1):
+            card = slide.shapes.add_shape(
+                MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(x), Cm(y), Cm(4), Cm(3)
+            )
+            card.name = "grid.card"
+            title = self._add_named_text(
+                slide, "grid.title", x + 0.2, y + 0.2, 3.6, 0.5, f"Card {index}"
+            )
+            body = self._add_named_text(
+                slide, "grid.body", x + 0.2, y + 1, 3.6, 1.5, f"Body {index}"
+            )
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertIn("grid.card", style)
+        self.assertIn("grid.title", style)
+        self.assertIn("grid.body", style)
+        self.assertIn("title=3", report)
+        self.assertIn("body=3", report)
+        self.assertIn("card=3", report)
+        self.assertEqual(style["grid.title"]["font-size"], 18)
+        self.assertNotEqual(style["grid.title"]["font-size"], 42)
+        self.assertNotIn("layout-title", report)
+        self.assertNotIn("layout-body", report)
+
+    def test_cover_title_placeholder_remains_a_title_role(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        self._set_text_style(slide.shapes.title, "Cover title")
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "cover"})
+
+        self.assertIn("cover.title", style)
+        self.assertIn("title=1", report)
+
+    def test_grid_card_placements_produce_expected_gaps(self):
+        prs = self._new_deck()
+        prs.slide_width = Cm(33.87)
+        prs.slide_height = Cm(19.05)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for x, y in [(0.62, 2.62), (17.20, 2.62), (0.62, 9.87), (17.20, 9.87)]:
+            card = slide.shapes.add_shape(
+                MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(x), Cm(y), Cm(15.79), Cm(6.54)
+            )
+            card.name = "grid.card"
+
+        prs.save(self.deck_path)
+        style, _ = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertEqual(style["grid"]["gap-x"], 0.79)
+        self.assertEqual(style["grid"]["gap-y"], 0.71)
+
+    def test_gap_pair_threshold_and_inconsistent_values_use_minimum_with_warning(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        # Adjacent y differences are <= 0.5cm although their total span exceeds
+        # 0.5cm, so each qualifying neighbor pair must still be evaluated.
+        for x, y, width in [(1, 1, 2), (4, 1.4, 2), (7.1, 1.8, 2)]:
+            card = slide.shapes.add_shape(
+                MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(x), Cm(y), Cm(width), Cm(1)
+            )
+            card.name = "grid.card"
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertEqual(style["grid"]["gap-x"], 1.0)
+        self.assertIn("gap-x", report)
+        self.assertIn("最小値を採用", report)
+
+    def test_diagonal_instances_do_not_create_row_or_column_gaps(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for x, y in [(1, 1), (5, 5)]:
+            self._add_named_text(slide, "grid.body", x, y, 2, 1, "Body")
+
+        prs.save(self.deck_path)
+        style, _ = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertNotIn("gap-x", style["grid"])
+        self.assertNotIn("gap-y", style["grid"])
+
+    def test_frame_uses_only_fully_in_bounds_assigned_shapes_and_reports_exclusions(self):
+        prs = self._new_deck()
+        cover = prs.slides.add_slide(prs.slide_layouts[6])
+        self._add_named_text(cover, "cover.title", 1, 1, 2, 1, "Cover")
+        overhang = self._add_named_text(cover, "cover.body", 9, 2, 2, 1, "Overhang")
+        outside = cover.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(-2), Cm(2), Cm(1), Cm(1)
+        )
+        outside.name = "outside-left"
+
+        prs.slide_width = Cm(33.87)
+        prs.slide_height = Cm(19.05)
+        part_slide = prs.slides.add_slide(prs.slide_layouts[6])
+        card = part_slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(0.62), Cm(2.62), Cm(15.79), Cm(6.54)
+        )
+        card.name = "grid.card"
+        right_card = part_slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(17.20), Cm(2.62), Cm(15.79), Cm(6.54)
+        )
+        right_card.name = "grid.card"
+        self._add_named_text(part_slide, "grid.body", 34, 2, 2, 1, "Part overhang")
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "cover", "2": "grid"})
+
+        self.assertEqual(style["frame"]["margin-left"], 0.62)
+        self.assertEqual(style["frame"]["margin-right"], 0.88)
+        self.assertEqual(style["frame"]["margin-top"], 2.62)
+        self.assertEqual(style["frame"]["margin-bottom"], 9.89)
+        self.assertTrue(all(value >= 0 for value in style["frame"].values()))
+        self.assertIn("grid.body", report)
+        self.assertIn("outside-left", report)
+
+    def test_unbordered_wide_filled_rectangle_is_inferred_as_band(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        band = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(1), Cm(1), Cm(15), Cm(0.5)
+        )
+        band.name = "wide-fill"
+        band.fill.solid()
+        band.fill.fore_color.rgb = RGBColor(0x44, 0x55, 0x66)
+        band.line.fill.background()
+
+        prs.save(self.deck_path)
+        style, _ = extract_style(self.deck_path, {"1": "band"})
+
+        self.assertEqual(style["band.band"]["w"], 15.0)
+
+    def test_cols3h_picture_inside_bar_is_aggregated_as_image(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for x in (1, 11, 21):
+            bar = slide.shapes.add_shape(
+                MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(x), Cm(1), Cm(8), Cm(5)
+            )
+            bar.name = "cols3h.bar"
+            bar.fill.solid()
+            picture = slide.shapes.add_picture(io.BytesIO(PNG), Cm(x + 1), Cm(2), Cm(2), Cm(2))
+            picture.name = f"product-picture-{x}"
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "cols3h"})
+
+        self.assertIn("cols3h.image", style)
+        self.assertEqual(style["cols3h.image"]["w"], 2.0)
+        self.assertIn("image=3", report)
+
+    def test_representative_role_instance_uses_minimum_y_then_minimum_x(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        # Add in reverse visual order, with distinct font sizes to identify the
+        # selected representative unambiguously.
+        self._add_named_text(slide, "grid.title", 5, 4, 2, 1, "Later", 30)
+        self._add_named_text(slide, "grid.title", 7, 2, 2, 1, "Same row", 20)
+        self._add_named_text(slide, "grid.title", 3, 2, 2, 1, "First", 10)
+
+        prs.save(self.deck_path)
+        style, _ = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertEqual(style["grid.title"]["y"], 2.0)
+        self.assertEqual(style["grid.title"]["x"], 3.0)
+        self.assertEqual(style["grid.title"]["font-size"], 10.0)
+
     def test_extracts_geometry_style_gaps_frame_and_font_values(self):
         style, report = extract_style(self.deck_path, {"1": "grid"})
 
@@ -144,7 +340,7 @@ class M6ExtractTests(unittest.TestCase):
         self.assertTrue(title["font-bold"])
         self.assertEqual(title["font-color"], "#112233")
         self.assertEqual(title["align"], "center")
-        self.assertEqual(title["w"], 5.0)  # title placeholder is the first instance
+        self.assertEqual(title["w"], 2.0)  # the title placeholder is not a role instance
 
         # The explicitly named arrow is body even though the shape type would
         # otherwise infer arrow. Geometry therefore comes from that arrow.
