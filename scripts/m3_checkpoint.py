@@ -46,23 +46,40 @@ def _fingerprint_path(path: Path) -> str | None:
 
 
 def checkpoint_record(document_id: str, operation: str,
-                      fingerprints: dict[str, str | None]) -> dict:
+                      fingerprints: dict[str, str | None],
+                      content_hash: str | None = None,
+                      front_matter_hash: str | None = None) -> dict:
     if operation not in ("render", "import"):
         raise ValueError("checkpoint operation must be render or import")
     if set(fingerprints) != {"qmd", "pptx", "assets"}:
         raise ValueError("checkpoint fingerprints must include qmd, pptx, and assets")
-    return {
+    if content_hash is not None and (not isinstance(content_hash, str) or len(content_hash) != 64 or
+                                     any(c not in "0123456789abcdef" for c in content_hash)):
+        raise ValueError("contentHash must be a lowercase SHA-256 digest")
+    if front_matter_hash is not None and (
+            not isinstance(front_matter_hash, str) or len(front_matter_hash) != 64 or
+            any(c not in "0123456789abcdef" for c in front_matter_hash)):
+        raise ValueError("frontMatterHash must be a lowercase SHA-256 digest")
+    record = {
         "documentId": document_id,
         "schemaVersion": SCHEMA_VERSION,
         "fingerprints": fingerprints,
         "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "operation": operation,
     }
+    if content_hash is not None:
+        record["contentHash"] = content_hash
+    if front_matter_hash is not None:
+        record["frontMatterHash"] = front_matter_hash
+    return record
 
 
 def checkpoint_bytes(document_id: str, operation: str,
-                     fingerprints: dict[str, str | None]) -> bytes:
-    record = checkpoint_record(document_id, operation, fingerprints)
+                     fingerprints: dict[str, str | None],
+                     content_hash: str | None = None,
+                     front_matter_hash: str | None = None) -> bytes:
+    record = checkpoint_record(document_id, operation, fingerprints, content_hash,
+                               front_matter_hash)
     return (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
@@ -85,6 +102,15 @@ def load_checkpoint(project_dir: Path, document_id: str) -> dict | None:
                                        any(c not in "0123456789abcdef" for c in value))
                 for value in stored.values())):
         raise ValueError("invalid sync checkpoint fingerprints")
+    content_hash = record.get("contentHash")
+    if content_hash is not None and (not isinstance(content_hash, str) or len(content_hash) != 64 or
+                                     any(c not in "0123456789abcdef" for c in content_hash)):
+        raise ValueError("invalid sync checkpoint contentHash")
+    front_matter_hash = record.get("frontMatterHash")
+    if front_matter_hash is not None and (
+            not isinstance(front_matter_hash, str) or len(front_matter_hash) != 64 or
+            any(c not in "0123456789abcdef" for c in front_matter_hash)):
+        raise ValueError("invalid sync checkpoint frontMatterHash")
     return record
 
 

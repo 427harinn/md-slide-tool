@@ -124,3 +124,14 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **検証**：ロックありの変更承認、byte-only 再保存、未承認後の新変更、画像差し替え、両側競合、壊れた snapshot の再試行、およびロックなし・T-422/T-423/T-424 回帰をコンテナ統合テストと `npm test` で確認済み（105件 PASS）。
 - **ドキュメント**：`docs/M4_SYNC_ENGINE.md` に「開いている PPTX の読み取りは snapshot 経由で許可、上書きは禁止」を記載する。
 - **未実施事項**：Windows PowerPoint 実機で開いたままの保存・ロック維持・未保存編集保持を確認する。PR 作成・push は行わない。
+
+
+### M5a: 競合もどきの自動解消（内容レベル比較による競合の再判定）
+
+- **状態**：実装・自動検証済み（2026-12-06）。最終 Dev Container `npm test` 113件 PASS（155.619秒）。独立 Review / Architecture PASS。
+- **やること**：T-427 の QMD AST/assets/参照画像比較を安定した byte-level `conflict` の再判定へ広げる。全成功チェックポイント経路に `contentHash` と `frontMatterHash` を保存し、本文や front matter の文字列は保存しない。旧 checkpoint は書き換えず従来の競合扱いにする。再分類結果は既存の同期・pause・open/dirty・VS Code 承認ゲートへ合流させる。
+- **受入**：QMD のみ実変更、PPTX のみ実変更、両側同内容、本物の競合、旧 checkpoint、指紋計算失敗をコンテナ統合テストで確認する。前者2つは通常フローで同期後 `in_sync`、同内容は import/render なしで `in_sync`、本物の競合と旧 checkpoint・計算失敗は無書き込みで停止する。
+- **範囲外**：競合差分 UI、勝者選択、PR 作成、push。
+- **検証**：Dev Container の `npm test` 113件 PASS（実行時間155.619秒）。構文確認、`git diff --check`、focused regression PASS。Test Agent は環境アクセス制約により独立全件実行できず、coverage audit を実施した。
+- **ドキュメント**：`docs/M4_SYNC_ENGINE.md` に M5a の contentHash 仕様、再分類表、旧 checkpoint 後方互換を追記する。
+- **未実施事項**：Windows + Dev Container + PowerPoint の実機確認はまとめて行う。PR 作成・push は行わない。

@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import queue
 import shutil
@@ -8,18 +9,21 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from m3_checkpoint import checkpoint_bytes, fingerprint_paths
-from m3_core import qmd_body_sha256, write_custom_properties
+from m3_checkpoint import checkpoint_bytes, compare_checkpoint, fingerprint_paths, load_checkpoint
+from m3_core import qmd_body_sha256, split_front_matter, write_custom_properties, read_custom_properties
 from m3_entry import (
     StableJudgment, _qmd_import_content, preflight_snapshot_import,
-    read_fresh_vscode_document,
+    read_fresh_vscode_document, normalized_assets_bytes, recheck_conflict_content,
 )
+from m3_content import content_hash_for_files, front_matter_hash_from_bytes
 from m3_transaction import _atomic_lock
 from pptx import Presentation
 
@@ -281,13 +285,38 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         self.assertIn("Status: in_sync", status.stdout)
         document_id = json.loads(self.assets.read_text(encoding="utf-8"))["documentId"]
         self.checkpoint = self.project / ".md-slide-tool" / "checkpoints" / f"{document_id}.json"
+        checkpoint_record = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+        self.assertRegex(checkpoint_record["contentHash"], r"^[0-9a-f]{64}$")
+        self.assertRegex(checkpoint_record["frontMatterHash"], r"^[0-9a-f]{64}$")
         self.events = queue.Queue()
         self.event_history = []
+        watch_env = None
+        if self._testMethodName == "test_snapshot_checkpoint_hash_failure_keeps_watch_alive_and_writes_nothing":
+            fake_bin = self.project / "fake-bin"
+            fake_bin.mkdir()
+            fake_pandoc = fake_bin / "pandoc"
+            call_count = fake_bin / "pandoc-call-count"
+            fake_pandoc.write_text(
+                "#!/bin/sh\n"
+                f"count_file='{call_count}'\n"
+                "count=0\n"
+                "if [ -f \"$count_file\" ]; then count=$(cat \"$count_file\"); fi\n"
+                "count=$((count + 1))\n"
+                "echo \"$count\" > \"$count_file\"\n"
+                "if [ \"$count\" -ge 4 ]; then exit 1; fi\n"
+                "exec /usr/bin/pandoc \"$@\"\n",
+                encoding="utf-8",
+            )
+            fake_pandoc.chmod(0o755)
+            self.fake_pandoc = fake_pandoc
+            watch_env = os.environ.copy()
+            watch_env["PATH"] = str(fake_bin) + os.pathsep + watch_env.get("PATH", "")
         self.process = subprocess.Popen(
             ["node", str(ROOT / "cli" / "slidegen.js"), "watch", str(self.qmd),
              "--interval-ms", "50", "--emit-initial", "--sync"],
             cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            env=watch_env,
         )
         self.reader = threading.Thread(target=self._read_events, daemon=True)
         self.reader.start()
@@ -335,12 +364,15 @@ class SyncRenderIntegrationTests(unittest.TestCase):
     def _next_type(self, event_type, timeout=30):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            event = self.events.get(timeout=max(0.1, deadline - time.monotonic()))
+            try:
+                event = self.events.get(timeout=max(0.1, deadline - time.monotonic()))
+            except queue.Empty:
+                self.fail(f"timed out waiting for {event_type}; recent events={self.event_history[-12:]}")
             if event.get("type") == event_type:
                 return event
             if event.get("type") in ("sync_started", "sync_succeeded", "sync_failed"):
                 self.fail(f"expected {event_type}, received {event}")
-        self.fail(f"timed out waiting for {event_type}")
+        self.fail(f"timed out waiting for {event_type}; recent events={self.event_history[-12:]}")
 
     def _edit_pptx(self, unsupported=False):
         script = """
@@ -403,6 +435,14 @@ prs.save(path)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return replacement_bytes
+
+    def _rewrite_pptx_bytes_without_content_change(self):
+        rewritten = self.project / "rewritten.pptx"
+        with zipfile.ZipFile(self.pptx, "r") as source, zipfile.ZipFile(
+                rewritten, "w", compression=zipfile.ZIP_STORED) as target:
+            for member in source.infolist():
+                target.writestr(member.filename, source.read(member.filename))
+        self.pptx.write_bytes(rewritten.read_bytes())
 
     def _issue_import_approval(self, prompt):
         (self.project / ".md-slide-tool" / "import-approved.json").write_text(json.dumps({
@@ -659,13 +699,191 @@ prs.save(path)
         self._next_type("sync_started")
         self._next_type("sync_failed")
 
+    def test_conflict_recheck_renders_qmd_change_when_pptx_only_has_byte_change(self):
+        self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nNew QMD content.\n",
+                            encoding="utf-8")
+        self._rewrite_pptx_bytes_without_content_change()
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["judgment"], "qmd_changed")
+        self.assertEqual(resolved["resolved_judgment"], "qmd_changed")
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self.assertIn("New QMD content", self.qmd.read_text(encoding="utf-8"))
+        self._assert_status("in_sync")
+
+    def test_conflict_recheck_keeps_front_matter_only_qmd_change(self):
+        prior_checkpoint = self.checkpoint.read_bytes()
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
+        front, body = split_front_matter(self.qmd.read_bytes())
+        self.qmd.write_bytes(front.replace(b"title: Deck", b"title: Updated deck") + body)
+        self._rewrite_pptx_bytes_without_content_change()
+        self.assertEqual(compare_checkpoint(
+            json.loads(prior_checkpoint), fingerprint_paths(self.qmd, self.pptx, self.assets),
+        )["status"], "conflict")
+        marker.unlink()
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["judgment"], "qmd_changed")
+        self.assertEqual(resolved["resolved_judgment"], "qmd_changed")
+        self.assertNotEqual(resolved["judgment"], "in_sync")
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        self.assertIn("title: Updated deck", self.qmd.read_text(encoding="utf-8"))
+
+    def test_conflict_recheck_retries_if_referenced_image_changes_during_trial_import(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
+        self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nConcurrent QMD edit.\n",
+                            encoding="utf-8")
+        self._rewrite_pptx_bytes_without_content_change()
+        record = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+        fingerprints = fingerprint_paths(self.qmd, self.pptx, self.assets)
+        asset_record = json.loads(self.assets.read_text(encoding="utf-8"))
+        image_path = next(item["path"] for item in asset_record["elements"]
+                          if isinstance(item.get("path"), str))
+        image = self.project / image_path
+        original_image = image.read_bytes()
+
+        def import_then_change_image(*args, **kwargs):
+            candidate = preflight_snapshot_import(*args, **kwargs)
+            image.write_bytes(original_image + b"changed during trial import")
+            return candidate
+
+        with patch("m3_entry.preflight_snapshot_import", side_effect=import_then_change_image):
+            result = recheck_conflict_content(
+                self.project, self.qmd, self.pptx, self.assets,
+                record["documentId"], record, fingerprints,
+            )
+
+        self.assertIsNone(result, "changed referenced bytes must discard the content classification")
+        self.assertNotEqual(image.read_bytes(), original_image)
+        self.assertEqual(fingerprint_paths(self.qmd, self.pptx, self.assets), fingerprints)
+
+    def test_conflict_recheck_imports_pptx_change_when_qmd_only_has_format_change(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
+        self._save_pptx_body("Edited in PowerPoint.")
+        front, body = split_front_matter(self.qmd.read_bytes())
+        normalized_body = body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        candidate_body = normalized_body.replace(b"\n", b"\r\n")
+        if candidate_body == body:
+            candidate_body = normalized_body
+        self.qmd.write_bytes(front + candidate_body)
+        checkpoint_qmd = json.loads(self.checkpoint.read_text(encoding="utf-8"))["fingerprints"]["qmd"]
+        self.assertNotEqual(hashlib.sha256(self.qmd.read_bytes()).hexdigest(), checkpoint_qmd)
+        self.assertEqual(qmd_body_sha256(self.qmd.read_bytes()),
+                         read_custom_properties(self.pptx)["md-slide-tool.qmd-body-sha256"])
+        marker.unlink()
+        self.assertEqual(compare_checkpoint(
+            json.loads(self.checkpoint.read_text(encoding="utf-8")),
+            fingerprint_paths(self.qmd, self.pptx, self.assets),
+        )["status"], "conflict")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["judgment"], "pptx_changed")
+        self.assertEqual(resolved["resolved_judgment"], "pptx_changed")
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self.assertIn("Edited in PowerPoint", self.qmd.read_text(encoding="utf-8"))
+        self._assert_status("in_sync")
+
+    def test_conflict_recheck_checkpoints_equal_content_without_import_or_render(self):
+        prior_checkpoint = self.checkpoint.read_bytes()
+        prior_qmd = self.qmd.read_bytes()
+        prior_pptx = self.pptx.read_bytes()
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
+        self._save_pptx_body("Shared content edit.")
+        work_dir = self.project / ".md-slide-tool" / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        # Build a byte-level conflict whose current QMD has converged to the
+        # same content the PPTX trial import produces.
+        for _ in range(3):
+            candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+                self.pptx, self.qmd, work_dir, allow_stale_qmd=True,
+            )
+            same_content = (
+                _qmd_import_content(candidate_qmd) == _qmd_import_content(self.qmd.read_bytes())
+                and normalized_assets_bytes(candidate_assets) == normalized_assets_bytes(self.assets.read_bytes())
+                and all((self.project / image_path).is_file()
+                        and (self.project / image_path).read_bytes() == image_data
+                        for image_path, image_data in candidate_images.items())
+            )
+            if same_content:
+                break
+            self.qmd.write_bytes(candidate_qmd)
+            self.assets.write_bytes(candidate_assets)
+            for image_path, image_data in candidate_images.items():
+                image = (self.project / image_path).resolve()
+                image.parent.mkdir(parents=True, exist_ok=True)
+                image.write_bytes(image_data)
+        else:
+            self.fail("trial import did not converge to the current QMD/assets/images")
+        self.assertNotEqual(self.qmd.read_bytes(), prior_qmd)
+        self.assertNotEqual(self.pptx.read_bytes(), prior_pptx)
+        self.checkpoint.write_bytes(prior_checkpoint)
+        marker.unlink()
+        self.assertEqual(compare_checkpoint(
+            json.loads(prior_checkpoint), fingerprint_paths(self.qmd, self.pptx, self.assets),
+        )["status"], "conflict")
+        resolved = self._next_type("sync_conflict_resolved")
+        self.assertEqual(resolved["judgment"], "in_sync")
+        self.assertEqual(resolved["resolved_judgment"], "in_sync")
+        self._next("in_sync")
+        self._assert_no_type("sync_started", 0.3)
+        self.assertEqual(json.loads(self.checkpoint.read_text(encoding="utf-8"))["fingerprints"],
+                         fingerprint_paths(self.qmd, self.pptx, self.assets))
+
+    def test_conflict_recheck_preserves_legacy_checkpoint_without_content_hash(self):
+        record = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+        record.pop("contentHash", None)
+        self.checkpoint.write_text(json.dumps(record), encoding="utf-8")
+        self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD edit.\n",
+                            encoding="utf-8")
+        self._rewrite_pptx_bytes_without_content_change()
+        before = {path: path.read_bytes() for path in (self.qmd, self.pptx, self.assets, self.checkpoint)}
+        conflict = self._next_type("sync_conflict")
+        self.assertEqual(conflict["judgment"], "conflict")
+        self._assert_no_type("sync_conflict_resolved", 0.25)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+    def test_conflict_recheck_failure_keeps_conflict_without_writes(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
+        asset_record = json.loads(self.assets.read_text(encoding="utf-8"))
+        image_path = next(item["path"] for item in asset_record["elements"]
+                          if isinstance(item.get("path"), str))
+        (self.project / image_path).unlink()
+        self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nQMD edit.\n",
+                            encoding="utf-8")
+        self._edit_pptx()
+        self.assertEqual(compare_checkpoint(
+            json.loads(self.checkpoint.read_text(encoding="utf-8")),
+            fingerprint_paths(self.qmd, self.pptx, self.assets),
+        )["status"], "conflict")
+        before = {path: path.read_bytes() for path in (self.qmd, self.pptx, self.assets, self.checkpoint)}
+        marker.unlink()
+        conflict = self._next_type("sync_conflict")
+        self.assertEqual(conflict["judgment"], "conflict")
+        self._assert_no_type("sync_conflict_resolved", 0.25)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+
     def test_conflict_does_not_start_sync(self):
+        marker = self.project / ".md-slide-tool" / "sync-paused"
+        marker.write_text("", encoding="utf-8")
         self.qmd.write_text(
             "---\ntitle: Deck\nformat:\n  pptx:\n    reference-doc: deck.pptx\n---\n\n## Concurrent QMD edit\n",
             encoding="utf-8",
         )
-        self.pptx.write_bytes(self.pptx.read_bytes() + b"external PPTX edit")
-        self._next("conflict")
+        self._save_pptx_body("Concurrent PowerPoint edit")
+        self.assertEqual(compare_checkpoint(
+            json.loads(self.checkpoint.read_text(encoding="utf-8")),
+            fingerprint_paths(self.qmd, self.pptx, self.assets),
+        )["status"], "conflict")
+        marker.unlink()
+        conflict = self._next_type("sync_conflict")
+        self.assertEqual(conflict["judgment"], "conflict")
         self._assert_no_type("sync_started", 0.2)
         self.assertFalse(self.reopen_request.exists())
         self._assert_no_type("sync_reopen_requested", 0.1)
@@ -751,6 +969,11 @@ prs.save(path)
         self.assertFalse(self.reopen_request.exists())
         self._assert_no_type("sync_reopen_requested", 0.1)
         self._next("in_sync")
+        imported_checkpoint = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+        self.assertEqual(imported_checkpoint["contentHash"],
+                         content_hash_for_files(self.qmd, self.assets))
+        self.assertEqual(imported_checkpoint["frontMatterHash"],
+                         front_matter_hash_from_bytes(self.qmd.read_bytes()))
         qmd_text = self.qmd.read_text(encoding="utf-8")
         self.assertIn(r"Edited in PowerPoint\.", qmd_text)
         after_assets = json.loads(self.assets.read_text(encoding="utf-8"))
@@ -877,7 +1100,48 @@ prs.save(path)
         self._assert_no_type("sync_started", 0.15)
         self.assertEqual(self.qmd.read_bytes(), before_qmd)
         self.assertEqual(self.assets.read_bytes(), before_assets)
-        self.assertEqual(self.pptx.read_bytes(), saved_bytes)
+        advanced_checkpoint = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+        self.assertEqual(advanced_checkpoint["contentHash"],
+                         content_hash_for_files(self.qmd, self.assets))
+        self.assertEqual(advanced_checkpoint["frontMatterHash"],
+                         front_matter_hash_from_bytes(self.qmd.read_bytes()))
+
+    def test_snapshot_checkpoint_hash_failure_keeps_watch_alive_and_writes_nothing(self):
+        self.assertTrue(hasattr(self, "fake_pandoc"))
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        before_qmd = self.qmd.read_bytes()
+        before_pptx = self.pptx.read_bytes()
+        before_assets = self.assets.read_bytes()
+        before_checkpoint = self.checkpoint.read_bytes()
+        script = "from pptx import Presentation; import sys; Presentation(sys.argv[1]).save(sys.argv[1])"
+        saved = subprocess.run(
+            [sys.executable, "-c", script, str(self.pptx)], text=True,
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        after_save = self.pptx.read_bytes()
+        self.assertNotEqual(after_save, before_pptx)
+
+        self._next("pptx_changed")
+        failed = self._next_type("sync_failed")
+        self.assertEqual(failed["phase"], "checkpoint")
+        self.assertTrue(self.process.poll() is None, "watch must survive content-hash failure")
+        self.assertEqual(self.qmd.read_bytes(), before_qmd)
+        self.assertEqual(self.assets.read_bytes(), before_assets)
+        self.assertEqual(self.checkpoint.read_bytes(), before_checkpoint)
+        self.assertEqual(self.pptx.read_bytes(), after_save)
+
+        self.fake_pandoc.unlink()
+        self._next_type("sync_checkpoint_advanced")
+        self._next("in_sync")
+        advanced_checkpoint = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+        self.assertEqual(advanced_checkpoint["contentHash"],
+                         content_hash_for_files(self.qmd, self.assets))
+        self.assertEqual(advanced_checkpoint["frontMatterHash"],
+                         front_matter_hash_from_bytes(self.qmd.read_bytes()))
+        self.assertEqual(self.pptx.read_bytes(), after_save)
         self.assertNotEqual(self.checkpoint.read_bytes(), before_checkpoint)
         self.assertEqual(json.loads(self.checkpoint.read_text(encoding="utf-8"))["fingerprints"]["pptx"],
                          fingerprint_paths(self.qmd, self.pptx, self.assets)["pptx"])
