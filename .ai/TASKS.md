@@ -135,3 +135,9 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **検証**：Dev Container の `npm test` 113件 PASS（実行時間155.619秒）。構文確認、`git diff --check`、focused regression PASS。Test Agent は環境アクセス制約により独立全件実行できず、coverage audit を実施した。
 - **ドキュメント**：`docs/M4_SYNC_ENGINE.md` に M5a の contentHash 仕様、再分類表、旧 checkpoint 後方互換を追記する。
 - **未実施事項**：Windows + Dev Container + PowerPoint の実機確認はまとめて行う。PR 作成・push は行わない。
+
+### M5b: 本物の競合の差分表示と解決
+- Status: Implemented and automated checks passed (2026-12-06). Issue #99; branch `codex/m5b-conflict-ui`; independent Review, Test, and Architecture passed.
+- **範囲**：M5a 再判定ロジックは変更せず、本物の競合の slide-id 差分を `conflict.json` に記録する。VS Code 拡張は5秒ポーリングで一度だけ通知し、QMD を既定にした差分表示とスライド単位の採用選択を提供する。解決選択は `conflict-resolution.json` に書き、watcher が一致する conflictId の解決だけをM3 transactionと既存 pending-render 経由で適用する。
+- **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-M5B-01〜05 を参照。
+- Not done: Windows VS Code and desktop PowerPoint manual gate H-M5B-01 remains. No PR or push.

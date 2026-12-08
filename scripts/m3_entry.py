@@ -24,6 +24,7 @@ from m3_content import (
     front_matter_hash_from_bytes, normalized_assets_bytes, read_content_inputs,
 )
 from m3_transaction import _atomic_lock, bootstrap_key, recover_transactions, recover_bootstrap_transactions
+from m3_transaction import FileTransaction
 from m3_checkpoint import (
     checkpoint_bytes, checkpoint_path, compare_checkpoint, fingerprint_bytes,
     fingerprint_paths, load_checkpoint, sha256_bytes,
@@ -161,6 +162,361 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
             if source.is_file():
                 candidate_images[image_path] = source.read_bytes()
         return trial_qmd.read_bytes(), candidate_assets, candidate_images
+
+
+_SLIDE_HEADING_RE = re.compile(rb"(?m)^##\s+(.+?)\s+\{[^{}]*slide-id=\"(slide-[0-9a-f-]+)\"[^{}]*\}\s*$")
+_IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\([^)]*\)(?:\{[^}]*\})?\s*$")
+_FENCE_LINE_RE = re.compile(rb"^\s{0,3}(`{3,}|~{3,})")
+_IMAGE_CAPTION_RE = re.compile(r"^\s*!\[(.*)\]\([^)]*\)(?:\{[^}]*\})?\s*$")
+
+
+def _ensure_conflict_slide_ids(raw: bytes, document_id: str) -> bytes:
+    """Give ID-less QMD slides stable per-document IDs in the comparison candidate."""
+    front, body = split_front_matter(raw)
+    try:
+        namespace = uuid.UUID(document_id.removeprefix("document-"))
+    except (ValueError, AttributeError):
+        namespace = uuid.NAMESPACE_URL
+    lines = body.decode("utf-8").splitlines(keepends=True)
+    output = []
+    in_fence = False
+    fence_char = None
+    fence_length = 0
+    slide_index = 0
+    for line in lines:
+        fence = _FENCE_LINE_RE.match(line.encode("utf-8"))
+        if in_fence:
+            output.append(line)
+            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_length:
+                in_fence = False
+                fence_char = None
+            continue
+        if fence:
+            in_fence = True
+            fence_char = fence.group(1)[0]
+            fence_length = len(fence.group(1))
+            output.append(line)
+            continue
+        if line.startswith("## "):
+            raw_heading = line.rstrip("\r\n")
+            attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
+            attrs = attrs_match.group(1) if attrs_match else ""
+            heading = raw_heading[:attrs_match.start()].strip() if attrs_match else raw_heading.strip()
+            if not re.search(r"(?:^|\s)slide-id=\"slide-[0-9a-f-]+\"(?:\s|$)", attrs):
+                generated = f"slide-{uuid.uuid5(namespace, f'{slide_index}:{heading}')}"
+                if attrs_match:
+                    raw_heading = f"{heading} {{{attrs} slide-id=\"{generated}\"}}"
+                else:
+                    raw_heading = f"{heading} {{slide-id=\"{generated}\"}}"
+                line = raw_heading + ("\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else "")
+            slide_index += 1
+        output.append(line)
+    return front + "".join(output).encode("utf-8")
+
+
+def _slide_heading_offsets(body: bytes) -> list[re.Match]:
+    matches = []
+    in_fence = False
+    fence_char = None
+    fence_length = 0
+    offset = 0
+    for line in body.splitlines(keepends=True):
+        fence = _FENCE_LINE_RE.match(line)
+        if in_fence:
+            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_length:
+                in_fence = False
+                fence_char = None
+        elif fence:
+            in_fence = True
+            fence_char = fence.group(1)[0]
+            fence_length = len(fence.group(1))
+        else:
+            match = _SLIDE_HEADING_RE.match(line)
+            if match:
+                # Match offsets are relative to the full byte string.
+                match = _SLIDE_HEADING_RE.match(body, offset)
+                if match:
+                    matches.append(match)
+        offset += len(line)
+    return matches
+
+
+def _slide_text_lines(chunk: bytes) -> list[str]:
+    lines = chunk.decode("utf-8").splitlines()
+    output = []
+    in_fence = False
+    fence_char = None
+    fence_length = 0
+    for line in lines[1:]:
+        fence = _FENCE_LINE_RE.match(line.encode("utf-8"))
+        if in_fence:
+            output.append(line)
+            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_length:
+                in_fence = False
+                fence_char = None
+            continue
+        if fence:
+            in_fence = True
+            fence_char = fence.group(1)[0]
+            fence_length = len(fence.group(1))
+            output.append(line)
+            continue
+        if _IMAGE_LINE_RE.match(line):
+            caption = _IMAGE_CAPTION_RE.match(line)
+            if caption and caption.group(1):
+                output.append(f"画像キャプション: {caption.group(1)}")
+            continue
+        output.append(line)
+    return output
+
+
+def _qmd_slide_sections(raw: bytes) -> tuple[bytes, list[tuple[str, str, bytes, list[str]]]]:
+    """Split normal slide sections by stable ID, retaining source bytes for resolution."""
+    _front, body = split_front_matter(raw)
+    matches = _slide_heading_offsets(body)
+    sections = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
+        chunk = body[match.start():end]
+        heading = match.group(1).decode("utf-8").strip()
+        heading = re.sub(r"\s+\\?\{.*$", "", heading).strip()
+        text_lines = _slide_text_lines(chunk)
+        sections.append((match.group(2).decode("ascii"), heading, chunk, text_lines))
+    prefix_end = matches[0].start() if matches else len(body)
+    prefix = raw[:len(raw) - len(body)] + body[:prefix_end]
+    return prefix, sections
+
+
+def _slide_image_signatures(assets_bytes: bytes, image_bytes: dict[str, bytes]) -> dict[str, list[dict]]:
+    value = json.loads(assets_bytes.decode("utf-8"))
+    result: dict[str, list[dict]] = {}
+    for element in value.get("elements", []):
+        if not isinstance(element, dict) or element.get("type") != "image":
+            continue
+        slide_id = element.get("slideId")
+        image_path = element.get("path")
+        if not isinstance(slide_id, str) or not isinstance(image_path, str):
+            continue
+        image = image_bytes.get(image_path)
+        signature = {
+            "elementId": element.get("elementId"),
+            "contentHash": sha256_bytes(image) if image is not None else None,
+        }
+        result.setdefault(slide_id, []).append(signature)
+    return result
+
+
+def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
+                          qmd_assets: bytes, pptx_assets: bytes,
+                          qmd_images: dict[str, bytes], pptx_images: dict[str, bytes],
+                          document_id: str = "document-123e4567-e89b-42d3-a456-426614174000") -> list[dict]:
+    """Create the persisted, line-oriented diff list for one real conflict."""
+    qmd_bytes = _ensure_conflict_slide_ids(qmd_bytes, document_id)
+    pptx_qmd_bytes = _ensure_conflict_slide_ids(pptx_qmd_bytes, document_id)
+    _qprefix, q_sections = _qmd_slide_sections(qmd_bytes)
+    _pprefix, p_sections = _qmd_slide_sections(pptx_qmd_bytes)
+    q_by_id = {sid: (heading, text) for sid, heading, _chunk, text in q_sections}
+    p_by_id = {sid: (heading, text) for sid, heading, _chunk, text in p_sections}
+    q_images = _slide_image_signatures(qmd_assets, qmd_images)
+    p_images = _slide_image_signatures(pptx_assets, pptx_images)
+    ordered_ids = list(dict.fromkeys([sid for sid, *_ in q_sections]
+                                     + [sid for sid, *_ in p_sections]))
+    slides = []
+    for slide_id in ordered_ids:
+        q = q_by_id.get(slide_id)
+        p = p_by_id.get(slide_id)
+        q_lines = ([f"## {q[0]}"] + q[1]) if q else []
+        p_lines = ([f"## {p[0]}"] + p[1]) if p else []
+        text_differs = q_lines != p_lines
+        image_differs = q_images.get(slide_id, []) != p_images.get(slide_id, [])
+        if not text_differs and not image_differs:
+            continue
+        kind = "both" if text_differs and image_differs else "image" if image_differs else "text"
+        slides.append({
+            "slideId": slide_id,
+            "heading": q[0] if q else (p[0] if p else ""),
+            "qmdText": q_lines,
+            "pptxText": p_lines,
+            "kind": kind,
+        })
+    return slides
+
+
+def create_conflict_record(project_dir: Path, qmd: Path, pptx: Path,
+                           current_images: dict[str, bytes],
+                           candidate_qmd: bytes, candidate_assets: bytes,
+                           candidate_images: dict[str, bytes]) -> dict:
+    current_assets = assets_path(qmd).read_bytes()
+    slides = build_conflict_slides(qmd.read_bytes(), candidate_qmd,
+                                   current_assets, candidate_assets,
+                                   current_images, candidate_images,
+                                   json.loads(assets_path(qmd).read_text(encoding="utf-8")).get("documentId", ""))
+    conflict_path = sync_state_dir(project_dir) / "conflict.json"
+    try:
+        previous = json.loads(conflict_path.read_text(encoding="utf-8"))
+        if isinstance(previous, dict) and previous.get("slides") == slides \
+                and isinstance(previous.get("conflictId"), str):
+            return previous
+    except (OSError, json.JSONDecodeError):
+        pass
+    record = {"conflictId": str(uuid.uuid4()), "detectedAt": utc_timestamp(), "slides": slides}
+    atomic_write_json(conflict_path, record, "conflict")
+    return record
+
+
+def create_unavailable_conflict_record(project_dir: Path) -> dict:
+    """Persist the conflict episode even when no safe trial-import diff is available."""
+    conflict_path = sync_state_dir(project_dir) / "conflict.json"
+    try:
+        previous = json.loads(conflict_path.read_text(encoding="utf-8"))
+        if (isinstance(previous, dict) and previous.get("slides") == []
+                and isinstance(previous.get("conflictId"), str)):
+            return previous
+    except (OSError, json.JSONDecodeError):
+        pass
+    record = {"conflictId": str(uuid.uuid4()), "detectedAt": utc_timestamp(), "slides": []}
+    atomic_write_json(conflict_path, record, "conflict")
+    return record
+
+
+def _compose_conflict_choice(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
+                             qmd_assets: bytes, pptx_assets: bytes,
+                             qmd_images: dict[str, bytes], pptx_images: dict[str, bytes],
+                             choices: dict[str, str],
+                             document_id: str = "document-123e4567-e89b-42d3-a456-426614174000") -> tuple[bytes, bytes, dict[str, bytes]]:
+    qmd_bytes = _ensure_conflict_slide_ids(qmd_bytes, document_id)
+    pptx_qmd_bytes = _ensure_conflict_slide_ids(pptx_qmd_bytes, document_id)
+    q_prefix, q_sections = _qmd_slide_sections(qmd_bytes)
+    _p_prefix, p_sections = _qmd_slide_sections(pptx_qmd_bytes)
+    q_by_id = {sid: chunk for sid, _heading, chunk, _text in q_sections}
+    p_by_id = {sid: chunk for sid, _heading, chunk, _text in p_sections}
+    ordered_ids = list(dict.fromkeys([sid for sid, *_ in q_sections]
+                                     + [sid for sid, *_ in p_sections]))
+    if not set(choices).issubset(set(ordered_ids)) or any(value not in ("qmd", "pptx") for value in choices.values()):
+        raise ValueError("resolution choices do not match the current conflict slides")
+    pieces = [q_prefix]
+    for slide_id in ordered_ids:
+        chosen = q_by_id if choices.get(slide_id, "qmd") == "qmd" else p_by_id
+        section = chosen.get(slide_id)
+        if section is not None:
+            pieces.append(section)
+    resolved_qmd = b"".join(pieces)
+
+    q_record = json.loads(qmd_assets.decode("utf-8"))
+    p_record = json.loads(pptx_assets.decode("utf-8"))
+    entries = []
+    selected_images: dict[str, bytes] = {}
+    path_bytes: dict[str, bytes] = {}
+    for slide_id in ordered_ids:
+        use_qmd = choices.get(slide_id, "qmd") == "qmd"
+        source_record = q_record if use_qmd else p_record
+        source_images = qmd_images if use_qmd else pptx_images
+        for entry in source_record.get("elements", []):
+            if entry.get("slideId") != slide_id:
+                continue
+            entries.append(entry)
+            image_path = entry.get("path")
+            if isinstance(image_path, str):
+                if image_path not in source_images:
+                    raise ValueError(f"resolved image is unavailable: {image_path}")
+                image = source_images[image_path]
+                if image_path in path_bytes and path_bytes[image_path] != image:
+                    raise ValueError(f"selected slides use conflicting image paths: {image_path}")
+                path_bytes[image_path] = image
+                selected_images[image_path] = image
+    merged = dict(q_record)
+    merged["elements"] = entries
+    assets_out = (json.dumps(merged, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return resolved_qmd, assets_out, selected_images
+
+
+class InvalidConflictResolution(ValueError):
+    """The resolution file is well read but cannot describe this conflict."""
+
+
+def validate_conflict_resolution(conflict: dict, resolution: dict) -> None:
+    """Validate user-authored resolution data before any candidate PPTX import."""
+    conflict_id = conflict.get("conflictId")
+    if resolution.get("conflictId") != conflict_id:
+        raise InvalidConflictResolution("resolution conflictId does not match")
+    resolved_at = resolution.get("resolvedAt")
+    if not isinstance(resolved_at, str):
+        raise InvalidConflictResolution("invalid conflict resolution timestamp")
+    try:
+        parsed_at = datetime.fromisoformat(resolved_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise InvalidConflictResolution("invalid conflict resolution timestamp") from exc
+    if parsed_at.tzinfo is None:
+        raise InvalidConflictResolution("conflict resolution timestamp must include a timezone")
+    choices = resolution.get("choices")
+    if not isinstance(choices, dict) or any(not isinstance(k, str) or not isinstance(v, str)
+                                             for k, v in choices.items()):
+        raise InvalidConflictResolution("invalid conflict resolution choices")
+    slides = conflict.get("slides", [])
+    expected_choices = {slide.get("slideId") for slide in slides
+                        if isinstance(slide, dict) and isinstance(slide.get("slideId"), str)}
+    if not expected_choices:
+        raise InvalidConflictResolution("no selectable slide diff is available")
+    if set(choices) != expected_choices or any(value not in ("qmd", "pptx") for value in choices.values()):
+        raise InvalidConflictResolution("resolution choices do not match the published conflict slides")
+
+
+def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: Path,
+                              document_id: str, conflict: dict, resolution: dict,
+                              candidate: tuple[bytes, bytes, dict[str, bytes]],
+                              expected_fingerprints: dict[str, str | None],
+                              pptx_open: bool) -> bool:
+    """Transactionally install mixed QMD/assets and a deferred render checkpoint."""
+    validate_conflict_resolution(conflict, resolution)
+    conflict_id = conflict.get("conflictId")
+    choices = resolution["choices"]
+    candidate_qmd, candidate_assets, candidate_images = candidate
+    current_qmd, current_assets, current_images = read_content_inputs(qmd, assets)
+    qmd_out, assets_out, images_out = _compose_conflict_choice(
+        current_qmd, candidate_qmd, current_assets, candidate_assets,
+        current_images, candidate_images, choices, document_id,
+    )
+    content_hash = content_hash_from_bytes(qmd_out, assets_out, images_out)
+    front_hash = front_matter_hash_from_bytes(qmd_out)
+    lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
+    with _atomic_lock(lock_path):
+        try:
+            stored_conflict = json.loads((sync_state_dir(project_dir) / "conflict.json").read_text(encoding="utf-8"))
+            stored_resolution = json.loads((sync_state_dir(project_dir) / "conflict-resolution.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("conflict resolution files are unavailable") from exc
+        if (not isinstance(stored_conflict, dict) or not isinstance(stored_resolution, dict)
+                or stored_conflict.get("conflictId") != conflict_id
+                or stored_resolution.get("conflictId") != conflict_id
+                or stored_resolution.get("choices") != choices):
+            return False
+        if fingerprint_paths(qmd, pptx, assets) != expected_fingerprints:
+            return False
+        if pptx_open != pptx.with_name("~$" + pptx.name).exists():
+            return False
+        # Re-read the exact source bytes after obtaining document ownership.
+        if read_content_inputs(qmd, assets) != (current_qmd, current_assets, current_images):
+            return False
+        pptx_bytes = pptx.read_bytes()
+        new_fingerprints = fingerprint_bytes(qmd_out, pptx_bytes, assets_out)
+        checkpoint = checkpoint_bytes(document_id, "render", new_fingerprints,
+                                     content_hash, front_hash)
+        tx = FileTransaction(project_dir, document_id, paired_qmd_path=qmd)
+        tx.stage(qmd, qmd_out)
+        tx.stage(assets, assets_out)
+        for image_path, data in images_out.items():
+            image_target = (project_dir / image_path).resolve(strict=False)
+            if not image_target.is_relative_to(project_dir.resolve()):
+                raise ValueError(f"resolved image escapes project: {image_path}")
+            if not image_target.is_file() or image_target.read_bytes() != data:
+                tx.stage(image_target, data)
+        tx.stage(checkpoint_path(project_dir, document_id), checkpoint)
+        pending = pending_normalization_path(project_dir, document_id)
+        tx.stage(pending, b"\n")
+        tx.stage(sync_state_dir(project_dir) / "conflict.json", None)
+        tx.stage(sync_state_dir(project_dir) / "conflict-resolution.json", None)
+        tx.commit()
+    return True
 
 
 def advance_snapshot_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
@@ -719,6 +1075,9 @@ def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
     qmd_open_blocked_episode = None
     qmd_prompt_request_id = None
     conflict_episode_active = False
+    conflict_episode_fingerprints = None
+    conflict_resolution_failed_episode = None
+    conflict_resolution_notified_episode = None
     content_recheck_cache = None
     conflict_resolved_event_episode = None
     attempted_sync_qmd = None
@@ -871,7 +1230,48 @@ def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
                                             resolved_judgment=status)
                             conflict_resolved_event_episode = resolved_episode
                         conflict_episode_active = False
+                    conflict_fingerprint_key = tuple(sorted(fingerprints.items()))
+                    if (sync_is_stable and status == "conflict"
+                            and conflict_episode_fingerprints is not None
+                            and conflict_episode_fingerprints != conflict_fingerprint_key):
+                        # A changed stable fingerprint is a new conflict episode.
+                        for stale_name in ("conflict.json", "conflict-resolution.json"):
+                            try:
+                                (sync_state_dir(project_dir) / stale_name).unlink()
+                            except FileNotFoundError:
+                                pass
+                        conflict_episode_active = False
                     if sync_is_stable and status == "conflict" and not conflict_episode_active:
+                        conflict_id = None
+                        conflict_snapshot = None
+                        try:
+                            conflict_source = pptx
+                            if pptx.with_name("~$" + pptx.name).exists():
+                                conflict_snapshot = capture_open_pptx_snapshot(
+                                    pptx, sync_state_dir(project_dir) / "work",
+                                )
+                                if conflict_snapshot is None:
+                                    raise RuntimeError("could not capture a stable PPTX snapshot")
+                                conflict_source = conflict_snapshot
+                            candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+                                conflict_source, qmd, sync_state_dir(project_dir) / "work",
+                                allow_stale_qmd=True,
+                            )
+                            _qbytes, _qassets, qimages = read_content_inputs(qmd, assets)
+                            conflict = create_conflict_record(
+                                project_dir, qmd, pptx, qimages,
+                                candidate_qmd, candidate_assets, candidate_images,
+                            )
+                            conflict_id = conflict["conflictId"]
+                        except Exception:
+                            # Keep a manifest with no selectable slides when the
+                            # trial import cannot safely describe either side.
+                            try:
+                                conflict_id = create_unavailable_conflict_record(project_dir)["conflictId"]
+                            except OSError:
+                                pass
+                        finally:
+                            remove_open_pptx_snapshot(conflict_snapshot)
                         changed_sides = []
                         if not result["matches"]["qmd"] or not result["matches"]["assets"]:
                             changed_sides.append("qmd")
@@ -880,11 +1280,131 @@ def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
                         emit_sync_event(
                             "sync_conflict", status, result,
                             changed_sides=changed_sides,
+                            **({"conflictId": conflict_id} if conflict_id else {}),
                             message="両側の変更が競合したため同期を停止しました。手動で解決してください。",
                         )
                         conflict_episode_active = True
+                        conflict_episode_fingerprints = conflict_fingerprint_key
                     elif sync_is_stable and status != "conflict":
                         conflict_episode_active = False
+                        conflict_episode_fingerprints = None
+                        for stale_name in ("conflict.json", "conflict-resolution.json"):
+                            try:
+                                (sync_state_dir(project_dir) / stale_name).unlink()
+                            except FileNotFoundError:
+                                pass
+
+                    # A resolution is honored only for the published conflict ID.
+                    # A malformed, stale, or absent file leaves the conflict intact.
+                    if (sync_is_stable and not is_sync_paused and status == "conflict"
+                            and not sync_pause_path(project_dir).exists()):
+                        conflict_path = sync_state_dir(project_dir) / "conflict.json"
+                        resolution_path = sync_state_dir(project_dir) / "conflict-resolution.json"
+                        resolution_bytes = None
+                        try:
+                            conflict_bytes = conflict_path.read_bytes()
+                            resolution_bytes = resolution_path.read_bytes()
+                            conflict = json.loads(conflict_bytes.decode("utf-8"))
+                            resolution = json.loads(resolution_bytes.decode("utf-8"))
+                            conflict_id = conflict.get("conflictId") if isinstance(conflict, dict) else None
+                            if (not isinstance(conflict_id, str) or not isinstance(resolution, dict)
+                                    or resolution.get("conflictId") != conflict_id):
+                                conflict = resolution = None
+                        except FileNotFoundError:
+                            conflict = resolution = None
+                        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError) as exc:
+                            conflict = resolution = None
+                            # Do not retry a failed read inside the error handler: a
+                            # permission or transient I/O error may recur. Keep this
+                            # retryable, while deduplicating its notification episode.
+                            failure_key = (tuple(sorted(fingerprints.items())),
+                                           f"read-error:{type(exc).__name__}")
+                            if conflict_resolution_notified_episode != failure_key:
+                                conflict_resolution_notified_episode = failure_key
+                                emit_sync_event(
+                                    "sync_failed", status, result,
+                                    phase="conflict_resolution", reason=str(exc),
+                                )
+                        if conflict is not None and resolution is not None:
+                            episode_key = (tuple(sorted(fingerprints.items())),
+                                           sha256_bytes(resolution_bytes))
+                            if conflict_resolution_failed_episode != episode_key:
+                                resolution_snapshot = None
+                                applied = False
+                                try:
+                                    # Validate only resolution-controlled fields here. PPTX
+                                    # snapshot/import and file I/O errors remain retryable.
+                                    validate_conflict_resolution(conflict, resolution)
+                                    is_open = pptx.with_name("~$" + pptx.name).exists()
+                                    source = pptx
+                                    if is_open:
+                                        resolution_snapshot = capture_open_pptx_snapshot(
+                                            pptx, sync_state_dir(project_dir) / "work",
+                                        )
+                                        if resolution_snapshot is None:
+                                            raise RuntimeError("could not capture a stable PPTX snapshot")
+                                        source = resolution_snapshot
+                                    candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
+                                        source, qmd, sync_state_dir(project_dir) / "work",
+                                        allow_stale_qmd=True,
+                                    )
+                                    _qbytes, _qassets, current_images = read_content_inputs(qmd, assets)
+                                    current_conflict = create_conflict_record(
+                                        project_dir, qmd, pptx, current_images,
+                                        candidate_qmd, candidate_assets, candidate_images,
+                                    )
+                                    if current_conflict.get("conflictId") != conflict_id:
+                                        raise RuntimeError("conflict changed while the resolution was open")
+                                    vscode_document = read_fresh_vscode_document(project_dir, qmd)
+                                    if vscode_document is not None and vscode_document.get("isDirty") is True:
+                                        raise RuntimeError("QMD has unsaved VS Code changes")
+                                    applied = apply_conflict_resolution(
+                                        project_dir, qmd, pptx, assets, document_id,
+                                        conflict, resolution,
+                                        (candidate_qmd, candidate_assets, candidate_images),
+                                        fingerprints, is_open,
+                                    )
+                                    if not applied:
+                                        raise RuntimeError("conflict changed before resolution could be applied")
+                                except Exception as exc:
+                                    if conflict_resolution_notified_episode != episode_key:
+                                        conflict_resolution_notified_episode = episode_key
+                                        emit_sync_event(
+                                            "sync_failed", status, result,
+                                            phase="conflict_resolution", reason=str(exc),
+                                        )
+                                    # Only structurally invalid user-authored resolution data
+                                    # is held until its bytes change. Candidate/import and I/O
+                                    # errors can recover while fingerprints stay the same.
+                                    conflict_resolution_failed_episode = (
+                                        episode_key if isinstance(exc, InvalidConflictResolution) else None
+                                    )
+                                finally:
+                                    remove_open_pptx_snapshot(resolution_snapshot)
+                                if applied:
+                                    conflict_resolution_failed_episode = None
+                                    conflict_resolution_notified_episode = None
+                                    conflict_episode_active = False
+                                    conflict_episode_fingerprints = None
+                                    new_current = fingerprint_paths(qmd, pptx, assets)
+                                    new_record = load_checkpoint(project_dir, document_id)
+                                    new_result = compare_checkpoint(new_record, new_current)
+                                    emit_sync_event(
+                                        "sync_conflict_resolved", new_result["status"], new_result,
+                                        resolved_judgment=new_result["status"],
+                                        conflictId=conflict_id,
+                                        render_deferred=is_open,
+                                    )
+                                    current = fingerprints = new_current
+                                    result = new_result
+                                    status = new_result["status"]
+                                    byte_status = status
+                                    was_byte_conflict = False
+                                    byte_conflict_stable = False
+                                    reclassified = False
+                                    sync_is_stable = False
+                                    publish_sync_state(status)
+                                    sync_state.observe(status, fingerprints)
                     if sync_is_stable and status not in ("qmd_changed", "pptx_changed"):
                         sync_block_episode = None
 

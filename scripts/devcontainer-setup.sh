@@ -6,7 +6,7 @@ cd /work
 npm install
 npm link
 
-vscode_extension="/work/extensions/vscode/md-slide-sync-0.1.0.vsix"
+vscode_extension="/work/extensions/vscode/md-slide-sync-0.2.0.vsix"
 if [[ -f "$vscode_extension" ]]; then
   if ! code --install-extension "$vscode_extension"; then
     printf 'Warning: VS Code extension installation failed: %s\n' "$vscode_extension" >&2

@@ -177,4 +177,29 @@ Expected:
 - no self-trigger loop, infinite retry, reconnect failure, or OOM occurs.
 
 Result: HUMAN_REQUIRED
+
+## M5b status
+
+The automated diff/resolution and Dev Container regression gates are tracked in `.ai/ACCEPTANCE_CRITERIA.md`. The Windows VS Code notification/Webview and desktop PowerPoint behavior still require one grouped manual check.
+
+```text
+HUMAN_REQUIRED
+
+H-M5B-01: Verify conflict review and resolution in Windows VS Code / PowerPoint
+
+Steps:
+1. Install `extensions/vscode/md-slide-sync-0.2.0.vsix` in the intended VS Code host and open a managed QMD.
+2. Save different edits to the same slide in QMD and PowerPoint. Confirm one notification for the conflict ID and choose「差分を見る」.
+3. Confirm QMD text is shown first, PPTX differences and image notices are readable, QMD is selected by default, and each slide can choose either side.
+4. Close one panel without applying; confirm the conflict remains. Reopen the conflict panel and apply a mixed selection.
+5. With PowerPoint closed, confirm the selected text/image returns to the rendered presentation and the watcher reaches `in_sync`.
+6. Repeat with PowerPoint open. Confirm QMD is resolved while the open PPTX is unchanged; close PowerPoint and confirm delayed render updates it.
+
+Expected:
+- Notification appears once per conflictId.
+- Closing without applying writes no resolution and changes no files.
+- Applying writes a resolution, then watcher applies it and removes the conflict files.
+- An open PPTX is not overwritten; render follows after it closes.
+
+Result: HUMAN_REQUIRED
 ```

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Current milestone: M4 Docker Sync Engine (v3).
+Current milestone: M5b conflict diff and resolution.
 
 Verify M4 v3 save-driven QMD/PPTX synchronization and preservation, while retaining the M1-M3 test evidence and preventing regressions or accidental overwrite/data loss.
 
@@ -257,3 +257,21 @@ Also assert every successful render/import and snapshot checkpoint advance write
 - Focused M5a and watcher regressions: PASS. `python -m py_compile` and `git diff --check`: PASS.
 - Independent Test Agent could not run the Dev Container harness in its available environment (host Python shim, Docker/WSL access denied); its coverage audit is recorded in the task handoff. Independent Review and Architecture gates passed.
 - Windows + desktop PowerPoint verification remains for the next grouped real-world test; it is not claimed as passed here.
+
+### M5b: 本物の競合の差分表示と解決
+
+- 既知の成功checkpointからQMDとPPTXに異なる内容変更を作り、1度だけの`sync_conflict`/`conflict.json`と、slide-idで対応した本文行・画像差分・片側だけのスライドを確認する。
+- 試行 import が失敗する安全側 fallback でも `conflict.json` が `slides: []` で作られ、解決選択を受け付けず、同期ファイル/checkpointが無変更であることを確認する。
+- QMDとPPTXの選択を混ぜ、解決QMDのスライド構成・テキスト、assetsと画像が各選択に一致することを検証する。閉じたPPTXではrender後にPPTXへ反映され、採用されなかった内容が残らないことを確認する。
+- PPTX open中は解決QMDだけを更新し、open bytesとlockを保ち、pending renderを作る。close後に一度だけrenderし`in_sync`となること、M5a再判定の競合ループがないことを確認する。
+- resolutionなし、conflictId不一致、不正JSON、適用前のtrial-import/validation失敗は全同期ファイルとcheckpointを変えず競合を維持する。パネルを閉じるだけではresolutionを作らない。
+- 一時的なQMD dirty gateが解消した後に、同じ解決ファイルを watcher が再試行して適用できることを確認する。
+- VS Code conflict読込/選択の直列化関数を可能な範囲で単体検証し、TypeScript checkとVSIX化を行う。通知はconflictIdごとに一度だけであることを確認する。実機UI操作はHUMAN_REQUIREDに分ける。
+- T-422〜T-427、M5aを含むDev Container `npm test`全件を最後に実行し、T-422/T-423/T-424とDOCX回帰を維持する。
+
+### M5b execution record (2026-12-06)
+
+- Dev Container `npm test`: PASS - Python 123 tests; VS Code TypeScript compilation and JSON I/O 2 tests PASS.
+- Focused retry/read-error tests: PASS - transient directory read error and invalid UTF-8 keep the watcher alive, preserve the conflict, and allow a later valid resolution.
+- `python -m py_compile scripts/m3_entry.py tests/test_sync_watch.py`, `git diff --check`, extension `npm test`, and VSIX packaging: PASS. VSIX `md-slide-sync-0.2.0.vsix` rebuilt.
+- Independent Test / Review / Architecture gates: PASS for automated scope. Windows VS Code and desktop PowerPoint interaction remains HUMAN_REQUIRED in H-M5B-01.
