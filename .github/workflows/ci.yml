@@ -32,6 +32,9 @@ jobs:
       - name: Install Python test dependencies
         run: python -m pip install python-pptx Pillow
 
+      - name: Install Pandoc
+        run: sudo apt-get update && sudo apt-get install -y pandoc
+
       - name: Run root tests
         run: npm test
 

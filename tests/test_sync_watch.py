@@ -287,11 +287,13 @@ class SyncWatchIntegrationTests(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
-RENDER_INTEGRATION_AVAILABLE = shutil.which("quarto") and shutil.which("bash")
+RENDER_INTEGRATION_AVAILABLE = (
+    shutil.which("quarto") and shutil.which("bash") and shutil.which("pandoc")
+)
 
 
 @unittest.skipUnless(RENDER_INTEGRATION_AVAILABLE,
-                     "real render integration requires Quarto and Bash (run in Dev Container)")
+                     "real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)")
 class SyncRenderIntegrationTests(unittest.TestCase):
     """End-to-end watch --sync checks using the real slidegen render pipeline."""
 
@@ -338,7 +340,7 @@ class SyncRenderIntegrationTests(unittest.TestCase):
         self.events = queue.Queue()
         self.event_history = []
         watch_env = None
-        if self._testMethodName == "test_snapshot_checkpoint_hash_failure_keeps_watch_alive_and_writes_nothing":
+        if self._testMethodName == "test_snapshot_checkpoint_hash_failure_writes_legacy_checkpoint":
             fake_bin = self.project / "fake-bin"
             fake_bin.mkdir()
             fake_pandoc = fake_bin / "pandoc"
@@ -1099,6 +1101,59 @@ prs.save(path)
         self._assert_status("in_sync")
         self._assert_no_type("sync_started", 0.25)
 
+    def test_open_pptx_two_consecutive_approved_snapshot_imports(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+
+        self._save_pptx_body("First open snapshot import.")
+        self._next("pptx_changed")
+        first_prompt_event = self._next_type("sync_import_prompt_requested")
+        first_prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(first_prompt["requestId"], first_prompt_event["requestId"])
+        self._issue_import_approval(first_prompt)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        self._next("in_sync")
+        self.assertIn("First open snapshot import", self.qmd.read_text(encoding="utf-8"))
+
+        # The live/open PPTX still carries its original QMD body hash. A new
+        # snapshot bypasses only that guard while reconstruction uses the
+        # original baseline.
+        self._save_pptx_body("Second open snapshot import.")
+        self._next("pptx_changed")
+        second_prompt_event = self._next_type("sync_import_prompt_requested")
+        second_prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(second_prompt["requestId"], second_prompt_event["requestId"])
+        self._issue_import_approval(second_prompt)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+        imported = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Second open snapshot import", imported)
+        self.assertNotIn("QMD_CHANGED_SINCE_RENDER", imported)
+
+    def test_open_pptx_two_saves_before_approval_imports_latest_content_once(self):
+        lock = self.project / "~$deck.pptx"
+        lock.write_text("", encoding="utf-8")
+        self._write_vscode_state(dirty=False)
+        self._save_pptx_body("Intermediate save should not be imported.")
+        self._save_pptx_body("Latest save imported exactly once.")
+
+        self._next("pptx_changed")
+        prompt_event = self._next_type("sync_import_prompt_requested")
+        prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
+        self.assertEqual(prompt["requestId"], prompt_event["requestId"])
+        self._issue_import_approval(prompt)
+        self._next_type("sync_started")
+        self._next_type("sync_succeeded")
+        self._assert_status("in_sync")
+
+        imported = self.qmd.read_text(encoding="utf-8")
+        self.assertIn("Latest save imported exactly once", imported)
+        self.assertNotIn("Intermediate save should not be imported", imported)
+
     def test_open_pptx_byte_only_resave_advances_checkpoint_without_prompt(self):
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")
@@ -1156,7 +1211,7 @@ prs.save(path)
         self.assertEqual(advanced_checkpoint["frontMatterHash"],
                          front_matter_hash_from_bytes(self.qmd.read_bytes()))
 
-    def test_snapshot_checkpoint_hash_failure_keeps_watch_alive_and_writes_nothing(self):
+    def test_snapshot_checkpoint_hash_failure_writes_legacy_checkpoint(self):
         self.assertTrue(hasattr(self, "fake_pandoc"))
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")
@@ -1175,22 +1230,16 @@ prs.save(path)
         self.assertNotEqual(after_save, before_pptx)
 
         self._next("pptx_changed")
-        failed = self._next_type("sync_failed")
-        self.assertEqual(failed["phase"], "checkpoint")
+        advanced = self._next_type("sync_checkpoint_advanced")
+        self.assertEqual(advanced["judgment"], "pptx_changed")
         self.assertTrue(self.process.poll() is None, "watch must survive content-hash failure")
         self.assertEqual(self.qmd.read_bytes(), before_qmd)
         self.assertEqual(self.assets.read_bytes(), before_assets)
-        self.assertEqual(self.checkpoint.read_bytes(), before_checkpoint)
         self.assertEqual(self.pptx.read_bytes(), after_save)
-
-        self.fake_pandoc.unlink()
-        self._next_type("sync_checkpoint_advanced")
         self._next("in_sync")
         advanced_checkpoint = json.loads(self.checkpoint.read_text(encoding="utf-8"))
-        self.assertEqual(advanced_checkpoint["contentHash"],
-                         content_hash_for_files(self.qmd, self.assets))
-        self.assertEqual(advanced_checkpoint["frontMatterHash"],
-                         front_matter_hash_from_bytes(self.qmd.read_bytes()))
+        self.assertNotIn("contentHash", advanced_checkpoint)
+        self.assertNotIn("frontMatterHash", advanced_checkpoint)
         self.assertEqual(self.pptx.read_bytes(), after_save)
         self.assertNotEqual(self.checkpoint.read_bytes(), before_checkpoint)
         self.assertEqual(json.loads(self.checkpoint.read_text(encoding="utf-8"))["fingerprints"]["pptx"],

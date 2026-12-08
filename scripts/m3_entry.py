@@ -17,11 +17,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m3_core import (new_document_id, valid_document_id, read_custom_properties, split_front_matter,
-                     qmd_body_sha256, write_custom_properties)
+from m3_core import new_document_id, valid_document_id, read_custom_properties, split_front_matter
 from m3_content import (
     _qmd_import_content, content_hash_from_bytes,
-    front_matter_hash_from_bytes, normalized_assets_bytes, read_content_inputs,
+    checkpoint_content_hashes_or_legacy, front_matter_hash_from_bytes,
+    normalized_assets_bytes, read_content_inputs,
 )
 from m3_transaction import _atomic_lock, bootstrap_key, recover_transactions, recover_bootstrap_transactions
 from m3_transaction import FileTransaction
@@ -120,7 +120,8 @@ def clear_pending_normalization(project_dir: Path, document_id: str) -> None:
 
 def preflight_snapshot_import(snapshot: Path, qmd: Path,
                               work_dir: Path,
-                              allow_stale_qmd: bool = False) -> tuple[bytes, bytes, dict[str, bytes]]:
+                              allow_stale_qmd: bool = False,
+                              bypass_qmd_baseline_guard: bool = False) -> tuple[bytes, bytes, dict[str, bytes]]:
     """Run a real import in an isolated workspace and return candidate QMD/assets."""
     with tempfile.TemporaryDirectory(prefix="pptx-import-preview-", dir=work_dir) as temp_name:
         trial_dir = Path(temp_name)
@@ -133,16 +134,14 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
             shutil.copy2(assets, trial_assets)
         _copy_import_assets_for_trial(qmd, trial_dir)
         shutil.copy2(snapshot, trial_pptx)
-        if allow_stale_qmd:
-            # Trial-only: permit inspection against current QMD while keeping
-            # the real PPTX and the actual import guard untouched.
-            write_custom_properties(trial_pptx, {
-                "md-slide-tool.qmd-body-sha256": qmd_body_sha256(trial_qmd.read_bytes()),
-            })
+        bypass_qmd_baseline_guard = bypass_qmd_baseline_guard or allow_stale_qmd
         importer = Path(__file__).resolve().parent / "import-pptx.py"
+        command = [sys.executable, str(importer), "--pptx", str(trial_pptx),
+                   "--qmd", str(trial_qmd), "--locked", "--read-only-pptx"]
+        if bypass_qmd_baseline_guard:
+            command.append("--bypass-qmd-baseline-guard")
         result = subprocess.run(
-            [sys.executable, str(importer), "--pptx", str(trial_pptx),
-             "--qmd", str(trial_qmd), "--locked", "--read-only-pptx"],
+            command,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         if result.returncode != 0:
@@ -476,8 +475,7 @@ def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: 
         current_qmd, candidate_qmd, current_assets, candidate_assets,
         current_images, candidate_images, choices, document_id,
     )
-    content_hash = content_hash_from_bytes(qmd_out, assets_out, images_out)
-    front_hash = front_matter_hash_from_bytes(qmd_out)
+    content_hash, front_hash = checkpoint_content_hashes_or_legacy(qmd_out, assets_out, images_out)
     lock_path = project_dir / ".md-slide-tool" / "locks" / "document" / document_id / "owner.lock"
     with _atomic_lock(lock_path):
         try:
@@ -533,8 +531,9 @@ def advance_snapshot_checkpoint(project_dir: Path, qmd: Path, pptx: Path,
         if (sha256_bytes(pptx_bytes) != expected_fingerprints["pptx"]
                 or snapshot_bytes != pptx_bytes):
             return False
-        content_hash = content_hash_from_bytes(qmd_bytes, assets_bytes, image_bytes)
-        front_hash = front_matter_hash_from_bytes(qmd_bytes)
+        content_hash, front_hash = checkpoint_content_hashes_or_legacy(
+            qmd_bytes, assets_bytes, image_bytes,
+        )
         data = checkpoint_bytes(document_id, "import", fingerprint_bytes(
             qmd_bytes, snapshot_bytes, assets_bytes,
         ), content_hash, front_hash)
@@ -1548,6 +1547,7 @@ def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
                                         try:
                                             candidate_qmd, candidate_assets, candidate_images = preflight_snapshot_import(
                                                 snapshot, qmd, work_dir,
+                                                bypass_qmd_baseline_guard=True,
                                             )
                                             same_content = (
                                                 _qmd_import_content(candidate_qmd)
@@ -1639,6 +1639,7 @@ def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
                                             require_pptx_closed=not pptx_is_open,
                                             read_only_pptx=pptx_is_open,
                                             defer_render=pptx_is_open,
+                                            bypass_qmd_baseline_guard=pptx_is_open,
                                         )
                                         if import_code != 0:
                                             failure_reason = f"import exited with status {import_code}"
@@ -1753,7 +1754,8 @@ def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
 
 def run_locked(qmd: Path, operation: list[str], render_stdout=None,
                require_pptx_closed: bool = False, render_started=None,
-               read_only_pptx: bool = False, defer_render: bool = False) -> int:
+               read_only_pptx: bool = False, defer_render: bool = False,
+               bypass_qmd_baseline_guard: bool = False) -> int:
     qmd = qmd.resolve(strict=True)
     if not qmd.is_file() or qmd.suffix.lower() != ".qmd":
         raise ValueError("paired input must be a QMD file")
@@ -1785,6 +1787,8 @@ def run_locked(qmd: Path, operation: list[str], render_stdout=None,
             command.append("--read-only-pptx")
         if defer_render:
             command.append("--defer-render")
+        if bypass_qmd_baseline_guard:
+            command.append("--bypass-qmd-baseline-guard")
         return subprocess.call(command, stdout=render_stdout)
 
     if doc_id is None:

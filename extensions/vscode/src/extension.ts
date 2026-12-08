@@ -2,7 +2,10 @@ import * as vscode from "vscode";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { ConflictRecord, parseConflict, writeConflictResolution } from "./conflict";
+import {
+  claimConflictNotification, ConflictRecord, isConflictNotificationChoice, shownConflictIdsForSession,
+  parseConflict, writeConflictResolution,
+} from "./conflict";
 
 type OpenDocumentState = { relativePath: string; isDirty: boolean; updatedAt: string };
 type ImportPrompt = { pptxFileName: string; requestId: string; requestedAt: string };
@@ -12,6 +15,7 @@ type ProjectState = {
   watchers: vscode.FileSystemWatcher[];
   statusItem: vscode.StatusBarItem;
   promptBusy: boolean;
+  conflictBusy: boolean;
 };
 
 const states = new Map<string, ProjectState>();
@@ -225,8 +229,8 @@ function openConflictPanel(projectDir: string, fileName: string, conflict: Confl
 
 async function handleConflict(projectDir: string, context: vscode.ExtensionContext): Promise<void> {
   const state = states.get(projectDir);
-  if (state?.promptBusy) return;
-  if (state) state.promptBusy = true;
+  if (!state || state.conflictBusy) return;
+  state.conflictBusy = true;
   try {
     let conflict: ConflictRecord;
     try {
@@ -239,19 +243,39 @@ async function handleConflict(projectDir: string, context: vscode.ExtensionConte
       }
       return;
     }
-    const storedIds = context.globalState.get<unknown>("notifiedConflictIds", []);
+    // Ignore the old "notified" cache: it was written before the user made a
+    // choice, so its IDs may describe toasts that were never seen.
+    const storedIds = context.globalState.get<unknown>("acknowledgedConflictIds", []);
     const ids = Array.isArray(storedIds) ? storedIds.filter((id): id is string => typeof id === "string") : [];
-    if (ids.includes(conflict.conflictId)) return;
-    await context.globalState.update("notifiedConflictIds", [...ids, conflict.conflictId].slice(-100));
+    if (!claimConflictNotification(conflict.conflictId, ids, shownConflictIdsForSession(projectDir))) return;
+    // Suppress duplicate watcher events only for this extension-host session.
+    // Persist an acknowledgement only after an explicit button choice.
     const fileName = path.basename(qmdDocuments(projectDir)[0]?.uri.fsPath ?? projectDir);
     const answer = await vscode.window.showWarningMessage(
       `'${fileName}' に競合があります。差分を確認して解決しますか？`, "差分を見る", "後で",
     );
+    if (isConflictNotificationChoice(answer)) {
+      await context.globalState.update("acknowledgedConflictIds", [...ids, conflict.conflictId].slice(-100));
+    }
     if (answer === "差分を見る") openConflictPanel(projectDir, fileName, conflict, context);
   } catch (error) {
     console.warn("md-slide: could not handle conflict notification", error);
   } finally {
-    if (state) state.promptBusy = false;
+    if (state) state.conflictBusy = false;
+  }
+}
+
+async function openConflictForProject(projectDir: string, context: vscode.ExtensionContext): Promise<void> {
+  try {
+    const conflict = parseConflict(await fs.readFile(
+      path.join(stateDirectory(projectDir), "conflict.json"), "utf8",
+    ));
+    const fileName = path.basename(qmdDocuments(projectDir)[0]?.uri.fsPath ?? projectDir);
+    openConflictPanel(projectDir, fileName, conflict, context);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn("md-slide: could not open conflict record", error);
+    }
   }
 }
 
@@ -264,6 +288,11 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
   item.text = "$(sync) md-slide: waiting";
   item.tooltip = `${path.basename(projectDir)} — md-slide synchronization state`;
+  item.command = {
+    command: "md-slide.openConflict",
+    title: "Open md-slide conflict",
+    arguments: [projectDir],
+  };
   item.show();
   context.subscriptions.push(item);
   const state: ProjectState = {
@@ -277,6 +306,7 @@ function configureProject(projectDir: string, context: vscode.ExtensionContext):
     watchers: [watcher, syncWatcher, conflictWatcher],
     statusItem: item,
     promptBusy: false,
+    conflictBusy: false,
   };
   states.set(projectDir, state);
   watcher.onDidCreate(() => { void handlePrompt(projectDir); });
@@ -305,6 +335,12 @@ function refreshOpenProjects(context: vscode.ExtensionContext): void {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  context.subscriptions.push(vscode.commands.registerCommand(
+    "md-slide.openConflict",
+    (projectDir: unknown) => {
+      if (typeof projectDir === "string") return openConflictForProject(projectDir, context);
+    },
+  ));
   refreshOpenProjects(context);
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument(() => refreshOpenProjects(context)),

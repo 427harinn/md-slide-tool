@@ -12,6 +12,7 @@ from m2_identity import new_id
 from m3_core import qmd_body_sha256, write_custom_properties
 from m3_transaction import FileTransaction
 from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
 
 import importlib.util
 spec = importlib.util.spec_from_loader("m3_importer", SourceFileLoader("m3_importer", str(ROOT / "scripts" / "import-pptx.py")))
@@ -235,6 +236,18 @@ class M3ImportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "QMD_CHANGED_SINCE_RENDER"):
                 do_import(pptx, qmd, assets)
             self.assertFalse((root / ".md-slide-tool" / "transactions").exists())
+
+    def test_import_writes_legacy_checkpoint_when_content_hash_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx, qmd, assets = make_deck(root)
+            with patch("m3_content.content_hash_from_bytes", side_effect=RuntimeError("Pandoc missing")):
+                do_import(pptx, qmd, assets)
+            document_id = importer.read_custom_properties(pptx)["md-slide-tool.document-id"]
+            checkpoint = root / ".md-slide-tool" / "checkpoints" / f"{document_id}.json"
+            record = json.loads(checkpoint.read_text(encoding="utf-8"))
+            self.assertNotIn("contentHash", record)
+            self.assertNotIn("frontMatterHash", record)
 
     def test_unmarked_pptx_and_document_pair_mismatch_fail(self):
         with tempfile.TemporaryDirectory() as temp:

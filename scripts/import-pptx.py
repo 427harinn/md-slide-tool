@@ -21,7 +21,7 @@ from m3_core import (
 )
 from m3_transaction import FileTransaction
 from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path
-from m3_content import content_hash_from_bytes, front_matter_hash_from_bytes
+from m3_content import checkpoint_content_hashes_or_legacy
 
 from pptx import Presentation
 
@@ -147,7 +147,8 @@ def slide_is_title_role(slide, document_id):
 
 
 def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTransaction,
-                write_back_pptx: bool = True, defer_render: bool = False):
+                write_back_pptx: bool = True, defer_render: bool = False,
+                bypass_qmd_baseline_guard: bool = False):
     props = read_custom_properties(pptx_path)
     if props.get("md-slide-tool.managed") != "1" or props.get("md-slide-tool.format-version") != "1":
         raise ValueError("unmanaged/unsupported PPTX; render with an M3-capable version first")
@@ -158,7 +159,7 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
     expected_hash = props.get("md-slide-tool.qmd-body-sha256")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_hash or ""):
         raise ValueError("invalid QMD baseline metadata")
-    if qmd_body_sha256(raw_qmd) != expected_hash:
+    if not bypass_qmd_baseline_guard and qmd_body_sha256(raw_qmd) != expected_hash:
         raise ValueError("QMD_CHANGED_SINCE_RENDER")
     front, _ = split_front_matter(raw_qmd)
     try:
@@ -326,7 +327,8 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
         tx.stage(pptx_path, new_pptx)
     else:
         # Open-PowerPoint sync imports the validated snapshot without changing
-        # either the snapshot or the user's open presentation on disk.
+        # the user's open presentation on disk. Preserve the original snapshot
+        # bytes so its checkpoint fingerprint continues to match the live file.
         checkpoint_pptx = pptx_path.read_bytes()
     tx.stage(qmd_path, new_qmd)
     new_assets_bytes = (json.dumps(new_assets, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -347,10 +349,12 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
             imported_images[image_path] = extracted_writes[staged_path]
         elif staged_path.is_file():
             imported_images[image_path] = staged_path.read_bytes()
-    content_hash = content_hash_from_bytes(new_qmd, new_assets_bytes, imported_images)
+    content_hash, front_hash = checkpoint_content_hashes_or_legacy(
+        new_qmd, new_assets_bytes, imported_images,
+    )
     tx.stage(checkpoint_path(qmd_path.parent, document_id), checkpoint_bytes(
         document_id, "import", fingerprint_bytes(new_qmd, checkpoint_pptx, new_assets_bytes),
-        content_hash, front_matter_hash_from_bytes(new_qmd)))
+        content_hash, front_hash))
     if defer_render:
         pending = qmd_path.parent / ".md-slide-tool" / "pending-render" / document_id
         tx.stage(pending, b"\n")
@@ -364,6 +368,7 @@ def main():
     parser.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--read-only-pptx", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--defer-render", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--bypass-qmd-baseline-guard", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     pptx_path = Path(args.pptx).resolve(strict=True)
     if not args.locked:
@@ -382,6 +387,7 @@ def main():
         pptx_path, qmd_path, assets_path, tx,
         write_back_pptx=not args.read_only_pptx,
         defer_render=args.defer_render,
+        bypass_qmd_baseline_guard=args.bypass_qmd_baseline_guard,
     )
     tx.commit()
     print(f"Imported {slides} slides and {images} images from {pptx_path}")
