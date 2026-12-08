@@ -183,6 +183,30 @@ class M6ExtractTests(unittest.TestCase):
         self.assertIn("cover.title", style)
         self.assertIn("title=1", report)
 
+    def test_toc_blank_rectangle_is_not_positionally_inferred_as_image(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        placeholder = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(2), Cm(2), Cm(4), Cm(3)
+        )
+        placeholder.name = "toc-blank-image-placeholder"
+        placeholder.fill.background()
+        placeholder.line.fill.background()
+        named_placeholder = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(7), Cm(2), Cm(2), Cm(2)
+        )
+        named_placeholder.name = "toc.image"
+        named_placeholder.fill.background()
+        named_placeholder.line.fill.background()
+        prs.save(self.deck_path)
+
+        style, report = extract_style(self.deck_path, {"1": "toc"})
+
+        self.assertNotIn("toc.image", style)
+        self.assertIn("スライド 1: toc-blank-image-placeholder", report)
+        self.assertIn("スライド 1: toc.image", report)
+        self.assertIn("位置推定で image に割り当て:\n  なし", report)
+
     def test_grid_card_placements_produce_expected_gaps(self):
         prs = self._new_deck()
         prs.slide_width = Cm(33.87)
@@ -261,8 +285,75 @@ class M6ExtractTests(unittest.TestCase):
         self.assertEqual(style["frame"]["margin-top"], 2.62)
         self.assertEqual(style["frame"]["margin-bottom"], 9.89)
         self.assertTrue(all(value >= 0 for value in style["frame"].values()))
-        self.assertIn("grid.body", report)
+        self.assertNotIn("grid.body", report)
         self.assertIn("outside-left", report)
+
+    def test_english_title_marker_is_inferred_case_insensitively(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        self._add_named_text(slide, "free-title", 2, 2, 4, 1, "Title of this card")
+        prs.save(self.deck_path)
+
+        style, report = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertEqual(style["grid.title"]["x"], 2)
+        self.assertIn("title=1", report)
+
+    def test_unmarked_text_inside_card_uses_topmost_as_title(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for x in (1, 11):
+            card = slide.shapes.add_shape(MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(x), Cm(1), Cm(8), Cm(6))
+            card.name = "grid.card"
+            self._add_named_text(slide, "top-copy", x + 0.5, 1.5, 7, 0.8, "First line")
+            self._add_named_text(slide, "lower-copy", x + 0.5, 3, 7, 2, "More detail")
+        prs.save(self.deck_path)
+
+        style, report = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertIn("grid.title", style)
+        self.assertIn("grid.body", style)
+        self.assertIn("title=2", report)
+        self.assertIn("body=2", report)
+
+    def test_compare_text_below_each_heading_is_inferred_as_body(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        self._add_named_text(slide, "compare.heading", 1, 1, 4, 0.8, "Option A")
+        self._add_named_text(slide, "compare.heading", 6, 1, 4, 0.8, "Option B")
+        divider = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(5.5), Cm(1.8), Cm(0.2), Cm(4)
+        )
+        divider.fill.solid()
+        divider.fill.fore_color.rgb = RGBColor(0x44, 0x55, 0x66)
+        self._add_named_text(slide, "left-copy", 1, 2, 4, 2, "First option details")
+        self._add_named_text(slide, "right-copy", 6, 2, 4, 2, "Second option details")
+        prs.save(self.deck_path)
+
+        style, report = extract_style(self.deck_path, {"1": "compare"})
+
+        self.assertIn("compare.heading", style)
+        self.assertIn("compare.body", style)
+        self.assertIn("heading=2", report)
+        self.assertIn("body=2", report)
+
+    def test_wide_overhanging_body_does_not_change_frame_margins(self):
+        prs = self._new_deck()
+        prs.slide_width = Cm(33.87)
+        prs.slide_height = Cm(19.05)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        card = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(0.62), Cm(1.85), Cm(32.37), Cm(6.54)
+        )
+        card.name = "grid.card"
+        self._add_named_text(slide, "wide-copy", 0.54, 2.5, 33.0, 2, "内容: Contents wider than card")
+        prs.save(self.deck_path)
+
+        style, _ = extract_style(self.deck_path, {"1": "grid"})
+
+        self.assertEqual(style["frame"]["margin-left"], 0.62)
+        self.assertEqual(style["frame"]["margin-right"], 0.88)
+        self.assertEqual(style["frame"]["margin-top"], 1.85)
 
     def test_unbordered_wide_filled_rectangle_is_inferred_as_band(self):
         prs = self._new_deck()
@@ -298,6 +389,59 @@ class M6ExtractTests(unittest.TestCase):
         self.assertIn("cols3h.image", style)
         self.assertEqual(style["cols3h.image"]["w"], 2.0)
         self.assertIn("image=3", report)
+
+    def test_cols3h_blank_rectangle_inside_bar_is_inferred_as_image(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for x in (1, 9, 17):
+            bar = slide.shapes.add_shape(
+                MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(x), Cm(1), Cm(8), Cm(5)
+            )
+            bar.name = "cols3h.bar"
+            bar.fill.background()
+            bar.line.fill.background()
+            placeholder = slide.shapes.add_shape(
+                MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(x + 0.3), Cm(1.4), Cm(3.68), Cm(3.01)
+            )
+            placeholder.name = f"photo-placeholder-{x}"
+            placeholder.fill.background()
+            placeholder.line.fill.background()
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "cols3h"})
+
+        self.assertIn("cols3h.image", style)
+        self.assertEqual((style["cols3h.image"]["w"], style["cols3h.image"]["h"]), (3.68, 3.01))
+        self.assertIn("image=3", report)
+        self.assertIn("位置推定で image に割り当て:", report)
+        for x in (1, 9, 17):
+            self.assertIn(f"photo-placeholder-{x}", report)
+
+    def test_cols3h_picture_image_prevents_rectangle_inference_in_same_bar(self):
+        prs = self._new_deck()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        bar = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(1), Cm(1), Cm(8), Cm(5)
+        )
+        bar.name = "cols3h.bar"
+        bar.fill.background()
+        bar.line.fill.background()
+        picture = slide.shapes.add_picture(io.BytesIO(PNG), Cm(1.3), Cm(1.4), Cm(2), Cm(2))
+        picture.name = "confirmed-picture"
+        placeholder = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RECTANGLE, Cm(4), Cm(1.4), Cm(3), Cm(3)
+        )
+        placeholder.name = "extra-placeholder"
+        placeholder.fill.background()
+        placeholder.line.fill.background()
+
+        prs.save(self.deck_path)
+        style, report = extract_style(self.deck_path, {"1": "cols3h"})
+
+        self.assertEqual(style["cols3h.image"]["w"], 2.0)
+        self.assertIn("image=1", report)
+        self.assertNotIn("位置推定で image に割り当て:\n  extra-placeholder", report)
+        self.assertIn("スライド 1: extra-placeholder", report)
 
     def test_representative_role_instance_uses_minimum_y_then_minimum_x(self):
         prs = self._new_deck()

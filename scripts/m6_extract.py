@@ -20,7 +20,7 @@ from m6_style import PARTS, ROLES, write_style
 
 EMU_PER_CM = 360000
 EMU_PER_PT = 12700
-FRAME_ROLES = {"card", "bar", "band"}
+FRAME_ROLES = {"card", "bar", "band", "divider", "underline"}
 GAP_ROLES = {"card", "bar"}
 TITLE_PLACEHOLDER_TYPES = {1, 3}  # TITLE, CENTER_TITLE
 
@@ -141,26 +141,46 @@ def _shape_records(slide: Any, part: str, slide_width: float) -> list[dict[str, 
 
     text_records = [r for r in records if r["text"] and (not r["placeholder"] or part in {"cover", "toc"})]
     largest_text = max(
-        (r for r in text_records if not r["text"].startswith("タイトル")),
+        (r for r in text_records if not re.match(r"^(タイトル|title)", r["text"], re.IGNORECASE)),
         key=lambda r: r["geom"]["w"] * r["geom"]["h"], default=None,
     )
-    compare_headings = sorted(
-        text_records,
-        key=lambda r: (r["geom"]["y"], r["geom"]["x"]),
-    )[:2]
 
+    # Explicit shape names take precedence over all automatic inference.
     for record in records:
-        shape = record["shape"]
         if record["placeholder"] and part not in {"cover", "toc"}:
             continue
         name_match = re.fullmatch(rf"{re.escape(part)}\.([a-z][a-z0-9_-]*)", record["name"])
         if name_match and name_match.group(1) in ROLES[part]:
-            record["assigned"] = name_match.group(1)
-            continue
-
-        if record["title_placeholder"] and part in {"cover", "toc"} and "title" in ROLES[part]:
+            named_role = name_match.group(1)
+            if not (part == "toc" and named_role == "image" and not _is_image(record["shape"])):
+                record["assigned"] = named_role
+        if (record["assigned"] is None and record["title_placeholder"]
+                and part in {"cover", "toc"} and "title" in ROLES[part]):
             record["assigned"] = "title"
+
+    # Text markers outrank position. `title` is case-insensitive, while the
+    # Japanese markers retain their existing role meanings.
+    for record in text_records:
+        if record["assigned"] is not None:
             continue
+        content = record["text"]
+        if "title" in ROLES[part] and re.match(r"^title", content, re.IGNORECASE):
+            record["assigned"] = "title"
+        elif "title" in ROLES[part] and content.startswith("タイトル"):
+            record["assigned"] = "title"
+        elif "body" in ROLES[part] and content.startswith(("文章", "内容")):
+            record["assigned"] = "body"
+
+    compare_headings = sorted(
+        (record for record in text_records if record["assigned"] in {None, "heading"}),
+        key=lambda r: (r["geom"]["y"], r["geom"]["x"]),
+    )[:2]
+
+    # Assign non-text visual roles after explicit names and text markers.
+    for record in records:
+        if record["assigned"] is not None or (record["placeholder"] and part not in {"cover", "toc"}):
+            continue
+        shape = record["shape"]
 
         if _is_image(shape):
             fits_icon = record["geom"]["w"] <= 4 and record["geom"]["h"] <= 4
@@ -206,21 +226,125 @@ def _shape_records(slide: Any, part: str, slide_width: float) -> list[dict[str, 
                 record["assigned"] = frame_role
                 continue
 
-        if record["text"]:
-            content = record["text"]
-            if content.startswith("タイトル") and "title" in ROLES[part]:
-                record["assigned"] = "title"
-            elif content.startswith(("文章", "内容")) and "body" in ROLES[part]:
-                record["assigned"] = "body"
-            elif part == "cover":
+
+    # Text without a name or marker can inherit its role from a card/bar. The
+    # topmost textbox in each container is title; subsequent textboxes are body.
+    frame_role = next((role for role in ROLES[part] if role in {"card", "bar"}), None)
+    if frame_role and {"title", "body"}.issubset(ROLES[part]):
+        for container in (item for item in records if item["assigned"] == frame_role):
+            cg = container["geom"]
+            inside = []
+            for record in text_records:
+                if record["assigned"] is not None:
+                    continue
+                g = record["geom"]
+                cx, cy = g["x"] + g["w"] / 2, g["y"] + g["h"] / 2
+                if cg["x"] <= cx <= cg["right"] and cg["y"] <= cy <= cg["bottom"]:
+                    inside.append(record)
+            for index, record in enumerate(sorted(inside, key=lambda item: (item["geom"]["y"], item["geom"]["x"]))):
+                record["assigned"] = "title" if index == 0 else "body"
+
+    # Band text is recognized by center containment in its selected band.
+    if part == "band" and "text" in ROLES[part] and frame_group:
+        bg = frame_group[0]["geom"]
+        for record in text_records:
+            if record["assigned"] is not None:
+                continue
+            g = record["geom"]
+            cx, cy = g["x"] + g["w"] / 2, g["y"] + g["h"] / 2
+            if bg["x"] <= cx <= bg["right"] and bg["y"] <= cy <= bg["bottom"]:
+                record["assigned"] = "text"
+
+    remaining_text = [record for record in text_records if record["assigned"] is None]
+    if part == "compare" and "heading" in ROLES[part]:
+        for heading in compare_headings:
+            if heading["assigned"] is None:
+                heading["assigned"] = "heading"
+        dividers = [record for record in records if record["assigned"] == "divider"]
+        if len(compare_headings) >= 2 and dividers and "body" in ROLES[part]:
+            ordered = sorted(compare_headings, key=lambda item: item["geom"]["x"])
+            divider = min(dividers, key=lambda item: item["geom"]["x"])
+            divider_left = divider["geom"]["x"]
+            divider_right = divider["geom"]["right"]
+            for record in remaining_text:
+                if record in compare_headings:
+                    continue
+                g = record["geom"]
+                center_x = g["x"] + g["w"] / 2
+                left_heading, right_heading = ordered
+                if 0 <= center_x <= divider_left:
+                    column_heading = left_heading
+                elif divider_right <= center_x <= slide_width:
+                    column_heading = right_heading
+                else:
+                    column_heading = None
+                if column_heading and g["y"] >= column_heading["geom"]["bottom"]:
+                    record["assigned"] = "body"
+
+    # Preserve the cover's legacy subtitle/body fallback after text markers.
+    if part == "cover":
+        for record in text_records:
+            if record["assigned"] is None:
                 if record is largest_text and "subtitle" in ROLES[part]:
                     record["assigned"] = "subtitle"
                 elif "body" in ROLES[part]:
                     record["assigned"] = "body"
-            elif part == "compare" and record in compare_headings and "heading" in ROLES[part]:
-                record["assigned"] = "heading"
-            elif part == "band" and "text" in ROLES[part]:
-                record["assigned"] = "text"
+
+    # Plain rectangle placeholders can stand in for images when they are
+    # fully contained by an image-bearing frame/column with no actual image.
+    if "image" in ROLES[part] and part in {"cols3v", "cols3h", "compare"}:
+        if part in {"cols3v", "cols3h"}:
+            frame_role = "card" if part == "cols3v" else "bar"
+            containers = [record for record in records if record["assigned"] == frame_role]
+            regions = [(container["geom"], [container]) for container in containers]
+        else:
+            dividers = [record for record in records if record["assigned"] == "divider"]
+            if len(compare_headings) >= 2 and dividers:
+                divider = min(dividers, key=lambda item: item["geom"]["x"])
+                regions = [
+                    ({"x": 0, "right": divider["geom"]["x"]}, [divider]),
+                    ({"x": divider["geom"]["right"], "right": slide_width}, [divider]),
+                ]
+            else:
+                regions = []
+
+        for region, _ in regions:
+            candidates = []
+            for record in records:
+                if record["assigned"] is not None or record["text"]:
+                    continue
+                if record["placeholder"] or not _is_rectangle(record["shape"]):
+                    continue
+                geom = record["geom"]
+                if part == "compare":
+                    contained = region["x"] <= geom["x"] and geom["right"] <= region["right"]
+                    in_region = [
+                        item for item in records
+                        if item["assigned"] == "image"
+                        and region["x"] <= item["geom"]["x"]
+                        and item["geom"]["right"] <= region["right"]
+                    ]
+                else:
+                    frame = region
+                    contained = (
+                        frame["x"] <= geom["x"] and geom["right"] <= frame["right"]
+                        and frame["y"] <= geom["y"] and geom["bottom"] <= frame["bottom"]
+                    )
+                    in_region = [
+                        item for item in records
+                        if item["assigned"] == "image"
+                        and frame["x"] <= item["geom"]["x"]
+                        and item["geom"]["right"] <= frame["right"]
+                        and frame["y"] <= item["geom"]["y"]
+                        and item["geom"]["bottom"] <= frame["bottom"]
+                    ]
+                if contained and not in_region:
+                    candidates.append(record)
+
+            if candidates:
+                chosen = min(candidates, key=lambda item: (item["geom"]["x"], item["geom"]["y"]))
+                chosen["assigned"] = "image"
+                chosen["position_inferred_image"] = True
 
     return records
 
@@ -364,6 +488,7 @@ def extract_style(deck_path: str | Path, slide_map: dict[str, str]) -> tuple[dic
     report: list[str] = []
     warnings: list[str] = []
     unassigned: list[str] = []
+    position_inferred_images: list[str] = []
     style: dict[str, dict[str, Any]] = {}
     role_instances: dict[str, list[dict[str, Any]]] = {}
     frame_shapes: list[dict[str, Any]] = []
@@ -385,7 +510,9 @@ def extract_style(deck_path: str | Path, slide_map: dict[str, str]) -> tuple[dic
             record["part"] = part
             record["style"] = _shape_style(record, warnings)
             role_instances.setdefault(f"{part}.{role}", []).append(record)
-            if part not in {"cover", "toc"}:
+            if record.get("position_inferred_image"):
+                position_inferred_images.append(record["name"])
+            if part not in {"cover", "toc"} and role in FRAME_ROLES:
                 geom = record["geom"]
                 slide_width = _cm(presentation.slide_width)
                 slide_height = _cm(presentation.slide_height)
@@ -423,6 +550,8 @@ def extract_style(deck_path: str | Path, slide_map: dict[str, str]) -> tuple[dic
             report.append(f"  {part}: " + ", ".join(counts))
     report.append("未割り当て図形:")
     report.extend(f"  {item}" for item in unassigned) if unassigned else report.append("  なし")
+    report.append("位置推定で image に割り当て:")
+    report.extend(f"  {name}" for name in position_inferred_images) if position_inferred_images else report.append("  なし")
     report.append("警告:")
     unique_warnings = list(dict.fromkeys(warnings))
     report.extend(f"  {item}" for item in unique_warnings) if unique_warnings else report.append("  なし")
