@@ -1,5 +1,55 @@
 # TASKS
 
+## M6a: スタイル抽出と読み込み
+
+- **状態**：実装・自動検証済み（`codex/m6a-style-extract`）。
+- **範囲**：見本 PPTX とスライド対応表から CSS 風スタイルを抽出し、決定的に読み書きする。`slidegen template extract`、`docs/M6_STYLE.md`、単体テストを追加する。生成器（M6b）、QMD フェンス文法、往復対応（M6c）、VS Code 拡張は対象外。
+- **制約**：`slidegen render`、docx、同期基盤・プロトコルを維持する。実見本デッキをコミットしない。
+- **検証**：`tests/test_m6_style.py`、`tests/test_m6_extract.py`、既存を含む `npm test`、Python compile、CLI help、`git diff --check`。件数・skip と理由を記録する。
+
+### M6a 実デッキ照合後の修正要件
+
+- gap は同一スライド上の `card` / `bar` インスタンス間だけで計算する。同じ行・列は y/x の差 0.5cm 以内、隣接ペアのみを使い、負値は除外する。値が丸め後に異なる場合は最小値と警告を出す。
+- `cover` / `toc` 以外では全プレースホルダをロール推定から除外する。テキストロールも全インスタンスを集約し、全ロール共通の代表は y 最小、同点なら x 最小とする。
+- frame は `cover` / `toc` 以外のパーツ型スライドにある、ロール割当済みかつスライド内に完全に収まる図形から算出する。範囲外の割当図形名をレポートする。
+- band は塗りまたは枠線があり、スライド幅の半分を超える四角形のうち最大面積を選ぶ。
+- cols3h のバー内画像を含む画像ロール集約を回帰テストで確認する。
+
+### M6a 実デッキ照合後の修正記録（2026-12-09）
+
+- **検証**：M6a 集中テスト 18/18 PASS。`npm test` は Python 138件中74 PASS・64 skip、VS Code extension 23/23 PASS。64 skip は `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)` によるもので、Dev Container の実レンダー統合は未実施。
+- **補助確認**：Python compile、CLI help、`git diff --check` PASS。
+- **独立レビュー**：PASS。隣接ペアの許容差判定、同一ロール画像集約、実見本のgap/frame値を確認した。タイトル・本文プレースホルダ除外とcoverタイトル例外もテスト済み。
+
+### M6a 抽出修正2（2026-12-09）
+
+- テキストロールは、名前 `<part>.<role>`、文言マーカー（「タイトル」または大文字小文字を区別しない `title`、次に「文章」「内容」）、位置推定の順で決める。
+- `card` / `bar` の矩形内に中心がある未割当テキストは枠ごとに y 順で集め、最上部を `title`、残りを `body` とする。`band` 内の未割当テキストは `text`、`compare` は divider の左右端とスライド端で確定した列範囲内かつ対応見出しより下の未割当テキストを `body` とする。divider で列範囲を確定できない場合は未割当として報告する。
+- frame は `card` / `bar` / `band` / `divider` / `underline` の割当済み図形だけから算出する。全てスライド内に完全に収まること。テキスト・画像ロールは frame に含めない。
+- 回帰テスト：`Title` マーカー、枠内テキストの上下順、compare 見出し下の本文、枠より広い本文が frame 余白に影響しないこと（実見本の期待値 left 0.62 / right 0.88 / top 1.85）。
+- `tests/test_m6_extract.py` と `npm test` を実行し、Python / extension の件数、skip と理由を記録する。VS Code 拡張コードは変更しない。
+- **実行記録**：M6a 集中テスト 18/18 PASS。`npm test` PASS — Python 142 total / 78 passed / 64 skipped、VS Code extension 23/23 PASS / 0 skipped。64 skip は実レンダー統合で Quarto、Bash、Pandoc が必要なため（suite skip marker: `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`）。Python compile、CLI help、`git diff --check` PASS。独立 Test / Review / Architecture PASS。
+- **制約**：比較スライドは既存 divider から左右列範囲を確定できる場合だけ位置による本文推定を行う。divider がない場合、列境界を確定できないテキストは未割当のままレポートする。
+
+### M6a 抽出修正3（2026-12-09）
+
+- 画像の位置推定対象は `cols3v` / `cols3h` / `compare` とする。`toc` はページ型で包含判定に使う枠や列がないため対象外とし、`toc.image` と明示された場合も含めて picture または画像塗りの図形だけを `image` に割り当てる。
+- `cols3v` / `cols3h` の `card` / `bar` 内で確定画像がなく、未割当・無文字の四角形または角丸四角形が枠内に完全に含まれる場合、位置推定で `image` に割り当てる。compare は確定済み divider の左右列範囲を使う。
+- 同じ枠／列に候補が複数ある場合は最も左、同位置なら最も上の1つだけを採用する。残りは未割当として報告し、推定で割り当てた図形名を「位置推定で image に割り当て」とレポートする。
+- 回帰テスト：cols3h のバー内無地四角形を画像として抽出し、同じ枠に picture 画像がある場合は四角形を推定しない。toc は通常名および明示名 `toc.image` の無文字四角形を割り当てず、実画像判定だけを使う。
+- `tests/test_m6_extract.py` と `npm test` を実行し、Python / extension の件数、skip と理由を記録する。VS Code 拡張コードは変更しない。
+- **実行記録**：`tests.test_m6_extract` 21/21 PASS。Python 3.12 の `python3` PATH shim 経由で `npm test` PASS — Python 145 total / 81 passed / 64 skipped、VS Code extension 23/23 PASS・0 skipped。64 skip は `real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)` によるもの。Python compile、CLI help、`git diff --check` PASS。
+- **Gate**：確定事項を反映。実装の位置推定対象は `cols3v` / `cols3h` / `compare` のみであり、`toc` はpictureまたは画像塗りでの判定に限定する。自動名と `toc.image` 明示名の無文字四角形が割り当てられない回帰テストを追加する。
+- **独立 gate**：Test PASS、Review PASS、Architecture PASS。
+- **未実施**：Dev Container が必要な実レンダー統合64件（skip理由：Quarto、Bash、Pandoc が必要）。`toc` 規則未確定による保留は本指示で解消。
+
+### M6a execution record
+
+- **変更**：`scripts/m6_style.py`、`scripts/m6_extract.py`、`slidegen template extract`、M6a docs and tests.
+- **検証**：M6a 集中テスト 9/9 PASS。WindowsApps の `python3.exe` が起動できないため、一時 PATH shim 経由の `npm test` は Python 129 total / 65 passed / 64 skipped、VS Code extension 23/23 PASS。skip は Quarto、Bash、Pandoc が必要な実レンダー統合テストで、Dev Container では未実行。
+- **独立 gate**：Test、Review、Architecture PASS。
+- **未実施**：Dev Container 上の実レンダー統合テスト。PowerPoint GUI は本タスクの必須確認外。
+
 ## M4: Docker Sync Engine（v3）
 
 T-401〜T-410 は v1 前提のため本タスクリストから削除した。履歴は Git と PR #20 を参照する。

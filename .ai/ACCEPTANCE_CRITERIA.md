@@ -1,5 +1,26 @@
 # ACCEPTANCE_CRITERIA
 
+## M6a: Style extraction and loading
+
+- **AC-M6A-01:** `scripts/m6_style.py` parses the specified CSS-like selectors/properties, ignores unknown selectors/properties, raises on malformed blocks/declarations, and writes only the allowed selectors/properties with stable selector/property order and specified rounding.
+- **AC-M6A-02:** `scripts/m6_extract.py` reads the slide map, skips unmapped slides, rejects unknown part names, excludes all placeholders from role inference except existing cover/toc placeholder extraction, classifies regular slide shapes in this order: named `<part>.<role>`, text markers (`タイトル` or case-insensitive `title` => title; `文章` or `内容` => body), positional text inference, then unassigned. Positional inference assigns text centered inside each card/bar to that frame, with the topmost text as title and remaining text as body; text centered inside band is `text`; compare text below a heading and within a column range bounded by slide edges and an inferred divider is body. If no divider establishes the compare column ranges, unresolved text remains unassigned. Positional image inference is limited to `cols3v`, `cols3h`, and `compare`. In `cols3v` / `cols3h`, a fully contained, unassigned, textless rectangle/rounded rectangle is inferred as `image` only when its card/bar has no confirmed image; compare uses divider-bounded columns with the same confirmed-image exclusion. One candidate per frame/column is selected leftmost then topmost; others remain unassigned, and inferred names are reported. `toc` has no positional image inference; even `toc.image` named shapes are assigned `image` only if they are a picture or have image fill. It aggregates matching text/image/frame instances, selects the topmost then leftmost representative, extracts supported geometry/style values, and reports role counts, unassigned shapes, warnings and theme-color omissions.
+- **AC-M6A-03:** Frame margins use only assigned `card`, `bar`, `band`, `divider`, and `underline` instances on mapped part slides other than cover/toc, and only when fully in-bounds; excluded shape names are reported. Card/bar gaps use adjacent nonnegative pairs from same-row or same-column instances only, with rounded-value disagreement reported and the minimum selected. Fill-only wide band rectangles and images contained by cols3h bars are recognized. The representative deck frame margins are left 0.62cm, right 0.88cm, and top 1.85cm to two decimal places, unaffected by a wide overflowing body textbox.
+- **AC-M6A-04:** `slidegen template extract <deck.pptx> --map <map.json> --out <style.css>` forwards arguments to the Python extractor and propagates its exit status.
+- **AC-M6A-05:** `docs/M6_STYLE.md` and this task record describe the delivered format and workflow. Synthetic PPTX and style unit tests cover the required cases; `npm test` passes without changing the VS Code extension.
+
+#### M6a image-placeholder position inference (2026-12-09)
+
+- **AC-M6A-02 / AC-M6A-03:** PASS — positional image inference is limited to `cols3v`, `cols3h`, and `compare`; `toc` is excluded and accepts images only through picture or image-fill classification, including when a non-image shape is named `toc.image`. Synthetic tests cover cols3h inference, confirmed-picture precedence, reporting, and rejection of blank rectangles on `toc`.
+- **Verification:** focused extractor tests 21/21 PASS. `npm test` PASS — Python 145 total / 81 passed / 64 skipped; VS Code extension 23/23 passed / 0 skipped. The 64 skips require Quarto, Bash, and Pandoc (`real render integration requires Quarto, Bash, and Pandoc (run in Dev Container)`); real-render integrations were not run in this environment. TypeScript compilation PASS.
+- **Independent gates:** Previous unresolved review findings are superseded by the management clarification; final independent gate results are recorded in the current M6a task entry.
+
+### M6a execution record
+
+- **AC-M6A-01 / 02 / 03:** PASS — style and synthetic-PPTX focused tests pass 9/9, including ordering/rounding, inference precedence, dimensions/gaps/frame, omitted theme colors, and reporting.
+- **AC-M6A-04:** PASS — CLI test confirms map/output forwarding and child exit-code propagation.
+- **AC-M6A-05:** PASS — docs and task/test plan updated. Shimmed Windows `npm test`: Python 129 total, 65 pass, 64 render-integration skips; extension 23/23. Skips require Quarto, Bash and Pandoc and were not run in the Dev Container.
+- **Independent gates:** Test, Review and Architecture PASS. `.ai/MILESTONE.md` and `docs/ROADMAP.md` retain their pre-existing M4 / PPTX-to-Word milestone descriptions; the supplied task specification governed M6a scope.
+
 ## Purpose and format
 
 Acceptance criteria define observable requirements before implementation. Keep IDs stable across follow-up revisions; add a new ID rather than reusing an old one.
