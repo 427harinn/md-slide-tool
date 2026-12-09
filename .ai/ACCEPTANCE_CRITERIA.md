@@ -8,6 +8,10 @@
   - Verification: M7 tests and a source-level import/call review, followed by the full available test suite.
 - **AC-124R-03:** The correction is committed and pushed to PR #48's existing branch, with a verified/unmet/next report and changed-file list posted on Issue #124 and its status set to `status:確認待ち`.
   - Verification: inspect branch head, PR head, Issue #124 comment, and labels.
+- **AC-124R-04:** When `ensure_cover_title` inserts a title, its run explicitly uses theme color `dk1`; an existing title is not changed. Subtitle behavior remains unchanged unless M7 inserts it through a white-color path.
+  - Verification: fixture PPTX checks the inserted title run's theme color and verifies pre-existing title text and color are preserved.
+- **AC-124R-05:** The postprocess integration succeeds without generating M6 pattern shapes, matching the M7 generation boundary. Direct M6 unit tests are unchanged.
+  - Verification: renamed integration test runs postprocess successfully and asserts the expected M6 pattern shape is absent.
 
 ## M6b: Pattern generation
 

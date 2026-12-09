@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from pptx import Presentation
+from pptx.enum.dml import MSO_THEME_COLOR
 
 
 TITLE_TYPES = {1, 3}  # TITLE and CENTER_TITLE
@@ -62,7 +63,14 @@ def _cover_slide(presentation):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _set_placeholder(slide, placeholder_type: int, text: Optional[str], label: str, warnings: List[str]) -> None:
+def _set_placeholder(
+    slide,
+    placeholder_type: int,
+    text: Optional[str],
+    label: str,
+    warnings: List[str],
+    explicit_dark_color: bool = False,
+) -> None:
     placeholders = [
         shape for shape in slide.shapes
         if _shape_placeholder_type(shape) == placeholder_type
@@ -77,6 +85,10 @@ def _set_placeholder(slide, placeholder_type: int, text: Optional[str], label: s
         warnings.append(f"表紙{label}を取得できず置けませんでした")
         return
     shape.text = text
+    if explicit_dark_color:
+        for paragraph in shape.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.color.theme_color = MSO_THEME_COLOR.DARK_1
 
 
 def ensure_cover_title(presentation, title: Optional[str], subtitle: Optional[str]) -> List[str]:
@@ -96,7 +108,14 @@ def ensure_cover_title(presentation, title: Optional[str], subtitle: Optional[st
     if not title_types:
         warnings.append("表紙タイトルプレースホルダーがありません")
     for placeholder_type in sorted(title_types):
-        _set_placeholder(slide, placeholder_type, title, "タイトル", warnings)
+        _set_placeholder(
+            slide,
+            placeholder_type,
+            title,
+            "タイトル",
+            warnings,
+            explicit_dark_color=True,
+        )
     _set_placeholder(slide, SUBTITLE_TYPE, subtitle, "サブタイトル", warnings)
     return warnings
 

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from pptx import Presentation
+from pptx.dml.color import MSO_THEME_COLOR
 from pptx.util import Cm
 
 
@@ -47,6 +48,22 @@ class M7CoverTests(unittest.TestCase):
             subtitle = next(shape for shape in rendered.slides[0].shapes if shape.is_placeholder and int(shape.placeholder_format.type) == 4)
         self.assertEqual(title.text, "Document title")
         self.assertEqual(subtitle.text, "Document subtitle")
+        title_run = title.text_frame.paragraphs[0].runs[0]
+        self.assertEqual(title_run.font.color.theme_color, MSO_THEME_COLOR.DARK_1)
+        self.assertEqual(warnings, [])
+
+    def test_existing_cover_title_is_not_recolored(self):
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[0])
+        title = next(shape for shape in slide.shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3))
+        title.text = "Existing title"
+        title_run = title.text_frame.paragraphs[0].runs[0]
+        title_run.font.color.theme_color = MSO_THEME_COLOR.BACKGROUND_1
+
+        warnings = m7_generate.ensure_cover_title(presentation, "Replacement", "Subtitle")
+
+        self.assertEqual(title.text, "Existing title")
+        self.assertEqual(title_run.font.color.theme_color, MSO_THEME_COLOR.BACKGROUND_1)
         self.assertEqual(warnings, [])
 
     def test_existing_cover_text_is_preserved_and_missing_source_warns(self):
