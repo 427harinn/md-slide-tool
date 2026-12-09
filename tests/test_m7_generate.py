@@ -9,6 +9,7 @@ from unittest.mock import patch
 from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import MSO_THEME_COLOR
+from pptx.dml.color import RGBColor
 from pptx.util import Cm
 
 
@@ -59,11 +60,38 @@ class M7CoverTests(unittest.TestCase):
         title.text = "Existing title"
         title_run = title.text_frame.paragraphs[0].runs[0]
         title_run.font.color.theme_color = MSO_THEME_COLOR.BACKGROUND_1
+        rgb_run = title.text_frame.paragraphs[0].add_run()
+        rgb_run.text = " RGB"
+        rgb_run.font.color.rgb = RGBColor(12, 34, 56)
 
         warnings = m7_generate.ensure_cover_title(presentation, "Replacement", "Subtitle")
 
-        self.assertEqual(title.text, "Existing title")
+        self.assertEqual(title.text, "Existing title RGB")
         self.assertEqual(title_run.font.color.theme_color, MSO_THEME_COLOR.BACKGROUND_1)
+        self.assertEqual(rgb_run.font.color.rgb, RGBColor(12, 34, 56))
+        self.assertEqual(warnings, [])
+
+    def test_existing_cover_title_without_explicit_run_color_gets_dark_1(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx_path = root / "deck.pptx"
+            qmd_path = root / "deck.qmd"
+            presentation = Presentation()
+            slide = presentation.slides.add_slide(presentation.slide_layouts[0])
+            title = next(shape for shape in slide.shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3))
+            title.text = "Pandoc supplied title"
+            title_run = title.text_frame.paragraphs[0].runs[0]
+            self.assertIsNone(title_run.font.color.type)
+            presentation.save(str(pptx_path))
+            qmd_path.write_text("---\ntitle: Replacement\nsubtitle: Subtitle\n---\n", encoding="utf-8")
+
+            warnings = m7_generate.generate(pptx_path, qmd_path, root / "style.css")
+            rendered = Presentation(str(pptx_path))
+            title = next(shape for shape in rendered.slides[0].shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3))
+            title_run = title.text_frame.paragraphs[0].runs[0]
+
+        self.assertEqual(title.text, "Pandoc supplied title")
+        self.assertEqual(title_run.font.color.theme_color, MSO_THEME_COLOR.DARK_1)
         self.assertEqual(warnings, [])
 
     def test_existing_cover_text_is_preserved_and_missing_source_warns(self):

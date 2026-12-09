@@ -79,16 +79,20 @@ def _set_placeholder(
         warnings.append(f"表紙{label}プレースホルダーがありません")
         return
     shape = placeholders[0]
-    if getattr(shape, "has_text_frame", False) and shape.text.strip():
-        return
-    if not text:
-        warnings.append(f"表紙{label}を取得できず置けませんでした")
-        return
-    shape.text = text
+    has_text = getattr(shape, "has_text_frame", False) and shape.text.strip()
+    if not has_text:
+        if not text:
+            warnings.append(f"表紙{label}を取得できず置けませんでした")
+            return
+        shape.text = text
     if explicit_dark_color:
         for paragraph in shape.text_frame.paragraphs:
             for run in paragraph.runs:
-                run.font.color.theme_color = MSO_THEME_COLOR.DARK_1
+                # Preserve an intentional explicit color (including white),
+                # while replacing inherited theme color that can resolve to
+                # white on templates with a light cover background.
+                if run.font.color.type is None:
+                    run.font.color.theme_color = MSO_THEME_COLOR.DARK_1
 
 
 def ensure_cover_title(presentation, title: Optional[str], subtitle: Optional[str]) -> List[str]:
