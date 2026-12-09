@@ -1,9 +1,4 @@
-"""M7 generation entry point.
-
-This module owns post-render generation behavior while keeping the existing M6
-pattern generator unchanged. It preserves the three-argument postprocess call
-and discovers image references from the generated image manifest or QMD source.
-"""
+"""M7 generation entry point for post-render guarantees."""
 
 from __future__ import annotations
 
@@ -160,13 +155,13 @@ def generate(
     qmd_path: Path,
     style_path: Path,
 ) -> List[str]:
-    """Run the M6 patterns and M7 post-render guarantees; return warnings."""
-    from m6_generate import generate as generate_m6_patterns
-
+    """Apply M7 post-render guarantees and return warnings."""
     pptx_path = Path(pptx_path)
     qmd_path = Path(qmd_path)
     style_path = Path(style_path)
-    generate_m6_patterns(pptx_path, qmd_path, style_path)
+    # Keep the existing three-argument boundary for postprocess callers. M7
+    # owns its generation behavior and does not delegate pattern generation to M6.
+    del style_path
 
     presentation = Presentation(str(pptx_path))
     front = _front_matter(qmd_path)

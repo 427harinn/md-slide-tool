@@ -461,6 +461,17 @@ def valid_m3_layout(entry):
     return values[2] > 0 and values[3] > 0
 
 
+def is_degenerate_saved_layout(entry, slide_w: int, slide_h: int) -> bool:
+    """Return whether persisted M3 geometry is too small or beyond the slide."""
+    if not isinstance(entry, dict):
+        return False
+    values = [entry.get(key) for key in ("x", "y", "width", "height")]
+    if any(type(value) is not int for value in values):
+        return False
+    x, y, width, height = values
+    return width < 36000 or height < 36000 or x >= slide_w or y >= slide_h
+
+
 # ----------------------------
 # 候補矩形
 # ----------------------------
@@ -846,6 +857,11 @@ def add_images_to_slide(prs: Presentation, slide, slide_info: dict, base_dir: Pa
     occupied_rects = get_occupied_rects(slide, slide_w, slide_h)
     for image in target_images:
         saved = image.get("saved_layout")
+        if is_m3_assets and is_degenerate_saved_layout(saved, slide_w, slide_h):
+            # Old renders could persist a tiny point outside the slide. Treat
+            # that record as absent so the normal M3 default-area path repairs it.
+            image["saved_layout"] = None
+            saved = None
         if saved is not None:
             if (isinstance(saved, dict) and saved.get("slideId") == image["slide_id"] and
                     saved.get("elementId") == image["element_id"] and

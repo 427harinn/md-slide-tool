@@ -1,5 +1,12 @@
 # TEST_PLAN
 
+## Issue #124 correction round (2026-12-09)
+
+- Add a focused `add_images_to_slide` regression using saved layout values from the reported degenerate case (9525 × 9525 EMU and `x=12265152`) and verify the picture is regenerated at x=2.0 cm / y=3.8 cm with the existing 29.6 cm × 13.0 cm maximum area and preserved aspect ratio. Also cover the specified thresholds for either dimension below 36000 EMU and off-slide left/top values where the fixture setup permits.
+- Verify valid saved geometry still restores exactly and body text still limits default width to 14.8 cm.
+- Verify M7 generation has no M6 generator import or call; do not preserve M6 output to satisfy integration tests. Run focused M7 tests and full `npm test`; record the exact names/reasons for any integration regressions caused by removing M6 delegation.
+- Run Python compile and `git diff --check`; inspect the final diff independently. Push the correction to the existing `codex/m7-generate-slice1` PR #48 branch and verify Issue #124 comment/status updates.
+
 ## M6b pattern generation
 
 - Add `tests/test_m6_generate.py` using small handwritten style/QMD fixtures and python-pptx to verify grid 4/6 geometry and `cols` override, cols3v shape/image/text/font output, flowv arrows, compare divider/headings, automatic band and `band=false`, proportional vertical stacking, and required shape names.

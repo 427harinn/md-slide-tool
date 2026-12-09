@@ -39,7 +39,7 @@ class M7CoverTests(unittest.TestCase):
             presentation.save(str(pptx_path))
             qmd_path.write_text("---\ntitle: Document title\nsubtitle: Document subtitle\n---\n", encoding="utf-8")
 
-            with patch("m6_generate.generate"):
+            with patch("m6_generate.generate", side_effect=AssertionError("M7 must not invoke M6 generation")):
                 warnings = m7_generate.generate(pptx_path, qmd_path, root / "style.css")
 
             rendered = Presentation(str(pptx_path))
@@ -165,6 +165,29 @@ class M7ImagePlacementTests(unittest.TestCase):
                          (saved["x"], saved["y"], saved["width"], saved["height"]))
         self.assertEqual((default["x"], default["y"]), (int(Cm(2)), int(Cm(3.8))))
 
+    def test_degenerate_saved_geometry_uses_default_area(self):
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        # Reproduce assets recorded by an earlier render: a 0.03 cm point past
+        # the right edge. It is present in assets but is not usable geometry.
+        saved = {
+            "slideId": "slide-1", "elementId": "image-1", "type": "image",
+            "x": 12265152, "y": int(Cm(1.85)), "width": 9525, "height": 9525,
+        }
+        slide_info = {"slide_id": "slide-1", "images": [
+            {"path": "wide.png", "element_id": "image-1"},
+        ]}
+
+        layout = postprocess.add_images_to_slide(
+            presentation, slide, slide_info, self.root,
+            {("slide-1", "image-1"): saved}, is_m3_assets=True,
+        )[0]
+
+        self.assertEqual((layout["x"], layout["y"]), (int(Cm(2)), int(Cm(3.8))))
+        self.assertLessEqual(layout["width"], int(Cm(29.6)))
+        self.assertLessEqual(layout["height"], int(Cm(13.0)))
+        self.assertAlmostEqual(layout["width"] / layout["height"], 2.0, places=2)
+
 
 class M7WarningTests(unittest.TestCase):
     def test_missing_qmd_image_warns_without_failing_postprocess(self):
@@ -182,7 +205,7 @@ class M7WarningTests(unittest.TestCase):
                 "slide_id": "slide-1", "title": "", "images": [{"path": "missing.png", "element_id": "image-1"}]
             }]), encoding="utf-8")
 
-            with patch("m6_generate.generate"), patch("sys.argv", [
+            with patch("m6_generate.generate", side_effect=AssertionError("M7 must not invoke M6 generation")), patch("sys.argv", [
                 "postprocess-pptx.py", "--pptx", str(pptx_path), "--images-json", str(images_json), "--qmd", str(qmd_path)
             ]), patch("builtins.print") as mocked_print:
                 exit_code = postprocess.main()

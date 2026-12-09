@@ -1,5 +1,14 @@
 # ACCEPTANCE_CRITERIA
 
+## Issue #124 correction round (2026-12-09)
+
+- **AC-124R-01:** A saved image layout with `width < 36000` EMU, `height < 36000` EMU, `left >= slide width`, or `top >= slide height` is treated as missing geometry and receives the existing default body-area placement, preserving aspect ratio. Valid saved geometry remains unchanged.
+  - Verification: unit test sends a degenerate saved layout through the image placement path and asserts body-area coordinates and bounds.
+- **AC-124R-02:** `m7_generate.generate` does not import or call M6 pattern generation. M6 modules remain unchanged; any existing integration tests that depended on M6 generation through M7 are reported by exact test name and reason.
+  - Verification: M7 tests and a source-level import/call review, followed by the full available test suite.
+- **AC-124R-03:** The correction is committed and pushed to PR #48's existing branch, with a verified/unmet/next report and changed-file list posted on Issue #124 and its status set to `status:確認待ち`.
+  - Verification: inspect branch head, PR head, Issue #124 comment, and labels.
+
 ## M6b: Pattern generation
 
 - **AC-M6B-01:** Supported QMD pattern divs parse per the specified syntax and render as native PowerPoint shapes; unknown or unusable pattern divs produce slide/part warnings and remain ordinary QMD content.
