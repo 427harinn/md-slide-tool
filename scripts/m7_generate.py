@@ -236,11 +236,14 @@ def _textbox(slide, x: float, y: float, w: float, h: float, text: str = ""):
     return shape
 
 
-def _estimate_overflow(text: str, width_cm: float, height_cm: float, font_pt: float) -> bool:
+def _estimate_text_height(text: str, width_cm: float, font_pt: float) -> float:
     chars_per_line = max(1, int(width_cm * 28.35 / (font_pt * 0.95)))
     line_count = sum(max(1, math.ceil(len(line) / chars_per_line)) for line in text.splitlines() or [""])
-    expected_height = line_count * font_pt * 1.25 / 28.35 + 0.24
-    return expected_height > height_cm
+    return line_count * font_pt * 1.25 / 28.35 + 0.24
+
+
+def _estimate_overflow(text: str, width_cm: float, height_cm: float, font_pt: float) -> bool:
+    return _estimate_text_height(text, width_cm, font_pt) > height_cm
 
 
 def _warn(warnings: List[str], slide_no: int, kind: str, message: str) -> None:
@@ -299,8 +302,14 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
     start_y = BODY_Y
     if kind == "flowv":
         n = len(items)
-        gap = 0.35
-        card_h = 2.2 if n <= 5 else max(0.25, min(2.2, (BODY_H - gap * (n - 1)) / n))
+        if n >= 6:
+            gap = 0.5
+            card_h = max(0.25, (BODY_H - gap * (n - 1)) / n)
+            if card_h < 1.2:
+                _warn(warnings, slide_no, kind, "カード高さが下限を下回ります")
+        else:
+            card_h = 2.2
+            gap = min(1.2, max(0.5, (BODY_H - n * card_h) / (n - 1))) if n > 1 else 0
         total = n * card_h + gap * (n - 1)
         top = BODY_Y + max(0, (BODY_H - total) / 2)
         for i, (label, body) in enumerate(items):
@@ -315,14 +324,15 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
             run = p.add_run(); run.text = body; _font(run, 17)
             shapes.append(box)
             if i < n - 1:
-                arrow = slide.shapes.add_shape(MSO_SHAPE.DOWN_ARROW, Cm(BODY_X + (BODY_W - 1.2) / 2), Cm(y + card_h), Cm(1.2), Cm(0.35))
+                arrow = slide.shapes.add_shape(MSO_SHAPE.DOWN_ARROW, Cm(BODY_X + (BODY_W - 2.0) / 2), Cm(y + card_h), Cm(2.0), Cm(gap))
                 arrow.fill.solid(); arrow.fill.fore_color.rgb = accent; arrow.line.fill.background(); shapes.append(arrow)
             if _estimate_overflow(f"{label} {body}", BODY_W - 0.4, card_h - 0.1, 20 if label else 17):
                 _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "flowh":
-        n = len(items); gap = 0.85
-        card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0, n - 1)) / max(1, n))
-        card_h = 4.2
+        n = len(items); gap = 1.2
+        card_w = max(1.0, (BODY_W - gap * max(0, n - 1)) / max(1, n))
+        card_h = 7.2
+        start_y = BODY_Y + (BODY_H - card_h) / 2
         for i, (label, body) in enumerate(items):
             x = BODY_X + i * (card_w + gap)
             card = _rounded_card(slide, x, start_y, card_w, card_h, accent); shapes.append(card)
@@ -334,7 +344,7 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
                 for run in p2.runs: _font(run, 17)
             shapes.append(box)
             if i < n - 1:
-                arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, Cm(x + card_w + (gap - .8) / 2), Cm(start_y + (card_h - 1.2) / 2), Cm(.8), Cm(1.2))
+                arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, Cm(x + card_w + (gap - 1.0) / 2), Cm(start_y + (card_h - 1.8) / 2), Cm(1.0), Cm(1.8))
                 arrow.fill.solid(); arrow.fill.fore_color.rgb = accent; arrow.line.fill.background(); shapes.append(arrow)
             if _estimate_overflow(f"{label}\n{body}", card_w - .3, card_h - .24, 20): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "grid":
@@ -351,6 +361,8 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
             card = _rounded_card(slide, x, y, card_w, card_h, accent); shapes.append(card)
             box = _textbox(slide, x + .25, y + .25, card_w - .5, card_h - .5); box.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
             p = box.text_frame.paragraphs[0]; p.text = label or body
+            if label:
+                p.alignment = PP_ALIGN.CENTER
             for run in p.runs: _font(run, 17)
             if label:
                 p2 = box.text_frame.add_paragraph(); p2.alignment = PP_ALIGN.CENTER; p2.text = body
@@ -358,10 +370,11 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
             shapes.append(box)
             if _estimate_overflow(f"{label}\n{body}", card_w - .5, card_h - .5, 34): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "cols3h":
-        n = len(items); gap = .85; card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0,n-1))/max(1,n)); card_h = 6.0
+        n = len(items); gap = .85; card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0,n-1))/max(1,n)); card_h = 9.0
         for i, (label, body) in enumerate(items):
-            x = BODY_X + i * (card_w + gap); card = _rounded_card(slide, x, BODY_Y, card_w, card_h, accent); shapes.append(card)
-            box = _textbox(slide, x + .2, BODY_Y + .15, card_w - .4, card_h - .3)
+            y = BODY_Y + (BODY_H - card_h) / 2
+            x = BODY_X + i * (card_w + gap); card = _rounded_card(slide, x, y, card_w, card_h, accent); shapes.append(card)
+            box = _textbox(slide, x + .2, y + .15, card_w - .4, card_h - .3)
             p = box.text_frame.paragraphs[0]; p.text = label or body
             for run in p.runs: _font(run, 22, True)
             if label:
@@ -370,10 +383,13 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
             shapes.append(box)
             if _estimate_overflow(f"{label}\n{body}", card_w - .4, card_h - .3, 22): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "cols3v":
-        pitch, row_h = 3.9, 3.0
+        pitch = BODY_H / len(items)
+        row_h = max(2.0, pitch - 0.9)
         for i, (label, body) in enumerate(items):
-            y = BODY_Y + i * pitch
+            y = BODY_Y + i * pitch + (pitch - row_h) / 2
             left = _textbox(slide, BODY_X, y, 7.8, row_h, label); right = _textbox(slide, BODY_X + 7.8, y, 21.2, row_h, body)
+            left.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            right.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
             for p in left.text_frame.paragraphs:
                 for run in p.runs: _font(run, 20, True)
             for p in right.text_frame.paragraphs:
@@ -409,7 +425,7 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
             shapes.append(box)
             content_height = min(BODY_H - 1.3, max(.8, len(bullet_lines) * .75))
             bullet_text = "\n".join(bullet_lines)
-            if _estimate_overflow(bullet_text, 13.85, content_height, 17):
+            if _estimate_text_height(bullet_text, 13.85, 17) > BODY_H - 1.3:
                 _warn(warnings, slide_no, kind,
                       f"カード内テキストが高さを超える見込みです ({len(bullet_text)}文字)")
             content = _textbox(slide, x + .1, BODY_Y + 1.2, 13.85, content_height)
@@ -658,7 +674,8 @@ def generate(
             has_image = any(shape.shape_type == MSO_SHAPE_TYPE.PICTURE for shape in slide.shapes)
             if content_height < BODY_H * 0.4 and not has_image:
                 names = ", ".join(block["kind"] for block in slide_blocks)
-                _warn(warnings, slide_index + 1, names, "描画範囲が本文エリアの40%未満で、大きな空白域があります")
+                _warn(warnings, slide_index + 1, names,
+                      "描画範囲が本文エリアの40%未満で、大きな空白域があります。この空白は画像スロットの配置候補です")
     # Placeholder and generated drawings are persisted together.
     presentation.save(str(pptx_path))
 

@@ -12,6 +12,7 @@ from pptx import Presentation
 from pptx.dml.color import MSO_THEME_COLOR
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Cm, Pt
 
 
@@ -251,7 +252,7 @@ class M7BlockRenderingTests(unittest.TestCase):
         warnings = []
         shapes = m7_generate._draw_block(self.slide, block, self.accent, warnings, 2)
         cards = [s for s in shapes if s.shape_type == 1 and s.width == int(Cm(29.6))]
-        arrows = [s for s in shapes if s.shape_type == 1 and s.width == int(Cm(1.2))]
+        arrows = [s for s in shapes if s.shape_type == 1 and s.width == int(Cm(2.0))]
         self.assertEqual(len(cards), 5)
         self.assertEqual((cards[0].left, cards[0].width, cards[0].height), (int(Cm(2)), int(Cm(29.6)), int(Cm(2.2))))
         self.assertEqual(cards[0].fill.fore_color.rgb, RGBColor(255, 255, 255))
@@ -259,37 +260,83 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.assertEqual(cards[0].line.width, Pt(2.25))
         self.assertAlmostEqual(cards[0].adjustments[0], 0.08, places=2)
         self.assertEqual(len(arrows), 4)
-        self.assertEqual((arrows[0].left, arrows[0].width, arrows[0].height), (int(Cm(16.2)), int(Cm(1.2)), int(Cm(.35))))
+        self.assertEqual((arrows[0].left, arrows[0].width, arrows[0].height), (int(Cm(15.8)), int(Cm(2.0)), int(Cm(.5))))
         label_run = shapes[1].text_frame.paragraphs[0].runs[0]
         self.assertEqual((label_run.text, label_run.font.size.pt, label_run.font.bold), ("L0  ", 20, True))
         self.assertEqual(warnings, [])
 
-    def test_flowv_more_than_five_items_shrinks_without_dropping_content(self):
+    def test_flowv_one_item_is_centered_without_an_arrow(self):
+        warnings = []
+        shapes = m7_generate._draw_block(
+            self.slide, {"kind": "flowv", "content": ["- One | body"]}, self.accent, warnings, 2
+        )
+        cards = [shape for shape in shapes if shape.shape_type == 1 and shape.width == int(Cm(29.6))]
+        self.assertEqual(len(cards), 1)
+        self.assertAlmostEqual(cards[0].top / 360000, 9.2, places=3)
+        self.assertEqual(cards[0].height, int(Cm(2.2)))
+        self.assertEqual(len([shape for shape in shapes if shape.shape_type == 1
+                              and shape.auto_shape_type == MSO_SHAPE.DOWN_ARROW]), 0)
+        self.assertEqual(warnings, [])
+
+    def test_flowv_six_items_use_fixed_gap_and_preserve_all_cards(self):
         block = {"kind": "flowv", "content": [f"- L{i} | body" for i in range(6)]}
         warnings = []
         shapes = m7_generate._draw_block(self.slide, block, self.accent, warnings, 2)
         cards = [s for s in shapes if s.shape_type == 1 and s.width == int(Cm(29.6))]
+        arrows = [s for s in shapes if s.shape_type == 1 and s.auto_shape_type == MSO_SHAPE.DOWN_ARROW]
         self.assertEqual(len(cards), 6)
-        self.assertLess(cards[0].height, int(Cm(2.2)))
+        self.assertEqual(cards[0].height, int(Cm(1.75)))
+        self.assertEqual(len(arrows), 5)
+        self.assertTrue(all(arrow.height == int(Cm(.5)) and arrow.width == int(Cm(2.0)) for arrow in arrows))
         self.assertLessEqual(cards[-1].top + cards[-1].height, int(Cm(16.8)))
+        self.assertFalse(any("カード高さが下限" in warning for warning in warnings))
+
+    def test_flowv_warns_below_minimum_card_height_without_dropping_content(self):
+        block = {"kind": "flowv", "content": [f"- L{i} | body" for i in range(8)]}
+        warnings = []
+        shapes = m7_generate._draw_block(self.slide, block, self.accent, warnings, 2)
+        cards = [shape for shape in shapes if shape.shape_type == 1 and shape.width == int(Cm(29.6))]
+        self.assertEqual(len(cards), 8)
+        self.assertAlmostEqual(cards[0].height / 360000, (13.0 - .5 * 7) / 8, places=3)
+        self.assertTrue(any("カード高さが下限を下回ります" in warning for warning in warnings))
+
+    def test_flowv_27_and_30_items_clamp_card_height_warn_and_keep_all_shapes(self):
+        for count in (27, 30):
+            with self.subTest(count=count):
+                block = {"kind": "flowv", "content": [f"- L{i} | body {i}" for i in range(count)]}
+                warnings = []
+                shapes = m7_generate._draw_block(self.slide, block, self.accent, warnings, 2)
+                cards = [shape for shape in shapes if shape.shape_type == 1 and shape.width == int(Cm(29.6))]
+                text_boxes = [shape for shape in shapes if getattr(shape, "has_text_frame", False)
+                              and shape.text.strip()]
+                arrows = [shape for shape in shapes if shape.shape_type == 1
+                          and shape.auto_shape_type == MSO_SHAPE.DOWN_ARROW]
+                self.assertEqual(len(cards), count)
+                self.assertEqual(len(text_boxes), count)
+                self.assertEqual(len(arrows), count - 1)
+                self.assertTrue(all(card.height == int(Cm(0.25)) for card in cards))
+                self.assertTrue(all(f"L{i}  body {i}" in box.text for i, box in enumerate(text_boxes)))
+                self.assertTrue(any("カード高さが下限を下回ります" in warning for warning in warnings))
 
     def test_flowh_three_item_geometry_and_arrow(self):
         block = {"kind": "flowh", "content": ["- A | a", "- B | b", "- C | c"]}
         shapes = m7_generate._draw_block(self.slide, block, self.accent, [], 1)
-        cards = [s for s in shapes if s.shape_type == 1 and s.height == int(Cm(4.2))]
-        arrows = [s for s in shapes if s.shape_type == 1 and s.width == int(Cm(.8))]
+        cards = [s for s in shapes if s.shape_type == 1 and s.height == int(Cm(7.2))]
+        arrows = [s for s in shapes if s.shape_type == 1 and s.auto_shape_type == MSO_SHAPE.RIGHT_ARROW]
         self.assertEqual(len(cards), 3)
-        self.assertEqual((cards[0].left, cards[0].width, cards[0].height), (int(Cm(2)), int(Cm(9.3)), int(Cm(4.2))))
-        self.assertLessEqual(abs(arrows[0].left - int(Cm(11.325))), 1)
-        self.assertEqual((arrows[0].top, arrows[0].width, arrows[0].height),
-                         (int(Cm(5.3)), int(Cm(.8)), int(Cm(1.2))))
+        self.assertEqual((cards[0].left, cards[0].width, cards[0].height),
+                         (int(Cm(2)), int(Cm((29.6 - 2.4) / 3)), int(Cm(7.2))))
+        self.assertAlmostEqual(cards[0].top / 360000, 6.7, places=3)
+        self.assertAlmostEqual(arrows[0].left / 360000, cards[0].left / 360000 + cards[0].width / 360000 + .1, places=3)
+        self.assertAlmostEqual(arrows[0].top / 360000, 9.4, places=3)
+        self.assertEqual((arrows[0].width, arrows[0].height), (int(Cm(1.0)), int(Cm(1.8))))
 
     def test_flowh_non_three_count_evenly_divides_width(self):
         block = {"kind": "flowh", "content": ["- A | a", "- B | b"]}
         shapes = m7_generate._draw_block(self.slide, block, self.accent, [], 1)
-        cards = [s for s in shapes if s.shape_type == 1 and s.height == int(Cm(4.2))]
-        self.assertEqual(cards[0].width, int(Cm((29.6 - .85) / 2)))
-        self.assertEqual(cards[1].left, int(Cm(2 + (29.6 - .85) / 2 + .85)))
+        cards = [s for s in shapes if s.shape_type == 1 and s.height == int(Cm(7.2))]
+        self.assertEqual(cards[0].width, int(Cm((29.6 - 1.2) / 2)))
+        self.assertAlmostEqual(cards[1].left / 360000, 2 + (29.6 - 1.2) / 2 + 1.2, places=3)
 
     def test_grid_two_columns_four_items_geometry(self):
         block = {"kind": "grid", "attrs": {"cols": "2"}, "content": [f"- K{i} | V{i}" for i in range(4)]}
@@ -301,6 +348,9 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.assertEqual(cards[1].left - cards[0].left, int(Cm(15.55)))
         self.assertEqual(cards[2].top - cards[0].top, int(Cm(7.1)))
         self.assertEqual(m7_generate._lighten(self.accent), RGBColor(236, 241, 246))
+        text_box = next(shape for shape in shapes if getattr(shape, "has_text_frame", False) and shape.text.startswith("K0"))
+        self.assertEqual(text_box.text_frame.paragraphs[0].alignment, PP_ALIGN.CENTER)
+        self.assertEqual(text_box.text_frame.paragraphs[1].alignment, PP_ALIGN.CENTER)
 
     def test_grid_defaults_to_two_columns(self):
         block = {"kind": "grid", "content": [f"- K{i} | V{i}" for i in range(4)]}
@@ -311,10 +361,10 @@ class M7BlockRenderingTests(unittest.TestCase):
     def test_cols3h_geometry(self):
         block = {"kind": "cols3h", "content": ["- A | alpha", "- B | beta", "- C | gamma"]}
         shapes = m7_generate._draw_block(self.slide, block, self.accent, [], 1)
-        cards = [s for s in shapes if s.shape_type == 1 and s.height == int(Cm(6.0))]
+        cards = [s for s in shapes if s.shape_type == 1 and s.height == int(Cm(9.0))]
         self.assertEqual(len(cards), 3)
         self.assertEqual((cards[0].left, cards[0].top, cards[0].width, cards[0].height),
-                         (int(Cm(2)), int(Cm(3.8)), int(Cm(9.3)), int(Cm(6))))
+                         (int(Cm(2)), int(Cm(5.8)), int(Cm(9.3)), int(Cm(9))))
         self.assertEqual(cards[2].left, int(Cm(22.3)))
 
     def test_cols3v_geometry_without_cards_or_rules(self):
@@ -322,10 +372,40 @@ class M7BlockRenderingTests(unittest.TestCase):
         shapes = m7_generate._draw_block(self.slide, block, self.accent, [], 1)
         self.assertEqual(len(shapes), 2)
         self.assertEqual((shapes[0].left, shapes[0].top, shapes[0].width, shapes[0].height),
-                         (int(Cm(2)), int(Cm(3.8)), int(Cm(7.8)), int(Cm(3))))
+                         (int(Cm(2)), int(Cm(4.25)), int(Cm(7.8)), int(Cm(12.1))))
         self.assertEqual((shapes[1].left, shapes[1].width), (int(Cm(9.8)), int(Cm(21.2))))
         self.assertEqual(shapes[0].text_frame.paragraphs[0].runs[0].font.size.pt, 20)
         self.assertEqual(shapes[1].text_frame.paragraphs[0].runs[0].font.size.pt, 17)
+        self.assertEqual(shapes[0].text_frame.vertical_anchor, MSO_ANCHOR.MIDDLE)
+        self.assertEqual(shapes[1].text_frame.vertical_anchor, MSO_ANCHOR.MIDDLE)
+
+    def test_cols3v_four_and_five_rows_are_centered_and_do_not_overlap(self):
+        for count, expected_pitch, expected_height in ((4, 3.25, 2.35), (5, 2.6, 2.0)):
+            slide = self.presentation.slides.add_slide(self.presentation.slide_layouts[6])
+            block = {"kind": "cols3v", "content": [f"- L{i} | B{i}" for i in range(count)]}
+            warnings = []
+            shapes = m7_generate._draw_block(slide, block, self.accent, warnings, 1)
+            self.assertEqual(len(shapes), count * 2)
+            for row in range(count):
+                left, right = shapes[row * 2:row * 2 + 2]
+                expected_y = 3.8 + row * expected_pitch + (expected_pitch - expected_height) / 2
+                self.assertAlmostEqual(left.top / 360000, expected_y, places=3)
+                self.assertAlmostEqual(left.height / 360000, expected_height, places=3)
+                self.assertEqual(left.text_frame.vertical_anchor, MSO_ANCHOR.MIDDLE)
+                self.assertEqual(right.text_frame.vertical_anchor, MSO_ANCHOR.MIDDLE)
+                for shape in (left, right):
+                    self.assertGreaterEqual(shape.top, int(Cm(3.8)))
+                    self.assertLessEqual(shape.top + shape.height, int(Cm(16.8)))
+            # Exclude containment (the two text frames are adjacent, never overlapping).
+            for index, first in enumerate(shapes):
+                for second in shapes[index + 1:]:
+                    self.assertFalse(
+                        first.left < second.left + second.width
+                        and first.left + first.width > second.left
+                        and first.top < second.top + second.height
+                        and first.top + first.height > second.top
+                    )
+            self.assertFalse(warnings)
 
     def test_compare_geometry_and_bullet_content(self):
         block = {"kind": "compare", "content": ["### Paper", "- Low cost", "### Digital", "- Easy search"]}
@@ -341,6 +421,26 @@ class M7BlockRenderingTests(unittest.TestCase):
         header_run = header_text.text_frame.paragraphs[0].runs[0]
         self.assertEqual((header_run.font.size.pt, header_run.font.bold, header_run.font.color.rgb),
                          (20, True, RGBColor(255, 255, 255)))
+
+    def test_compare_short_bullets_do_not_warn_and_large_content_does(self):
+        short = {"kind": "compare", "content": [
+            "### Left", "- first item ten", "- second item", "- third item",
+            "### Right", "- first item ten", "- second item", "- third item",
+        ]}
+        warnings = []
+        shapes = m7_generate._draw_block(self.slide, short, self.accent, warnings, 3)
+        self.assertFalse(any("compare" in warning and "超える見込み" in warning for warning in warnings))
+        content_boxes = [shape for shape in shapes if getattr(shape, "has_text_frame", False)
+                         and shape.text.startswith("• first item ten")]
+        self.assertEqual(len(content_boxes), 2)
+        self.assertTrue(all(shape.top >= int(Cm(3.8)) and shape.top + shape.height <= int(Cm(16.8))
+                            for shape in content_boxes))
+
+        long_bullets = ["- " + ("長い内容" * 16) for _ in range(80)]
+        overflow = {"kind": "compare", "content": ["### Left", *long_bullets, "### Right", "- B"]}
+        warnings = []
+        m7_generate._draw_block(self.slide, overflow, self.accent, warnings, 3)
+        self.assertTrue(any("compare" in warning and "カード内テキスト" in warning for warning in warnings))
 
     def test_band_fixed_bottom_geometry(self):
         block = {"kind": "band", "content": ["Conclusion"]}
@@ -411,13 +511,14 @@ class M7BlockRenderingTests(unittest.TestCase):
             pptx_path = root / "deck.pptx"
             qmd_path = root / "deck.qmd"
             style_path = root / "style.css"
-            style_path.write_text("frame { margin-left: 0cm; }\nflowh.card { w: 1cm; h: 1cm; }\n", encoding="utf-8")
-            qmd_path.write_text("## One\n::: {.flowh}\n- A | B\n:::\n", encoding="utf-8")
+            style_path.write_text("frame { margin-left: 0cm; }\nflowv.bar { w: 1cm; h: 1cm; }\n", encoding="utf-8")
+            qmd_path.write_text("## One\n::: {.flowv}\n- A | B\n:::\n", encoding="utf-8")
             presentation = Presentation()
             presentation.slides.add_slide(presentation.slide_layouts[6])
             presentation.save(str(pptx_path))
             warnings = m7_generate.generate(pptx_path, qmd_path, style_path)
-        self.assertTrue(any("本文エリアの40%未満" in warning for warning in warnings))
+        self.assertTrue(any("本文エリアの40%未満" in warning and "この空白は画像スロットの配置候補です" in warning
+                            for warning in warnings))
 
     def test_sparse_warning_is_suppressed_when_slide_has_image(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -427,8 +528,8 @@ class M7BlockRenderingTests(unittest.TestCase):
             pptx_path = root / "deck.pptx"
             qmd_path = root / "deck.qmd"
             style_path = root / "style.css"
-            style_path.write_text("frame { margin-left: 0cm; }\nflowh.card { w: 1cm; h: 1cm; }\n", encoding="utf-8")
-            qmd_path.write_text("## One\n::: {.flowh}\n- A | B\n:::\n", encoding="utf-8")
+            style_path.write_text("frame { margin-left: 0cm; }\nflowv.bar { w: 1cm; h: 1cm; }\n", encoding="utf-8")
+            qmd_path.write_text("## One\n::: {.flowv}\n- A | B\n:::\n", encoding="utf-8")
             presentation = Presentation()
             slide = presentation.slides.add_slide(presentation.slide_layouts[6])
             slide.shapes.add_picture(str(image), Cm(2), Cm(3.8), width=Cm(1), height=Cm(1))
@@ -445,7 +546,7 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.assertTrue(any("flowv" in warning and "カード内テキスト" in warning for warning in warnings))
         warnings.clear()
         m7_generate._draw_block(
-            self.slide, {"kind": "cols3v", "content": [f"- L{i} | B{i}" for i in range(5)]}, self.accent, warnings, 7
+            self.slide, {"kind": "cols3v", "content": [f"- L{i} | B{i}" for i in range(8)]}, self.accent, warnings, 7
         )
         self.assertTrue(any("スライド7・cols3v" in warning and "本文エリアを超過" in warning for warning in warnings))
 
