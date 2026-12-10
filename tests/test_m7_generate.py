@@ -516,7 +516,7 @@ class M7BlockRenderingTests(unittest.TestCase):
                             for shape in shapes))
 
     def test_size_auto_clamps_and_centers_flowh_cards(self):
-        short = {"kind": "flowh", "content": ["- A | brief", "- B | brief"]}
+        short = {"kind": "flowh", "attrs": {"size": "auto"}, "content": ["- A | brief", "- B | brief"]}
         shapes = m7_generate._draw_block(self.slide, short, self.accent, [], 1)
         cards = [shape for shape in shapes if shape.shape_type == 1 and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
         self.assertEqual(len(cards), 2)
@@ -524,13 +524,13 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.assertLess(cards[0].height, int(Cm(7.2)))
         self.assertAlmostEqual(cards[0].top / 360000,
                                m7_generate.BODY_Y + (m7_generate.BODY_H - cards[0].height / 360000) / 2, places=3)
-        long = {"kind": "flowh", "content": ["- A | " + "長文" * 150, "- B | brief"]}
+        long = {"kind": "flowh", "attrs": {"size": "auto"}, "content": ["- A | " + "長文" * 150, "- B | brief"]}
         long_shapes = m7_generate._draw_block(self.slide, long, self.accent, [], 1)
         long_cards = [shape for shape in long_shapes if shape.shape_type == 1 and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
         self.assertEqual(long_cards[0].height, int(Cm(7.2)))
 
     def test_size_auto_uses_rendered_font_for_body_only_items(self):
-        flowh = {"kind": "flowh", "content": ["- " + "body text " * 25, "- brief"]}
+        flowh = {"kind": "flowh", "attrs": {"size": "auto"}, "content": ["- " + "body text " * 25, "- brief"]}
         flowh_shapes = m7_generate._draw_block(self.slide, flowh, self.accent, [], 1)
         flowh_card = next(shape for shape in flowh_shapes if shape.shape_type == 1
                           and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE)
@@ -539,7 +539,8 @@ class M7BlockRenderingTests(unittest.TestCase):
             m7_generate._estimate_text_height("body text " * 25, flowh_width, 20) + .24))
         self.assertAlmostEqual(flowh_card.height / 360000, expected_flowh, places=3)
 
-        cols3h = {"kind": "cols3h", "content": ["- " + "body text " * 22, "- brief", "- brief"]}
+        cols3h = {"kind": "cols3h", "attrs": {"size": "auto"},
+                  "content": ["- " + "body text " * 22, "- brief", "- brief"]}
         cols_shapes = m7_generate._draw_block(self.slide, cols3h, self.accent, [], 1)
         cols_card = next(shape for shape in cols_shapes if shape.shape_type == 1
                          and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE)
@@ -561,11 +562,13 @@ class M7BlockRenderingTests(unittest.TestCase):
                 self.assertTrue(any("文字フローが本文エリアを超える見込み" in warning for warning in warnings))
 
     def test_size_auto_clamps_and_fill_preserves_cols3h_height(self):
-        short = {"kind": "cols3h", "content": ["- A | brief", "- B | brief", "- C | brief"]}
+        short = {"kind": "cols3h", "attrs": {"size": "auto"},
+                 "content": ["- A | brief", "- B | brief", "- C | brief"]}
         shapes = m7_generate._draw_block(self.slide, short, self.accent, [], 1)
         cards = [shape for shape in shapes if shape.shape_type == 1 and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
         self.assertTrue(all(int(Cm(4.2)) <= card.height < int(Cm(9.0)) for card in cards))
-        long = {"kind": "cols3h", "content": ["- A | " + "長文" * 200, "- B | brief", "- C | brief"]}
+        long = {"kind": "cols3h", "attrs": {"size": "auto"},
+                "content": ["- A | " + "長文" * 200, "- B | brief", "- C | brief"]}
         long_shapes = m7_generate._draw_block(self.slide, long, self.accent, [], 1)
         long_cards = [shape for shape in long_shapes if shape.shape_type == 1 and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
         self.assertTrue(all(card.height == int(Cm(9.0)) for card in long_cards))
@@ -573,6 +576,21 @@ class M7BlockRenderingTests(unittest.TestCase):
         fill_shapes = m7_generate._draw_block(self.slide, fill, self.accent, [], 1)
         fill_cards = [shape for shape in fill_shapes if shape.shape_type == 1 and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
         self.assertTrue(all(card.height == int(Cm(9.0)) for card in fill_cards))
+
+    def test_size_defaults_to_fill_for_flowh_and_cols3h(self):
+        cases = (
+            ("flowh", ["- A | brief", "- B | brief"], 7.2),
+            ("cols3h", ["- A | brief", "- B | brief", "- C | brief"], 9.0),
+        )
+        for kind, content, expected_height in cases:
+            with self.subTest(kind=kind):
+                shapes = m7_generate._draw_block(
+                    self.slide, {"kind": kind, "content": content}, self.accent, [], 1,
+                )
+                cards = [shape for shape in shapes if shape.shape_type == 1
+                         and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
+                self.assertTrue(cards)
+                self.assertTrue(all(card.height == int(Cm(expected_height)) for card in cards))
 
     def test_unsupported_size_warns_and_is_ignored(self):
         warnings = []

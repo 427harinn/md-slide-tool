@@ -475,7 +475,7 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
         variant = "cards"
     if "size" in attrs and kind not in {"flowh", "cols3h"}:
         _warn(warnings, slide_no, kind, "size は flowh / cols3h のみ対応です。指定を無視します")
-    size = attrs.get("size", "auto")
+    size = attrs.get("size", "fill")
     if kind in {"flowh", "cols3h"} and size not in {"auto", "fill"}:
         _warn(warnings, slide_no, kind, f"size={size} は未対応です。size=auto として描画します")
         size = "auto"
