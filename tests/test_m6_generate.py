@@ -476,7 +476,7 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
         generate(self.pptx, self.qmd, self.style)
         self.assertEqual(self.pptx.read_bytes(), before)
 
-    def test_postprocess_pipeline_invokes_pattern_generation(self):
+    def test_postprocess_pipeline_does_not_invoke_m6_pattern_generation(self):
         slide_id = "slide-00000000-0000-4000-8000-000000000001"
         document_id = "document-00000000-0000-4000-8000-000000000001"
         self.root.joinpath("deck.qmd").write_text(
@@ -491,7 +491,7 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
                         "--images-json", str(images), "--assets", str(assets), "--qmd", str(self.qmd)],
                        check=True, capture_output=True)
         processed = Presentation(str(self.pptx)).slides[0]
-        self.assertIn("ms6:grid:1:card", self.named(processed))
+        self.assertNotIn("ms6:grid:1:card", self.named(processed))
 
     def test_slidegen_new_copies_template_siblings(self):
         templates = Path("templates/pptx").resolve()

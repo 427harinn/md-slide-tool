@@ -221,6 +221,69 @@ def fit_size(orig_w: int, orig_h: int, max_w: int, max_h: int) -> Tuple[int, int
     return max(1, int(orig_w * scale)), max(1, int(orig_h * scale))
 
 
+def has_body_text(slide) -> bool:
+    """Return whether the slide has non-title text alongside the images."""
+    for shape in slide.shapes:
+        if not getattr(shape, "has_text_frame", False) or not (shape.text or "").strip():
+            continue
+        if getattr(shape, "is_placeholder", False):
+            try:
+                if int(shape.placeholder_format.type) in (1, 3, 4):
+                    continue
+            except (AttributeError, TypeError, ValueError):
+                pass
+        return True
+    return False
+
+
+def emit_m7_warnings(warnings: List[str]) -> None:
+    for warning in warnings:
+        print(f"M7-WARNING: {warning}")
+
+
+def add_default_images_to_slide(prs: Presentation, slide, images: List[dict], body_text: bool) -> List[dict]:
+    """Place unsaved QMD images in the specified body area, preserving ratio."""
+    if not images:
+        return []
+
+    # Default body area: x=2.0cm, y=3.8cm, w=29.6cm, h=13.0cm.
+    cm_to_emu = lambda value: int(round(value * 360000))
+    x0 = cm_to_emu(2.0)
+    y0 = cm_to_emu(3.8)
+    area_w = cm_to_emu(29.6)
+    area_h = cm_to_emu(13.0)
+    columns = 1 if len(images) == 1 else 2
+    rows = (len(images) + columns - 1) // columns
+    cell_w = area_w // columns
+    cell_h = area_h // rows
+    max_w = min(cell_w, cm_to_emu(14.8)) if body_text else cell_w
+    layouts = []
+
+    for index, image in enumerate(images):
+        row, column = divmod(index, columns)
+        cell_x = x0 + column * cell_w
+        cell_y = y0 + row * cell_h
+        caption_h = estimate_caption_box_height(image.get("caption", ""))
+        usable_h = max(1, cell_h - caption_h - cm_to_emu(0.05))
+        orig_w, orig_h = get_image_size_emu(image["resolved_path"])
+        pic_w, pic_h = fit_size(orig_w, orig_h, max_w, usable_h)
+        picture = slide.shapes.add_picture(
+            str(image["resolved_path"]), cell_x, cell_y, width=pic_w, height=pic_h
+        )
+        picture.name = image["element_id"]
+        layouts.append({
+            "slideId": image["slide_id"], "elementId": image["element_id"],
+            "type": "image", "path": image["raw_path"], "x": int(picture.left),
+            "y": int(picture.top), "width": int(picture.width), "height": int(picture.height),
+        })
+        if caption_h > 0:
+            add_caption_textbox(
+                slide, image["caption"], image["element_id"], cell_x,
+                cell_y + pic_h + cm_to_emu(0.04), cell_w, caption_h,
+            )
+    return layouts
+
+
 # ----------------------------
 # テキスト使用範囲の近似
 # ----------------------------
@@ -396,6 +459,17 @@ def valid_m3_layout(entry):
     if any(type(value) is not int or abs(value) > 10**12 for value in values):
         return False
     return values[2] > 0 and values[3] > 0
+
+
+def is_degenerate_saved_layout(entry, slide_w: int, slide_h: int) -> bool:
+    """Return whether persisted M3 geometry is too small or beyond the slide."""
+    if not isinstance(entry, dict):
+        return False
+    values = [entry.get(key) for key in ("x", "y", "width", "height")]
+    if any(type(value) is not int for value in values):
+        return False
+    x, y, width, height = values
+    return width < 36000 or height < 36000 or x >= slide_w or y >= slide_h
 
 
 # ----------------------------
@@ -783,6 +857,11 @@ def add_images_to_slide(prs: Presentation, slide, slide_info: dict, base_dir: Pa
     occupied_rects = get_occupied_rects(slide, slide_w, slide_h)
     for image in target_images:
         saved = image.get("saved_layout")
+        if is_m3_assets and is_degenerate_saved_layout(saved, slide_w, slide_h):
+            # Old renders could persist a tiny point outside the slide. Treat
+            # that record as absent so the normal M3 default-area path repairs it.
+            image["saved_layout"] = None
+            saved = None
         if saved is not None:
             if (isinstance(saved, dict) and saved.get("slideId") == image["slide_id"] and
                     saved.get("elementId") == image["element_id"] and
@@ -820,6 +899,13 @@ def add_images_to_slide(prs: Presentation, slide, slide_info: dict, base_dir: Pa
 
     if not auto_images:
         return layouts
+
+    unsaved_images = [image for image in auto_images if image.get("saved_layout") is None]
+    if is_m3_assets and unsaved_images:
+        layouts.extend(add_default_images_to_slide(prs, slide, unsaved_images, has_body_text(slide)))
+        auto_images = [image for image in auto_images if image.get("saved_layout") is not None]
+        if not auto_images:
+            return layouts
 
     body_info = find_body_shape(slide, slide_h)
     if body_info:
@@ -992,11 +1078,12 @@ def main() -> int:
             slide.name = f"mdst-title-{document_id.removeprefix('document-')}"
     prs.save(str(pptx_path))
     if args.qmd:
-        # M6 pattern shapes are added to the rendered deck after the existing
-        # image and M3 metadata postprocessing, using the deck-local style copy.
-        from m6_generate import generate as generate_m6_patterns
+        # M7 owns the post-render generation boundary and delegates existing M6
+        # pattern generation without changing its implementation.
+        from m7_generate import generate as generate_m7
         qmd_file = Path(args.qmd).resolve()
-        generate_m6_patterns(pptx_path, qmd_file, qmd_file.parent / "style.css")
+        warnings = generate_m7(pptx_path, qmd_file, qmd_file.parent / "style.css")
+        emit_m7_warnings(warnings)
         write_custom_properties(pptx_path, {
             "md-slide-tool.managed": "1",
             "md-slide-tool.format-version": "1",
