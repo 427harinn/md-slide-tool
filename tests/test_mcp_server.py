@@ -56,22 +56,42 @@ class McpServerUnitTests(unittest.TestCase):
             root = Path(directory)
             pptx = root / "deck.pptx"
             output = root / "images"
+            output.mkdir()
+            stale_japanese_image = output / "スライド1.PNG"
+            stale_japanese_image.write_bytes(b"stale")
+            (output / "slide-0001.png").write_bytes(b"stale")
             pid_path = root / ".powerpoint-pid"
+            exported = []
+
+            class Slide:
+                def __init__(self, index):
+                    self.index = index
+
+                def Export(self, destination, image_type, width, height):
+                    exported.append((destination, image_type, width, height))
+                    Path(destination).write_bytes(f"slide-{self.index}".encode())
+
+            class Slides:
+                Count = 3
+
+                @staticmethod
+                def Item(index):
+                    return Slide(index)
 
             class Presentation:
+                def __init__(self):
+                    self.Slides = Slides()
+
                 def Open(self, *_args, **_kwargs):
                     return self
-
-                def Export(self, destination, *_args):
-                    Path(destination).mkdir()
-                    (Path(destination) / "Slide1.PNG").write_bytes(b"png")
 
                 def Close(self):
                     pass
 
             class Application:
-                Visible = False
-                Presentations = Presentation()
+                def __init__(self):
+                    self.Visible = False
+                    self.Presentations = Presentation()
 
                 @property
                 def Hwnd(self):
@@ -84,7 +104,13 @@ class McpServerUnitTests(unittest.TestCase):
             with patch.object(sys, "argv", [str(EXPORT_PATH), str(pptx), str(output), str(pid_path)]):
                 self.assertEqual(exporter.main(), 0)
 
-            self.assertTrue((output / "slide-0001.png").is_file())
+            self.assertEqual(
+                [Path(item[0]).name for item in exported],
+                ["slide-0001.png", "slide-0002.png", "slide-0003.png"],
+            )
+            self.assertTrue(all(item[1:] == ("PNG", 1280, 720) for item in exported))
+            self.assertEqual((output / "slide-0001.png").read_bytes(), b"slide-1")
+            self.assertFalse(stale_japanese_image.exists())
             self.assertFalse(pid_path.exists())
 
     def test_template_catalog_includes_palette_outline_and_materials(self):

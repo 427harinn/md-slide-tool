@@ -31,18 +31,20 @@ def main() -> int:
     app = None
     presentation = None
     try:
+        output.mkdir(parents=True, exist_ok=True)
+        for path in output.iterdir():
+            if path.is_file() and path.suffix.lower() == ".png":
+                path.unlink()
+
         app = win32com.client.DispatchEx("PowerPoint.Application")
         pid = _powerpoint_pid(app)
         if pid is not None:
             pid_path.write_text(str(pid), encoding="ascii")
         app.Visible = True
         presentation = app.Presentations.Open(str(pptx), WithWindow=False, ReadOnly=True)
-        presentation.Export(str(output), "PNG", 1280, 720)
-        generated = sorted(output.glob("Slide*.PNG"), key=lambda path: path.name.lower())
-        if not generated:
-            generated = sorted(output.glob("slide*.png"), key=lambda path: path.name.lower())
-        for index, path in enumerate(generated, start=1):
-            path.replace(output / f"slide-{index:04d}.png")
+        for index in range(1, presentation.Slides.Count + 1):
+            destination = output / f"slide-{index:04d}.png"
+            presentation.Slides.Item(index).Export(str(destination), "PNG", 1280, 720)
         return 0
     finally:
         if presentation is not None:
