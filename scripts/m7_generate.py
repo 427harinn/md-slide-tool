@@ -20,9 +20,9 @@ from pptx.util import Cm, Pt
 
 TITLE_TYPES = {1, 3}  # TITLE and CENTER_TITLE
 SUBTITLE_TYPE = 4
-BODY_X, BODY_Y, BODY_W, BODY_H = 2.0, 3.8, 29.6, 13.0
+BODY_X, BODY_Y, BODY_W, BODY_H = 2.0, 2.4, 29.6, 14.6
 FONT_NAME = "Noto Sans JP"
-KNOWN_BLOCKS = {"flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"}
+KNOWN_BLOCKS = {"flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band", "slot"}
 PREPARE_REMOVED_BLOCKS = KNOWN_BLOCKS | {"triangle"}
 BLOCK_OPEN = re.compile(r"^\s*:::\s*\{(?P<attrs>[^{}]*)\}\s*$")
 CLASS_TOKEN = re.compile(r"\.([A-Za-z_][\w-]*)")
@@ -87,7 +87,7 @@ def _parse_qmd_blocks(qmd_path: Path, style_path: Path) -> List[dict]:
         attrs = _attrs(raw_attrs)
         # These are the only blocks prepare removes. Unknown/unusable divs stay
         # in the render QMD and remain Pandoc-owned.
-        if kind is None or not part_is_usable(style, kind):
+        if kind is None or (kind != "slot" and not part_is_usable(style, kind)):
             # Leave the whole retained div to Pandoc; never discover and draw
             # its nested Markdown as an independent M7 block.
             if opening and line.lstrip().startswith(":::"):
@@ -247,6 +247,134 @@ def _estimate_overflow(text: str, width_cm: float, height_cm: float, font_pt: fl
     return _estimate_text_height(text, width_cm, font_pt) > height_cm
 
 
+def _estimated_item_height(
+    label: str,
+    body: str,
+    width_cm: float,
+    label_pt: float,
+    body_pt: float,
+    single_pt: Optional[float] = None,
+) -> float:
+    text = f"{label}\n{body}" if label else body
+    font_pt = max(label_pt, body_pt) if label else (single_pt or body_pt)
+    return _estimate_text_height(text, width_cm, font_pt)
+
+
+def _text_variant_height(items, width_cm: float, label_pt: float, body_pt: float, sep: str) -> float:
+    height = sum(_estimated_item_height(label, body, width_cm, label_pt, body_pt)
+                 for label, body in items)
+    if sep and len(items) > 1:
+        height += sum(_estimate_text_height(sep, width_cm, body_pt) for _ in items[:-1])
+    return height
+
+
+def _draw_text_flowv(slide, items, accent: RGBColor, sep: str, warnings: List[str], slide_no: int):
+    estimated = _text_variant_height(items, BODY_W, 20, 17, sep)
+    if estimated > BODY_H:
+        _warn(warnings, slide_no, "flowv", "文字フローが本文エリアを超える見込みです")
+    top = BODY_Y + max(0, (BODY_H - estimated) / 2)
+    box = _textbox(slide, BODY_X, top, BODY_W, max(0.25, min(BODY_H, estimated)))
+    frame = box.text_frame
+    frame.clear()
+    frame.word_wrap = True
+    for index, (label, body) in enumerate(items):
+        if index and sep:
+            paragraph = frame.add_paragraph()
+            paragraph.text = sep
+            paragraph.alignment = PP_ALIGN.CENTER
+            for run in paragraph.runs:
+                _font(run, 17, color=accent)
+        paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        if label:
+            run = paragraph.add_run()
+            run.text = label
+            _font(run, 20, True, accent)
+            paragraph = frame.add_paragraph()
+        run = paragraph.add_run()
+        run.text = body
+        _font(run, 17)
+    return [box]
+
+
+def _draw_text_flowh(slide, items, accent: RGBColor, sep: str, warnings: List[str], slide_no: int):
+    n = len(items)
+    gap = 1.2
+    card_w = max(1.0, (BODY_W - gap * max(0, n - 1)) / max(1, n))
+    estimated = max((_estimated_item_height(label, body, card_w - .3, 20, 17)
+                     for label, body in items), default=0) + .24
+    group_h = min(BODY_H, max(0.25, estimated))
+    if estimated > BODY_H:
+        _warn(warnings, slide_no, "flowh", "文字フローが本文エリアを超える見込みです")
+    y = BODY_Y + max(0, (BODY_H - group_h) / 2)
+    shapes = []
+    for i, (label, body) in enumerate(items):
+        x = BODY_X + i * (card_w + gap)
+        box = _textbox(slide, x, y, card_w, group_h)
+        frame = box.text_frame
+        frame.clear()
+        if label:
+            paragraph = frame.paragraphs[0]
+            run = paragraph.add_run()
+            run.text = label
+            _font(run, 20, True, accent)
+            paragraph = frame.add_paragraph()
+        else:
+            paragraph = frame.paragraphs[0]
+        run = paragraph.add_run()
+        run.text = body
+        _font(run, 17)
+        shapes.append(box)
+        if i < n - 1 and sep:
+            separator = _textbox(slide, x + card_w, y, gap, group_h, sep)
+            separator.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            for paragraph in separator.text_frame.paragraphs:
+                paragraph.alignment = PP_ALIGN.CENTER
+                for run in paragraph.runs:
+                    _font(run, 17, color=accent)
+            shapes.append(separator)
+    return shapes
+
+
+def _draw_slot(slide, block: dict, accent: RGBColor, warnings: List[str], slide_no: int) -> List[Any]:
+    attrs = block.get("attrs", {})
+    name = attrs.get("name", "").strip()
+    try:
+        x, y, w, h = (float(attrs[key]) for key in ("x", "y", "w", "h"))
+        valid = all(math.isfinite(value) for value in (x, y, w, h)) and w > 0 and h > 0
+    except (KeyError, TypeError, ValueError):
+        valid = False
+    if not name or not valid:
+        _warn(warnings, slide_no, "slot", "name と数値の x/y/w/h が必要です。通常本文へフォールバックします")
+        return _draw_fallback(slide, block, warnings, slide_no)
+    slot = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(x), Cm(y), Cm(w), Cm(h))
+    slot.fill.solid()
+    slot.fill.fore_color.rgb = _lighten(accent)
+    slot.line.color.rgb = accent
+    slot.line.width = Pt(2.25)
+    try:
+        slot.adjustments[0] = 0.08
+    except (IndexError, ValueError):
+        pass
+    box = _textbox(slide, x + .15, y + .12, max(.1, w - .3), max(.1, h - .24))
+    box.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    box.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+    run = box.text_frame.paragraphs[0].add_run()
+    run.text = f"画像スロット：{name}"
+    _font(run, 17, True, accent)
+    for line in block.get("content", []):
+        if not line.strip():
+            continue
+        paragraph = box.text_frame.add_paragraph()
+        paragraph.text = line.strip()
+        paragraph.alignment = PP_ALIGN.CENTER
+        for run in paragraph.runs:
+            _font(run, 17)
+    shapes = [slot, box]
+    if x < 0 or y < 0 or x + w > 33.87 or y + h > 19.05:
+        _warn(warnings, slide_no, "slot", "指定範囲がスライド範囲（33.87 × 19.05cm）を超えています")
+    return shapes
+
+
 def _warn(warnings: List[str], slide_no: int, kind: str, message: str) -> None:
     warnings.append(f"スライド{slide_no}・{kind}: {message}")
 
@@ -285,6 +413,22 @@ def _block_content_text(block: dict) -> str:
 
 def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide_no: int) -> List[Any]:
     kind = block.get("kind", "unknown")
+    attrs = block.get("attrs", {})
+    variant = attrs.get("variant", "cards")
+    if variant not in {"cards", "text"}:
+        _warn(warnings, slide_no, kind, f"variant={variant} は未対応です。cards として描画します")
+        variant = "cards"
+    if variant == "text" and kind not in {"flowv", "flowh"}:
+        _warn(warnings, slide_no, kind, "variant=text は flowv / flowh のみ対応です。通常の描画を行います")
+        variant = "cards"
+    if "size" in attrs and kind not in {"flowh", "cols3h"}:
+        _warn(warnings, slide_no, kind, "size は flowh / cols3h のみ対応です。指定を無視します")
+    size = attrs.get("size", "auto")
+    if kind in {"flowh", "cols3h"} and size not in {"auto", "fill"}:
+        _warn(warnings, slide_no, kind, f"size={size} は未対応です。size=auto として描画します")
+        size = "auto"
+    if kind == "slot":
+        return _draw_slot(slide, block, accent, warnings, slide_no)
     items = _items(block)
     raw = _block_content_text(block)
     if kind not in KNOWN_BLOCKS:
@@ -299,15 +443,17 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
         return _draw_fallback(slide, block, warnings, slide_no)
 
     shapes = []
-    attrs = block.get("attrs", {})
     start_y = BODY_Y
     if kind == "flowv":
         n = len(items)
+        if variant == "text":
+            sep = attrs.get("sep", "↓")
+            return _draw_text_flowv(slide, items, accent, sep, warnings, slide_no)
         if n >= 6:
             gap = 0.5
             card_h = max(0.25, (BODY_H - gap * (n - 1)) / n)
             if card_h < 1.2:
-                _warn(warnings, slide_no, kind, "カード高さが下限を下回ります")
+                _warn(warnings, slide_no, kind, "カード高さが下限を下回ります。文字フロー（variant=text）が向いています")
         else:
             card_h = 2.2
             gap = min(1.2, max(0.5, (BODY_H - n * card_h) / (n - 1))) if n > 1 else 0
@@ -332,7 +478,11 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
     elif kind == "flowh":
         n = len(items); gap = 1.2
         card_w = max(1.0, (BODY_W - gap * max(0, n - 1)) / max(1, n))
-        card_h = 7.2
+        if variant == "text":
+            return _draw_text_flowh(slide, items, accent, attrs.get("sep", "→"), warnings, slide_no)
+        estimated = max((_estimated_item_height(label, body, card_w - .3, 20, 17, 20)
+                         for label, body in items), default=0) + .24
+        card_h = 7.2 if size == "fill" else min(7.2, max(3.4, estimated))
         start_y = BODY_Y + (BODY_H - card_h) / 2
         for i, (label, body) in enumerate(items):
             x = BODY_X + i * (card_w + gap)
@@ -371,7 +521,10 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
             shapes.append(box)
             if _estimate_overflow(f"{label}\n{body}", card_w - .5, card_h - .5, 34): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "cols3h":
-        n = len(items); gap = .85; card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0,n-1))/max(1,n)); card_h = 9.0
+        n = len(items); gap = .85; card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0,n-1))/max(1,n))
+        estimated = max((_estimated_item_height(label, body, card_w - .4, 22, 17, 22)
+                         for label, body in items), default=0) + .3
+        card_h = 9.0 if size == "fill" else min(9.0, max(4.2, estimated))
         for i, (label, body) in enumerate(items):
             y = BODY_Y + (BODY_H - card_h) / 2
             x = BODY_X + i * (card_w + gap); card = _rounded_card(slide, x, y, card_w, card_h, accent); shapes.append(card)
@@ -644,18 +797,33 @@ def generate(
                           + _block_content_text(block))
                 continue
             start_shape = len(slide.shapes)
-            block_bounds = []
+            block_shapes = []
             for block in slide_blocks:
                 shapes = _draw_block(slide, block, accent, warnings, slide_index + 1)
                 if shapes:
-                    block_bounds.append((block, min(s.left for s in shapes), min(s.top for s in shapes),
-                                         max(s.left + s.width for s in shapes), max(s.top + s.height for s in shapes)))
-            for band_block, left, top, right, bottom in block_bounds:
+                    block_shapes.append((block, shapes))
+            for slot_block, shapes in block_shapes:
+                if slot_block["kind"] != "slot" or not shapes:
+                    continue
+                slot = shapes[0]
+                for other, other_shapes in block_shapes:
+                    if other is slot_block:
+                        continue
+                    candidates = other_shapes[:1] if other["kind"] == "slot" else other_shapes
+                    if any(slot.left < shape.left + shape.width and slot.left + slot.width > shape.left
+                           and slot.top < shape.top + shape.height and slot.top + slot.height > shape.top
+                           for shape in candidates):
+                        _warn(warnings, slide_index + 1, "slot", f"slot が {other['kind']} の図形と重なります")
+            for band_block, band_shapes in block_shapes:
                 if band_block["kind"] != "band":
                     continue
-                for other, oleft, otop, oright, obottom in block_bounds:
+                left = min(s.left for s in band_shapes); top = min(s.top for s in band_shapes)
+                right = max(s.left + s.width for s in band_shapes); bottom = max(s.top + s.height for s in band_shapes)
+                for other, other_shapes in block_shapes:
                     if other is band_block:
                         continue
+                    oleft = min(s.left for s in other_shapes); otop = min(s.top for s in other_shapes)
+                    oright = max(s.left + s.width for s in other_shapes); obottom = max(s.top + s.height for s in other_shapes)
                     if left < oright and right > oleft and top < obottom and bottom > otop:
                         _warn(warnings, slide_index + 1, "band", f"band が {other['kind']} の描画と重なります")
             drawn_shapes = list(slide.shapes)[start_shape:]

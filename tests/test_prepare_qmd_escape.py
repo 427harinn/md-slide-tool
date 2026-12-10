@@ -37,6 +37,24 @@ class PrepareQmdEscapeTests(unittest.TestCase):
             self.assertNotIn("![caption]", rendered)
             self.assertNotIn("images/picture.png", rendered)
 
+    def test_slot_is_removed_even_when_style_does_not_define_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            qmd = root / "deck.qmd"
+            render_qmd = root / ".deck.render.qmd"
+            source = "## One\n::: {.slot name=\"diagram.png\" x=\"2\" y=\"3\" w=\"5\" h=\"4\"}\nDiagram description\n:::\n"
+            qmd.write_text(source, encoding="utf-8")
+
+            with patch.object(sys, "argv", [str(SCRIPT), "--input", str(qmd), "--output", str(render_qmd)]):
+                self.assertEqual(PREPARE.main(), 0)
+
+            updated_source = qmd.read_text(encoding="utf-8")
+            self.assertIn("slide-id=", updated_source)
+            self.assertIn(".slot name=\"diagram.png\"", updated_source)
+            self.assertIn("Diagram description", updated_source)
+            self.assertNotIn(".slot", render_qmd.read_text(encoding="utf-8"))
+            self.assertNotIn("Diagram description", render_qmd.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
