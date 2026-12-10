@@ -164,10 +164,10 @@ def main() -> int:
                 render_pattern_div = True
             continue
 
-        pattern_open = re.match(r"^\s*:::\s*\{\.(cols3v|cols3h|flowv|triangle|flowh|compare|band|grid)(?:\s|\})", line)
+        pattern_open = re.match(r"^\s*:::\s*\{\.(cols3v|cols3h|flowv|triangle|flowh|compare|band|grid|slot)(?:\s|\})", line)
         if pattern_open:
             part = pattern_open.group(1)
-            usable = part_is_usable(style, part)
+            usable = part == "slot" or part_is_usable(style, part)
             if not usable:
                 # Preserve unusable patterns as ordinary Quarto content; the
                 # postprocessor emits the detailed slide/part warning.

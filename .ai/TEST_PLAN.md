@@ -450,3 +450,9 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Pandoc / Quarto / Bash absent via temporary PATH whitelist: `npm test` available checks PASS — Python 176 total, 113 pass, 63 skipped; extension 25/25, 0 skipped. All 63 skips are real-render integrations requiring Quarto, Bash, and Pandoc; this is not a full-suite pass.
 - Focused checks: `tests.test_watch_supervisor` 6/6; Python compile; PowerShell helper in deck and repository-root modes; PowerShell parser; extension compile/tests; VSIX `md-slide-sync-0.2.6.vsix`; BOM bytes `ef bb bf`; `git diff --check` all PASS.
 - Independent Review / Architecture: PASS. Windows VS Code terminal and PowerPoint dialog / COM: HUMAN_REQUIRED.
+
+## Issue #128: 通常本文とブロックの重なり
+
+- 回帰テストで、通常本文1行＋gridのカード先頭が3.8cm以上であること、通常本文3行で指定の警告が出ること、block-only / notes-only は2.4cm開始であることを確認する。
+- パーサーが front matter、slide heading、div 内（特に .notes）を通常本文行数に含めず、fenced code を含む div 外の箇条書き・段落・表の非空行を数えることを確認する。
+- slot の明示座標は通常本文の有無にかかわらず変更しない。全自動テストを Dev Container で実行し、paperless-test を実レンダリングしてスライド3の注記と他スライドの差分を目視確認する。
