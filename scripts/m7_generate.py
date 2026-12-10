@@ -4,16 +4,436 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.enum.dml import MSO_THEME_COLOR
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.oxml import parse_xml
+from pptx.dml.color import RGBColor
+from pptx.util import Cm, Pt
 
 
 TITLE_TYPES = {1, 3}  # TITLE and CENTER_TITLE
 SUBTITLE_TYPE = 4
+BODY_X, BODY_Y, BODY_W, BODY_H = 2.0, 3.8, 29.6, 13.0
+FONT_NAME = "Noto Sans JP"
+KNOWN_BLOCKS = {"flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"}
+PREPARE_REMOVED_BLOCKS = KNOWN_BLOCKS | {"triangle"}
+BLOCK_OPEN = re.compile(r"^\s*:::\s*\{(?P<attrs>[^{}]*)\}\s*$")
+CLASS_TOKEN = re.compile(r"\.([A-Za-z_][\w-]*)")
+ITEM_LINE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+(.*)$")
+
+
+def _attrs(raw: str) -> Dict[str, str]:
+    result: Dict[str, str] = {}
+    for match in re.finditer(r"([\w-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s]+))", raw):
+        result[match.group(1)] = next(value for value in match.groups()[1:] if value is not None)
+    return result
+
+
+def _parse_qmd_blocks(qmd_path: Path, style_path: Path) -> List[dict]:
+    """Read only known divs that prepare-qmd-for-pptx removes for M7 drawing."""
+    try:
+        from m6_style import parse_style, part_is_usable
+
+        style = parse_style(style_path.read_text(encoding="utf-8")) if style_path.is_file() else {}
+    except (ImportError, OSError, ValueError):
+        style = {}
+        part_is_usable = lambda _style, _part: False
+
+    lines = qmd_path.read_text(encoding="utf-8").splitlines()
+    blocks: List[dict] = []
+    slide_index = -1
+    front_matter = bool(lines and lines[0].strip() == "---")
+    in_fence = False
+    fence_char = ""
+    fence_size = 0
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if front_matter:
+            if index and line.strip() == "---":
+                front_matter = False
+            index += 1
+            continue
+        fence = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if in_fence:
+            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_size:
+                in_fence = False
+            index += 1
+            continue
+        if fence:
+            in_fence, fence_char, fence_size = True, fence.group(1)[0], len(fence.group(1))
+            index += 1
+            continue
+        if re.match(r"^\s*##\s+", line):
+            slide_index += 1
+            index += 1
+            continue
+        opening = BLOCK_OPEN.match(line)
+        if not opening:
+            index += 1
+            continue
+        raw_attrs = opening.group("attrs")
+        classes = CLASS_TOKEN.findall(raw_attrs)
+        kind = next((name for name in classes if name in PREPARE_REMOVED_BLOCKS), None)
+        attrs = _attrs(raw_attrs)
+        # These are the only blocks prepare removes. Unknown/unusable divs stay
+        # in the render QMD and remain Pandoc-owned.
+        if kind is None or not part_is_usable(style, kind):
+            # Leave the whole retained div to Pandoc; never discover and draw
+            # its nested Markdown as an independent M7 block.
+            if opening and line.lstrip().startswith(":::"):
+                index += 1
+                while index < len(lines):
+                    if lines[index].strip() == ":::":
+                        index += 1
+                        break
+                    index += 1
+            else:
+                index += 1
+            continue
+        content: List[str] = []
+        depth = 1
+        index += 1
+        while index < len(lines) and depth:
+            if lines[index].strip().startswith(":::"):
+                if BLOCK_OPEN.match(lines[index]):
+                    depth += 1
+                else:
+                    depth -= 1
+                    if depth == 0:
+                        break
+            content.append(lines[index])
+            index += 1
+        blocks.append({"kind": kind, "classes": classes, "attrs": attrs,
+                       "content": content, "slide_index": max(0, slide_index)})
+        index += 1
+    return blocks
+
+
+def _item_text(raw: str) -> Tuple[str, str]:
+    match = ITEM_LINE.match(raw)
+    value = match.group(1).strip() if match else raw.strip()
+    if "|" in value:
+        label, body = value.split("|", 1)
+        return label.strip(), body.strip()
+    return "", value
+
+
+def _items(block: dict) -> List[Tuple[str, str]]:
+    return [_item_text(line) for line in block.get("content", []) if line.strip()]
+
+
+def _has_non_item_content(block: dict) -> bool:
+    return any(line.strip() and not ITEM_LINE.match(line) for line in block.get("content", []))
+
+
+def _theme_rgb(presentation, theme_name: str) -> Optional[RGBColor]:
+    theme = None
+    for master in presentation.slide_masters:
+        relationship = next((rel for rel in master.part.rels.values() if rel.reltype == RT.THEME), None)
+        if relationship is not None:
+            theme = parse_xml(relationship.target_part.blob)
+            break
+    if theme is None:
+        return None
+    scheme = theme.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}clrScheme")
+    if scheme is None:
+        return None
+    slot = scheme.find(f"{{http://schemas.openxmlformats.org/drawingml/2006/main}}{theme_name}")
+    if slot is None or not len(slot):
+        return None
+    color = slot[0]
+    value = color.get("val") or color.get("lastClr")
+    if not value or not re.fullmatch(r"[0-9A-Fa-f]{6}", value):
+        return None
+    return RGBColor.from_string(value)
+
+
+def _accent_color(presentation) -> Optional[RGBColor]:
+    # A broad, shallow master/layout shape is treated as the template's band.
+    for master in presentation.slide_masters:
+        candidates = list(master.shapes)
+        for layout in master.slide_layouts:
+            candidates.extend(layout.shapes)
+        for shape in candidates:
+            if shape.height > 0 and shape.width / shape.height >= 5:
+                try:
+                    fill = shape.fill
+                    if fill.type is None:
+                        continue
+                    try:
+                        rgb = fill.fore_color.rgb
+                    except (AttributeError, ValueError):
+                        rgb = None
+                    if rgb is not None:
+                        return RGBColor.from_string(str(rgb))
+                    theme_color = fill.fore_color.theme_color
+                    if theme_color is not None:
+                        theme_name = {
+                            int(MSO_THEME_COLOR.ACCENT_1): "accent1",
+                            int(MSO_THEME_COLOR.ACCENT_2): "accent2",
+                            int(MSO_THEME_COLOR.ACCENT_3): "accent3",
+                            int(MSO_THEME_COLOR.ACCENT_4): "accent4",
+                            int(MSO_THEME_COLOR.ACCENT_5): "accent5",
+                            int(MSO_THEME_COLOR.ACCENT_6): "accent6",
+                            int(MSO_THEME_COLOR.BACKGROUND_1): "lt1",
+                            int(MSO_THEME_COLOR.TEXT_1): "dk1",
+                            int(MSO_THEME_COLOR.BACKGROUND_2): "lt2",
+                            int(MSO_THEME_COLOR.TEXT_2): "dk2",
+                        }.get(int(theme_color), "")
+                        theme_rgb = _theme_rgb(presentation, theme_name)
+                        if theme_rgb:
+                            return theme_rgb
+                except (AttributeError, ValueError, TypeError):
+                    pass
+    return _theme_rgb(presentation, "accent1")
+
+
+def _lighten(color: RGBColor) -> RGBColor:
+    return RGBColor(*(round(channel + (255 - channel) * 0.92) for channel in color))
+
+
+def _font(run, size: float, bold: bool = False, color: Optional[RGBColor] = None) -> None:
+    run.font.name = FONT_NAME
+    run.font.size = Pt(size)
+    run.font.bold = bold
+    if color is not None:
+        run.font.color.rgb = color
+
+
+def _rounded_card(slide, x: float, y: float, w: float, h: float, accent: RGBColor):
+    shape = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(x), Cm(y), Cm(w), Cm(h))
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = RGBColor(255, 255, 255)
+    shape.line.color.rgb = accent
+    shape.line.width = Pt(2.25)
+    try:
+        shape.adjustments[0] = 0.08
+    except (IndexError, ValueError):
+        pass
+    return shape
+
+
+def _textbox(slide, x: float, y: float, w: float, h: float, text: str = ""):
+    shape = slide.shapes.add_textbox(Cm(x), Cm(y), Cm(w), Cm(h))
+    frame = shape.text_frame
+    frame.clear()
+    frame.word_wrap = True
+    frame.margin_left = Cm(0.18)
+    frame.margin_right = Cm(0.18)
+    frame.margin_top = Cm(0.12)
+    frame.margin_bottom = Cm(0.12)
+    if text:
+        frame.text = text
+    return shape
+
+
+def _estimate_overflow(text: str, width_cm: float, height_cm: float, font_pt: float) -> bool:
+    chars_per_line = max(1, int(width_cm * 28.35 / (font_pt * 0.95)))
+    line_count = sum(max(1, math.ceil(len(line) / chars_per_line)) for line in text.splitlines() or [""])
+    expected_height = line_count * font_pt * 1.25 / 28.35 + 0.24
+    return expected_height > height_cm
+
+
+def _warn(warnings: List[str], slide_no: int, kind: str, message: str) -> None:
+    warnings.append(f"スライド{slide_no}・{kind}: {message}")
+
+
+def _draw_fallback(slide, block: dict, warnings: List[str], slide_no: int) -> List[Any]:
+    """Render a passed-through unsupported block as ordinary paragraphs/lists."""
+    kind = block.get("kind", "unknown")
+    _warn(warnings, slide_no, kind, "対応できないブロックを通常本文としてフォールバック描画しました")
+    shapes = []
+    y = BODY_Y
+    for line in block.get("content", []):
+        if not line.strip():
+            y += 0.18
+            continue
+        match = ITEM_LINE.match(line)
+        bullet = match.group(1) if match else line.strip()
+        box_height = max(0.8, math.ceil(max(1, len(bullet)) / 42) * 0.75)
+        box = _textbox(slide, BODY_X + (0.45 if match else 0), y, BODY_W - (0.45 if match else 0), box_height)
+        para = box.text_frame.paragraphs[0]
+        if match:
+            para.text = "• " + bullet
+        else:
+            para.text = bullet
+        para.font.name = FONT_NAME
+        para.font.size = Pt(17)
+        shapes.append(box)
+        y += box_height + 0.08
+        if y > BODY_Y + BODY_H:
+            _warn(warnings, slide_no, kind, f"フォールバック本文が本文エリアを超過し、内容は残っています: {bullet}")
+    return shapes
+
+
+def _block_content_text(block: dict) -> str:
+    return "\n".join(line.strip() for line in block.get("content", []) if line.strip())
+
+
+def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide_no: int) -> List[Any]:
+    kind = block.get("kind", "unknown")
+    items = _items(block)
+    raw = _block_content_text(block)
+    if kind not in KNOWN_BLOCKS:
+        return _draw_fallback(slide, block, warnings, slide_no)
+    if kind in {"flowv", "flowh", "grid", "cols3h", "cols3v"} and _has_non_item_content(block):
+        return _draw_fallback(slide, block, warnings, slide_no)
+    if kind in {"flowv", "flowh", "grid", "cols3h", "cols3v"} and not items:
+        return _draw_fallback(slide, block, warnings, slide_no)
+    if kind == "compare" and len(re.findall(r"^\s*###\s+", raw, re.M)) != 2:
+        return _draw_fallback(slide, block, warnings, slide_no)
+    if kind == "band" and not raw:
+        return _draw_fallback(slide, block, warnings, slide_no)
+
+    shapes = []
+    attrs = block.get("attrs", {})
+    start_y = BODY_Y
+    if kind == "flowv":
+        n = len(items)
+        gap = 0.35
+        card_h = 2.2 if n <= 5 else max(0.25, min(2.2, (BODY_H - gap * (n - 1)) / n))
+        total = n * card_h + gap * (n - 1)
+        top = BODY_Y + max(0, (BODY_H - total) / 2)
+        for i, (label, body) in enumerate(items):
+            y = top + i * (card_h + gap)
+            card = _rounded_card(slide, BODY_X, y, BODY_W, card_h, accent)
+            shapes.append(card)
+            box = _textbox(slide, BODY_X + 0.2, y + 0.05, BODY_W - 0.4, max(0.25, card_h - 0.1))
+            box.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            p = box.text_frame.paragraphs[0]
+            if label:
+                run = p.add_run(); run.text = label + "  "; _font(run, 20, True)
+            run = p.add_run(); run.text = body; _font(run, 17)
+            shapes.append(box)
+            if i < n - 1:
+                arrow = slide.shapes.add_shape(MSO_SHAPE.DOWN_ARROW, Cm(BODY_X + (BODY_W - 1.2) / 2), Cm(y + card_h), Cm(1.2), Cm(0.35))
+                arrow.fill.solid(); arrow.fill.fore_color.rgb = accent; arrow.line.fill.background(); shapes.append(arrow)
+            if _estimate_overflow(f"{label} {body}", BODY_W - 0.4, card_h - 0.1, 20 if label else 17):
+                _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
+    elif kind == "flowh":
+        n = len(items); gap = 0.85
+        card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0, n - 1)) / max(1, n))
+        card_h = 4.2
+        for i, (label, body) in enumerate(items):
+            x = BODY_X + i * (card_w + gap)
+            card = _rounded_card(slide, x, start_y, card_w, card_h, accent); shapes.append(card)
+            box = _textbox(slide, x + .15, start_y + .12, card_w - .3, card_h - .24)
+            p = box.text_frame.paragraphs[0]; p.text = label or body
+            for run in p.runs: _font(run, 20, True)
+            if label:
+                p2 = box.text_frame.add_paragraph(); p2.text = body
+                for run in p2.runs: _font(run, 17)
+            shapes.append(box)
+            if i < n - 1:
+                arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, Cm(x + card_w + (gap - .8) / 2), Cm(start_y + (card_h - 1.2) / 2), Cm(.8), Cm(1.2))
+                arrow.fill.solid(); arrow.fill.fore_color.rgb = accent; arrow.line.fill.background(); shapes.append(arrow)
+            if _estimate_overflow(f"{label}\n{body}", card_w - .3, card_h - .24, 20): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
+    elif kind == "grid":
+        try: cols = max(1, int(attrs.get("cols", "2")))
+        except ValueError: return _draw_fallback(slide, block, warnings, slide_no)
+        if "cols" in attrs and int(attrs["cols"]) < 1:
+            return _draw_fallback(slide, block, warnings, slide_no)
+        rows = math.ceil(len(items) / cols)
+        gap_x, gap_y = (1.5, 1.2) if cols == 2 else (1.0, 0.6)
+        card_w = 14.05 if cols == 2 else max(1.0, (BODY_W - gap_x * (cols - 1)) / cols)
+        card_h = 5.9 if cols == 2 else max(.5, min(5.9, (BODY_H - gap_y * (rows - 1)) / rows))
+        for i, (label, body) in enumerate(items):
+            row, col = divmod(i, cols); x = BODY_X + col * (card_w + gap_x); y = BODY_Y + row * (card_h + gap_y)
+            card = _rounded_card(slide, x, y, card_w, card_h, accent); shapes.append(card)
+            box = _textbox(slide, x + .25, y + .25, card_w - .5, card_h - .5); box.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            p = box.text_frame.paragraphs[0]; p.text = label or body
+            for run in p.runs: _font(run, 17)
+            if label:
+                p2 = box.text_frame.add_paragraph(); p2.alignment = PP_ALIGN.CENTER; p2.text = body
+                for run in p2.runs: _font(run, 34)
+            shapes.append(box)
+            if _estimate_overflow(f"{label}\n{body}", card_w - .5, card_h - .5, 34): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
+    elif kind == "cols3h":
+        n = len(items); gap = .85; card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0,n-1))/max(1,n)); card_h = 6.0
+        for i, (label, body) in enumerate(items):
+            x = BODY_X + i * (card_w + gap); card = _rounded_card(slide, x, BODY_Y, card_w, card_h, accent); shapes.append(card)
+            box = _textbox(slide, x + .2, BODY_Y + .15, card_w - .4, card_h - .3)
+            p = box.text_frame.paragraphs[0]; p.text = label or body
+            for run in p.runs: _font(run, 22, True)
+            if label:
+                p2 = box.text_frame.add_paragraph(); p2.text = body
+                for run in p2.runs: _font(run, 17)
+            shapes.append(box)
+            if _estimate_overflow(f"{label}\n{body}", card_w - .4, card_h - .3, 22): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
+    elif kind == "cols3v":
+        pitch, row_h = 3.9, 3.0
+        for i, (label, body) in enumerate(items):
+            y = BODY_Y + i * pitch
+            left = _textbox(slide, BODY_X, y, 7.8, row_h, label); right = _textbox(slide, BODY_X + 7.8, y, 21.2, row_h, body)
+            for p in left.text_frame.paragraphs:
+                for run in p.runs: _font(run, 20, True)
+            for p in right.text_frame.paragraphs:
+                for run in p.runs: _font(run, 17)
+            shapes.extend((left, right))
+            if _estimate_overflow(label, 7.8, row_h, 20) or _estimate_overflow(body, 21.2, row_h, 17): _warn(warnings, slide_no, kind, f"行内テキストが高さを超える見込みです ({len(label + body)}文字)")
+    elif kind == "compare":
+        sections = []
+        heading = None; bullets: List[str] = []
+        for line in block.get("content", []):
+            match = re.match(r"^\s*###\s+(.*)$", line)
+            if match:
+                if heading is not None: sections.append((heading, bullets))
+                heading, bullets = match.group(1).strip(), []
+            elif heading is not None and line.strip():
+                item = ITEM_LINE.match(line)
+                if not item:
+                    return _draw_fallback(slide, block, warnings, slide_no)
+                bullets.append(item.group(1))
+            elif heading is None and line.strip():
+                return _draw_fallback(slide, block, warnings, slide_no)
+        if heading is not None: sections.append((heading, bullets))
+        if len(sections) != 2:
+            return _draw_fallback(slide, block, warnings, slide_no)
+        for i, (title, bullet_lines) in enumerate(sections):
+            x = BODY_X + i * 15.55
+            band = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(x), Cm(BODY_Y), Cm(14.05), Cm(1.1))
+            band.fill.solid(); band.fill.fore_color.rgb = accent; band.line.fill.background(); shapes.append(band)
+            box = _textbox(slide, x + .15, BODY_Y + .05, 13.75, 1.0, title); box.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            for p in box.text_frame.paragraphs:
+                p.alignment = PP_ALIGN.CENTER
+                for run in p.runs: _font(run, 20, True, RGBColor(255,255,255))
+            shapes.append(box)
+            content_height = min(BODY_H - 1.3, max(.8, len(bullet_lines) * .75))
+            bullet_text = "\n".join(bullet_lines)
+            if _estimate_overflow(bullet_text, 13.85, content_height, 17):
+                _warn(warnings, slide_no, kind,
+                      f"カード内テキストが高さを超える見込みです ({len(bullet_text)}文字)")
+            content = _textbox(slide, x + .1, BODY_Y + 1.2, 13.85, content_height)
+            for j, text in enumerate(bullet_lines):
+                p = content.text_frame.paragraphs[0] if j == 0 else content.text_frame.add_paragraph()
+                p.text = "• " + text; p.font.name = FONT_NAME; p.font.size = Pt(17)
+            shapes.append(content)
+    elif kind == "band":
+        y, h = BODY_Y + BODY_H - 1.6, 1.6
+        band = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(BODY_X), Cm(y), Cm(BODY_W), Cm(h))
+        band.fill.solid(); band.fill.fore_color.rgb = accent; band.line.fill.background(); shapes.append(band)
+        box = _textbox(slide, BODY_X + .2, y + .1, BODY_W - .4, h - .2, raw); box.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+        for p in box.text_frame.paragraphs:
+            p.alignment = PP_ALIGN.CENTER
+            for run in p.runs: _font(run, 20, True, RGBColor(255,255,255))
+        shapes.append(box)
+
+    for shape in shapes:
+        left, top = shape.left / 360000, shape.top / 360000
+        right, bottom = (shape.left + shape.width) / 360000, (shape.top + shape.height) / 360000
+        if left < BODY_X - .01 or top < BODY_Y - .01 or right > BODY_X + BODY_W + .01 or bottom > BODY_Y + BODY_H + .01:
+            _warn(warnings, slide_no, kind, "描画内容が本文エリアを超過しています")
+            break
+    return shapes
 
 
 def _front_matter(qmd_path: Path) -> str:
@@ -183,8 +603,8 @@ def generate(
     qmd_path = Path(qmd_path)
     style_path = Path(style_path)
     # Keep the existing three-argument boundary for postprocess callers. M7
-    # owns its generation behavior and does not delegate pattern generation to M6.
-    del style_path
+    # uses the existing M6 style usability parser only to mirror which divs
+    # prepare removed; all shape generation remains here.
 
     presentation = Presentation(str(pptx_path))
     front = _front_matter(qmd_path)
@@ -193,7 +613,53 @@ def generate(
         _yaml_scalar(front, "title"),
         _yaml_scalar(front, "subtitle"),
     )
-    # Placeholder writes must be persisted even when no warning was produced.
+    blocks = _parse_qmd_blocks(qmd_path, style_path)
+    if blocks:
+        accent = _accent_color(presentation)
+        cover = _cover_slide(presentation)
+        # Quarto may add a cover slide before the QMD's first ## slide.
+        offset = 1 if cover is not None else 0
+        by_slide: Dict[int, List[dict]] = {}
+        for block in blocks:
+            by_slide.setdefault(block["slide_index"] + offset, []).append(block)
+        for slide_index, slide_blocks in by_slide.items():
+            if slide_index >= len(presentation.slides):
+                for block in slide_blocks:
+                    _warn(warnings, slide_index + 1, block["kind"],
+                          f"対応するスライドがなく本文を描画できませんでした。未配置内容: {_block_content_text(block)}")
+                continue
+            slide = presentation.slides[slide_index]
+            if accent is None:
+                for block in slide_blocks:
+                    _warn(warnings, slide_index + 1, block["kind"],
+                          "テンプレートのマスター帯色とテーマ accent1 を読めず描画できません。未配置内容: "
+                          + _block_content_text(block))
+                continue
+            start_shape = len(slide.shapes)
+            block_bounds = []
+            for block in slide_blocks:
+                shapes = _draw_block(slide, block, accent, warnings, slide_index + 1)
+                if shapes:
+                    block_bounds.append((block, min(s.left for s in shapes), min(s.top for s in shapes),
+                                         max(s.left + s.width for s in shapes), max(s.top + s.height for s in shapes)))
+            for band_block, left, top, right, bottom in block_bounds:
+                if band_block["kind"] != "band":
+                    continue
+                for other, oleft, otop, oright, obottom in block_bounds:
+                    if other is band_block:
+                        continue
+                    if left < oright and right > oleft and top < obottom and bottom > otop:
+                        _warn(warnings, slide_index + 1, "band", f"band が {other['kind']} の描画と重なります")
+            drawn_shapes = list(slide.shapes)[start_shape:]
+            tops = [shape.top for shape in drawn_shapes if shape.height > 0]
+            bottom = max((shape.top + shape.height for shape in drawn_shapes if shape.height > 0), default=0)
+            top = min(tops, default=0)
+            content_height = (bottom - top) / 360000 if tops else 0
+            has_image = any(shape.shape_type == MSO_SHAPE_TYPE.PICTURE for shape in slide.shapes)
+            if content_height < BODY_H * 0.4 and not has_image:
+                names = ", ".join(block["kind"] for block in slide_blocks)
+                _warn(warnings, slide_index + 1, names, "描画範囲が本文エリアの40%未満で、大きな空白域があります")
+    # Placeholder and generated drawings are persisted together.
     presentation.save(str(pptx_path))
 
     warnings.extend(_missing_image_warnings(qmd_path))
