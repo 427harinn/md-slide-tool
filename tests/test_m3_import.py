@@ -500,4 +500,3 @@ class M3ImportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
