@@ -2,10 +2,8 @@
 # -*- coding: utf-8 -*-
 
 import argparse
-import json
 import re
 import sys
-from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import List, Optional
 
@@ -20,22 +18,6 @@ IMAGE_ONLY_LINE_PATTERN = re.compile(
 )
 FENCE_PATTERN = re.compile(r"^\s*(`{3,}|~{3,})")
 MARKDOWN_ESCAPED_PUNCTUATION = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])")
-
-
-@dataclass
-class ImageSpec:
-    path: str
-    element_id: str
-    caption: str = ""
-    place: str = ""
-
-
-@dataclass
-class SlideSpec:
-    slide_index: int
-    title: str
-    slide_id: str
-    images: List[ImageSpec] = field(default_factory=list)
 
 
 def parse_attrs(attr_text: Optional[str]) -> dict:
@@ -73,21 +55,14 @@ def set_attr(line: str, key: str, value: str) -> str:
     return f"{body}{separator}{{{attrs}}}{ending}"
 
 
-def unescape_markdown_punctuation(value: str) -> str:
-    """Decode CommonMark backslash escapes for render metadata comparisons."""
-    return MARKDOWN_ESCAPED_PUNCTUATION.sub(r"\1", value)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, help="元のQMDファイル")
     parser.add_argument("--output", required=True, help="画像行を除いたレンダリング用QMD")
-    parser.add_argument("--images-json", required=True, help="画像情報を書き出すJSON")
     args = parser.parse_args()
 
     input_path = Path(args.input).resolve()
     output_path = Path(args.output).resolve()
-    images_json_path = Path(args.images_json).resolve()
 
     if not input_path.exists():
         raise FileNotFoundError(f"入力QMDが見つかりません: {input_path}")
@@ -105,12 +80,8 @@ def main() -> int:
 
     output_lines: List[str] = []
     source_lines: List[str] = []
-    slides: List[SlideSpec] = []
-
-    current_slide: Optional[SlideSpec] = None
     in_front_matter = False
     slide_ids = set()
-    element_ids = set()
     in_fence = False
     fence_token = ""
 
@@ -146,15 +117,7 @@ def main() -> int:
                 if sid in slide_ids:
                     raise ValueError(f"duplicate slide-id: {sid}")
                 slide_ids.add(sid)
-        image_match = IMAGE_ONLY_LINE_PATTERN.match(line)
-        if image_match:
-            eid = parse_attrs(image_match.group("attrs")).get("element-id")
-            if eid:
-                if not validate_id(eid, "element"):
-                    raise ValueError(f"invalid element-id: {eid}")
-                if eid in element_ids:
-                    raise ValueError(f"duplicate element-id: {eid}")
-                element_ids.add(eid)
+
 
     in_front_matter = False
     in_fence = False
@@ -225,48 +188,23 @@ def main() -> int:
             raw_heading = heading_match.group(1).strip()
             attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
             attrs = parse_attrs(attrs_match.group(1) if attrs_match else None)
-            title = raw_heading[:attrs_match.start()].strip() if attrs_match else raw_heading
-            title = unescape_markdown_punctuation(title)
             slide_id = attrs.get("slide-id") or new_id("slide")
             if not attrs.get("slide-id"):
                 line = set_attr(line, "slide-id", slide_id)
-            current_slide = SlideSpec(
-                slide_index=len(slides),
-                title=title,
-                slide_id=slide_id,
-            )
-            slides.append(current_slide)
             output_lines.append(line)
             source_lines.append(line)
             continue
 
         image_match = IMAGE_ONLY_LINE_PATTERN.match(line)
-        if image_match and current_slide is not None:
-            attrs = parse_attrs(image_match.group("attrs"))
-            place = attrs.get("place", "").strip().lower()
-            caption = unescape_markdown_punctuation(image_match.group("alt").strip())
-            element_id = attrs.get("element-id") or new_id("element")
-            if not attrs.get("element-id"):
-                line = set_attr(line, "element-id", element_id)
+        if image_match:
+            # Preserve source text while omitting unsupported images from render QMD.
             source_lines.append(line)
-
-            current_slide.images.append(
-                ImageSpec(
-                    path=image_match.group("path").strip(),
-                    element_id=element_id,
-                    caption=caption,
-                    place=place,
-                )
-            )
-
-            # 画像行は render 用 QMD には書かない
             continue
 
         output_lines.append(line)
         source_lines.append(line)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    images_json_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Persist only identity attribute additions; all source text is otherwise retained.
     updated_source = "".join(source_lines)
@@ -274,35 +212,8 @@ def main() -> int:
         atomic_write_text(input_path, updated_source)
     atomic_write_text(output_path, "".join(output_lines))
 
-    json_data = [
-        {
-            "slide_index": slide.slide_index,
-            "title": slide.title,
-            "slide_id": slide.slide_id,
-            "images": [asdict(image) for image in slide.images],
-        }
-        for slide in slides
-    ]
-
-    atomic_write_text(images_json_path, json.dumps(json_data, ensure_ascii=False, indent=2) + "\n")
-
     print(f"input qmd   : {input_path}")
     print(f"output qmd  : {output_path}")
-    print(f"images json : {images_json_path}")
-    print(f"slide count : {len(slides)}")
-
-    for slide in slides:
-        print(
-            f"[slide {slide.slide_index + 1}] "
-            f"title='{slide.title}' images={len(slide.images)}"
-        )
-        for image in slide.images:
-            print(
-                f"  - path={image.path}, "
-                f"caption={image.caption!r}, "
-                f"place={image.place or '(auto)'}"
-            )
-
     return 0
 
 

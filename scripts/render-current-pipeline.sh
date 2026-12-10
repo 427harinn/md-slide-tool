@@ -18,14 +18,13 @@ BASENAME="$(basename "$FILE")"
 STEM="${BASENAME%.*}"
 
 RENDER_QMD="$DIR/.${STEM}.render.qmd"
-IMAGES_JSON="$DIR/.${STEM}.images.json"
 ASSETS_JSON="$DIR/${STEM}.assets.json"
 RENDER_BASENAME="$(basename "$RENDER_QMD")"
 RENDER_STEM="${RENDER_BASENAME%.*}"
 RENDER_PPTX="$DIR/${RENDER_STEM}.pptx"
 FINAL_PPTX="$DIR/${STEM}.pptx"
 WORK_DIR="$(mktemp -d "$DIR/.${STEM}.m3-render.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"; rm -f "$RENDER_QMD" "$IMAGES_JSON" "$RENDER_PPTX"' EXIT
+trap 'rm -rf "$WORK_DIR"; rm -f "$RENDER_QMD" "$RENDER_PPTX"' EXIT
 CANDIDATE_PPTX="$WORK_DIR/${STEM}.pptx"
 CANDIDATE_ASSETS="$WORK_DIR/${STEM}.assets.json"
 
@@ -33,8 +32,7 @@ echo "Rendering: $FILE"
 
 python3 "$REPO_ROOT/scripts/prepare-qmd-for-pptx.py" \
   --input "$FILE" \
-  --output "$RENDER_QMD" \
-  --images-json "$IMAGES_JSON"
+  --output "$RENDER_QMD"
 
 # prepare-qmd-for-pptx may append stable IDs outside FileTransaction. Use its
 # resulting source as the render baseline, then reject edits made while Quarto
@@ -67,7 +65,6 @@ python3 "$REPO_ROOT/scripts/m3_render_seed.py" \
   --qmd "$FILE" --output "$CANDIDATE_ASSETS" --document-id "$DOCUMENT_ID"
 python3 "$REPO_ROOT/scripts/postprocess-pptx.py" \
   --pptx "$CANDIDATE_PPTX" \
-  --images-json "$IMAGES_JSON" \
   --assets "$CANDIDATE_ASSETS" \
   --qmd "$FILE"
 

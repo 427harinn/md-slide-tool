@@ -98,51 +98,38 @@ def do_import(pptx, qmd, assets):
 
 
 class M3ImportTests(unittest.TestCase):
-    def test_m3_render_metadata_title_caption_and_crop_roundtrip(self):
+    def test_postprocess_ignores_legacy_image_layouts_and_keeps_slide_ids(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             qmd = root / "rendered.qmd"
-            qmd.write_text(f'---\ntitle: Deck\n---\n\n## Normal {{slide-id="{SID}"}}\n\n![Caption](source.png){{element-id="{EID}"}}\n', encoding="utf-8")
-            Image.new("RGB", (50, 40), "blue").save(root / "source.png")
-            images_json = root / ".rendered.images.json"
-            images_json.write_text(json.dumps([{"title": "Normal", "slide_id": SID, "images": [{"path": "source.png", "element_id": EID, "caption": "Caption"}]}]), encoding="utf-8")
+            qmd.write_text(
+                f'## Normal {{slide-id="{SID}"}}\n\nBody text\n\n![Caption](source.png)\n',
+                encoding="utf-8",
+            )
             pptx = root / "rendered.pptx"
             prs = Presentation()
-            title = prs.slides.add_slide(prs.slide_layouts[0])
-            title.shapes.title.text = "Deck"
-            normal = prs.slides.add_slide(prs.slide_layouts[1])
-            normal.shapes.title.text = "Normal"
+            slide = prs.slides.add_slide(prs.slide_layouts[1])
+            slide.shapes.title.text = "Normal"
             prs.save(pptx)
-            command = [sys.executable, str(ROOT / "scripts" / "postprocess-pptx.py"), "--pptx", str(pptx), "--images-json", str(images_json), "--assets", str(root / "rendered.assets.json"), "--qmd", str(qmd)]
+            assets = root / "rendered.assets.json"
+            assets.write_text(json.dumps({
+                "schemaVersion": 2,
+                "documentId": DOC,
+                "slideSize": {"width": int(prs.slide_width), "height": int(prs.slide_height), "unit": "emu"},
+                "elements": [{"slideId": SID, "elementId": EID, "type": "image", "path": "source.png",
+                              "x": 0, "y": 0, "width": 100, "height": 100}],
+            }), encoding="utf-8")
+            command = [sys.executable, str(ROOT / "scripts" / "postprocess-pptx.py"),
+                       "--pptx", str(pptx), "--assets", str(assets), "--qmd", str(qmd)]
             result = subprocess.run(command, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            from m3_core import read_custom_properties
-            props = read_custom_properties(pptx)
-            self.assertEqual(props["md-slide-tool.managed"], "1")
-            self.assertEqual(props["md-slide-tool.qmd-body-sha256"], qmd_body_sha256(qmd.read_bytes()))
-            data = json.loads((root / "rendered.assets.json").read_text(encoding="utf-8"))
-            self.assertEqual(data["schemaVersion"], 2)
-            self.assertTrue(data["documentId"].startswith("document-"))
+            self.assertIn("M7-WARNING:", result.stdout)
+            self.assertIn("source.png", result.stdout)
+            data = json.loads(assets.read_text(encoding="utf-8"))
+            self.assertEqual(data["elements"], [])
             reopened = Presentation(str(pptx))
-            self.assertEqual(reopened.slides[0].name, f"mdst-title-{data['documentId'].removeprefix('document-')}")
-            caption_shape = next(s for s in reopened.slides[1].shapes if s.shape_type == 17)
-            self.assertEqual(caption_shape.name, f"mdst-caption-{EID}")
-            data["elements"][0]["crop"] = {"unit": "ooxml-percent", "left": -5000, "top": 0, "right": 10000, "bottom": 0}
-            data["elements"][0]["x"] = -5000
-            (root / "rendered.assets.json").write_text(json.dumps(data), encoding="utf-8")
-            prs = Presentation()
-            prs.slides.add_slide(prs.slide_layouts[0]).shapes.title.text = "Deck"
-            prs.slides.add_slide(prs.slide_layouts[1]).shapes.title.text = "Normal"
-            prs.save(pptx)
-            result = subprocess.run(command, text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            reopened = Presentation(str(pptx))
-            picture = next(s for s in reopened.slides[1].shapes if s.shape_type == 13)
-            src_rect = picture._element.xpath("./p:blipFill/a:srcRect")[0]
-            self.assertEqual(src_rect.get("l"), "-5000")
-            self.assertEqual(int(picture.left), -5000)
-            fill_children = [child.tag.rsplit("}", 1)[-1] for child in picture._element.xpath("./p:blipFill")[0]]
-            self.assertLess(fill_children.index("srcRect"), fill_children.index("stretch"))
+            self.assertEqual(reopened.slides[0].name, SID)
+            self.assertFalse(any(shape.shape_type == 13 for shape in reopened.slides[0].shapes))
 
     def test_import_escapes_literal_pptx_text_from_markdown_structure(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -201,7 +188,7 @@ class M3ImportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "title-layout slide is ambiguous"):
                 do_import(pptx, qmd, assets)
 
-    def test_title_paragraph_bullet_numbered_and_caption_import_preserve_front_matter(self):
+    def test_text_import_preserves_front_matter_and_ignores_pictures(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pptx, qmd, assets = make_deck(root, crop={"left": "-5000", "top": "0", "right": "10000", "bottom": "0"})
@@ -213,11 +200,11 @@ class M3ImportTests(unittest.TestCase):
             self.assertIn(b"Ordinary paragraph", updated)
             self.assertIn(b"- Bullet item", updated)
             self.assertIn(b"1. Numbered item", updated)
-            self.assertIn(b"![A caption](source.png)", updated)
+            self.assertNotIn(b"![", updated)
+            self.assertTrue((root / "source.png").is_file())
             data = json.loads(assets.read_text(encoding="utf-8"))
             self.assertEqual(data["schemaVersion"], 2)
-            self.assertEqual(data["elements"][0]["crop"]["left"], -5000)
-            self.assertEqual(data["elements"][0]["x"], 914400)
+            self.assertEqual(data["elements"], [])
 
     def test_unsupported_textbox_fails_before_any_target_changes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -267,7 +254,7 @@ class M3ImportTests(unittest.TestCase):
                 do_import(pptx, qmd, assets)
             self.assertFalse((root / ".md-slide-tool" / "transactions").exists())
 
-    def test_new_slide_and_picture_receive_ids_and_extracted_image(self):
+    def test_new_slide_and_picture_imports_text_but_ignores_image(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pptx, qmd, assets = make_deck(root, caption=False)
@@ -282,40 +269,52 @@ class M3ImportTests(unittest.TestCase):
             write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
             do_import(pptx, qmd, assets)
             data = json.loads(assets.read_text(encoding="utf-8"))
-            self.assertEqual(len(data["elements"]), 2)
-            new_entry = next(item for item in data["elements"] if item["slideId"] != SID)
-            self.assertTrue(new_entry["slideId"].startswith("slide-"))
-            self.assertTrue(new_entry["elementId"].startswith("element-"))
-            extracted = root / new_entry["path"]
-            self.assertTrue(new_entry["path"].startswith("img/imported/"))
-            self.assertEqual(extracted.read_bytes(), newer.read_bytes())
+            self.assertEqual(data["elements"], [])
+            self.assertFalse((root / "img" / "imported").exists())
+            self.assertNotIn(b"![", qmd.read_bytes())
             reopened = Presentation(str(pptx))
-            self.assertEqual(reopened.slides[1].name, new_entry["slideId"])
-            self.assertEqual(next(s for s in reopened.slides[1].shapes if s.shape_type == 13).name, new_entry["elementId"])
+            self.assertTrue(reopened.slides[1].name.startswith("slide-"))
+            self.assertTrue(any(s.shape_type == 13 for s in reopened.slides[1].shapes))
 
-    def test_same_identified_picture_replacement_keeps_id_and_shared_source(self):
+    def test_picture_replacement_is_not_imported_or_written_to_assets(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pptx, qmd, assets = make_deck(root)
-            original_source = (root / "source.png").read_bytes()
             replacement = root / "replacement.png"
             Image.new("RGB", (32, 24), "blue").save(replacement)
             prs = Presentation(str(pptx))
-            slide = prs.slides[0]
-            picture = next(s for s in slide.shapes if s.shape_type == 13)
+            picture = next(shape for shape in prs.slides[0].shapes if shape.shape_type == 13)
             picture._element.getparent().remove(picture._element)
-            new_picture = slide.shapes.add_picture(str(replacement), Inches(1), Inches(3), Inches(2), Inches(1.5))
-            new_picture.name = EID
+            prs.slides[0].shapes.add_picture(str(replacement), Inches(1), Inches(3), Inches(2), Inches(1.5))
             prs.save(pptx)
             write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
             do_import(pptx, qmd, assets)
             data = json.loads(assets.read_text(encoding="utf-8"))
-            self.assertEqual(data["elements"][0]["elementId"], EID)
-            self.assertEqual(data["elements"][0]["path"], f"img/imported/{EID}.png")
-            self.assertEqual((root / "source.png").read_bytes(), original_source)
-            self.assertEqual((root / data["elements"][0]["path"]).read_bytes(), replacement.read_bytes())
+            self.assertEqual(data["elements"], [])
+            self.assertNotIn(b"![", qmd.read_bytes())
+            self.assertFalse((root / "img" / "imported").exists())
+            self.assertTrue((root / "source.png").is_file())
 
-    def test_deleted_image_is_removed_from_assets_and_qmd(self):
+    def test_text_import_preserves_qmd_image_rows_for_existing_slides(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx, qmd, assets = make_deck(root, caption=False)
+            image_row = b"![Unsupported source image](legacy/diagram.png)\n"
+            qmd.write_bytes(qmd.read_bytes() + b"\n" + image_row)
+            prs = Presentation(str(pptx))
+            prs.slides[0].shapes.title.text = "Updated title"
+            prs.save(pptx)
+            write_custom_properties(pptx, {
+                "md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes()),
+            })
+
+            do_import(pptx, qmd, assets)
+
+            self.assertIn(image_row, qmd.read_bytes())
+            self.assertIn(b"Updated title", qmd.read_bytes())
+            self.assertEqual(json.loads(assets.read_text(encoding="utf-8"))["elements"], [])
+
+    def test_deleted_image_does_not_change_text_import_or_remove_source_files(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pptx, qmd, assets = make_deck(root)
@@ -328,8 +327,9 @@ class M3ImportTests(unittest.TestCase):
             do_import(pptx, qmd, assets)
             self.assertEqual(json.loads(assets.read_text(encoding="utf-8"))["elements"], [])
             self.assertNotIn(b"![", qmd.read_bytes())
+            self.assertTrue((root / "source.png").is_file())
 
-    def test_rotated_picture_fails_instead_of_losing_rotation(self):
+    def test_rotated_picture_is_ignored_while_text_import_succeeds(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pptx, qmd, assets = make_deck(root, caption=False)
@@ -338,10 +338,11 @@ class M3ImportTests(unittest.TestCase):
             picture.rotation = 20
             prs.save(pptx)
             write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
-            with self.assertRaisesRegex(ValueError, "picture rotation is unsupported"):
-                do_import(pptx, qmd, assets)
+            do_import(pptx, qmd, assets)
+            self.assertIn(b"Edited title", qmd.read_bytes())
+            self.assertEqual(json.loads(assets.read_text(encoding="utf-8"))["elements"], [])
 
-    def test_invalid_crop_orphan_and_duplicate_caption_markers_fail_before_staging(self):
+    def test_invalid_crop_and_caption_markers_are_ignored(self):
         for mode in ("invalid_crop", "orphan_caption", "duplicate_caption"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -361,10 +362,9 @@ class M3ImportTests(unittest.TestCase):
                     box.name = f"mdst-caption-{EID}"
                 prs.save(pptx)
                 write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
-                expected = "crop has non-positive" if mode == "invalid_crop" else "orphan caption" if mode == "orphan_caption" else "duplicate caption"
-                with self.assertRaisesRegex(ValueError, expected):
-                    do_import(pptx, qmd, assets)
-                self.assertFalse((root / ".md-slide-tool" / "transactions").exists())
+                do_import(pptx, qmd, assets)
+                self.assertEqual(json.loads(assets.read_text(encoding="utf-8"))["elements"], [])
+                self.assertTrue((root / "source.png").is_file())
 
     def test_caption_marker_on_non_textbox_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -376,47 +376,10 @@ class M3ImportTests(unittest.TestCase):
             shape.text = "A deceptive caption"
             prs.save(pptx)
             write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
-            with self.assertRaisesRegex(ValueError, "caption marker must be a non-placeholder text box"):
+            with self.assertRaisesRegex(ValueError, "unsupported slide-local shape"):
                 do_import(pptx, qmd, assets)
 
-    def test_shared_imported_asset_paths_are_not_overwritten_or_deleted(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            pptx, qmd, assets_path = make_deck(root, caption=False)
-            prs = Presentation(str(pptx))
-            second = prs.slides[0].shapes.add_picture(str(root / "source.png"), Inches(4), Inches(3), Inches(2), Inches(1.5))
-            second.name = "element-123e4567-e89b-42d3-a456-426614174099"
-            prs.save(pptx)
-            shared = f"img/imported/{EID}.png"
-            source_bytes = (root / "source.png").read_bytes()
-            shared_path = root / shared
-            shared_path.parent.mkdir(parents=True)
-            shared_path.write_bytes(source_bytes)
-            data = json.loads(assets_path.read_text(encoding="utf-8"))
-            data["elements"][0]["path"] = shared
-            data["elements"].append({**data["elements"][0], "elementId": second.name})
-            assets_path.write_text(json.dumps(data), encoding="utf-8")
-            # Change one picture, while the second picture still points at
-            # the shared original bytes.
-            prs = Presentation(str(pptx))
-            first = next(shape for shape in prs.slides[0].shapes if shape.name == EID)
-            left, top, width, height = first.left, first.top, first.width, first.height
-            first._element.getparent().remove(first._element)
-            changed = root / "changed.png"
-            Image.new("RGB", (32, 24), "blue").save(changed)
-            replacement = prs.slides[0].shapes.add_picture(str(changed), left, top, width, height)
-            replacement.name = EID
-            prs.save(pptx)
-            write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
-            do_import(pptx, qmd, assets_path)
-            updated = json.loads(assets_path.read_text(encoding="utf-8"))
-            by_id = {entry["elementId"]: entry for entry in updated["elements"]}
-            self.assertEqual(by_id[second.name]["path"], shared)
-            self.assertNotEqual(by_id[EID]["path"], shared)
-            self.assertEqual(shared_path.read_bytes(), source_bytes)
-            self.assertTrue((root / by_id[EID]["path"]).is_file())
-
-    def test_duplicate_slide_and_element_ids_fail(self):
+    def test_duplicate_slide_ids_fail(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pptx, qmd, assets = make_deck(root, caption=False)
@@ -427,17 +390,6 @@ class M3ImportTests(unittest.TestCase):
             prs.save(pptx)
             write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
             with self.assertRaisesRegex(ValueError, "duplicate slide-id"):
-                do_import(pptx, qmd, assets)
-
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            pptx, qmd, assets = make_deck(root, caption=False)
-            prs = Presentation(str(pptx))
-            second = prs.slides[0].shapes.add_picture(str(root / "source.png"), Inches(3), Inches(3), Inches(1), Inches(1))
-            second.name = EID
-            prs.save(pptx)
-            write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
-            with self.assertRaisesRegex(ValueError, "duplicate element-id"):
                 do_import(pptx, qmd, assets)
 
     def test_moved_and_deleted_title_role_are_excluded_and_duplicate_or_lost_marker_fails(self):
@@ -491,22 +443,28 @@ class M3ImportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "title-layout slide is ambiguous"):
                 do_import(pptx, qmd, assets)
 
-    def test_unsupported_content_on_ignored_title_slide_fails_closed(self):
-        for add_picture in (False, True):
-            with self.subTest(add_picture=add_picture), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                pptx, qmd, assets = make_deck(root, caption=False, title_marker=True)
-                prs = Presentation(str(pptx))
-                title_slide = prs.slides[-1]
-                if add_picture:
-                    title_slide.shapes.add_picture(str(root / "source.png"), Inches(1), Inches(1), Inches(1), Inches(1))
-                else:
-                    title_slide.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(.3)).text = "User content"
-                prs.save(pptx)
-                write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
-                with self.assertRaisesRegex(ValueError, "unsupported slide-local structure on title slide"):
-                    do_import(pptx, qmd, assets)
-                self.assertFalse((root / ".md-slide-tool" / "transactions").exists())
+    def test_title_slide_ignores_images_but_rejects_other_user_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx, qmd, assets = make_deck(root, caption=False, title_marker=True)
+            prs = Presentation(str(pptx))
+            prs.slides[-1].shapes.add_picture(str(root / "source.png"), Inches(1), Inches(1), Inches(1), Inches(1))
+            prs.save(pptx)
+            write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
+            do_import(pptx, qmd, assets)
+            self.assertEqual(json.loads(assets.read_text(encoding="utf-8"))["elements"], [])
+            self.assertIn(b"## Edited title", qmd.read_bytes())
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx, qmd, assets = make_deck(root, caption=False, title_marker=True)
+            prs = Presentation(str(pptx))
+            prs.slides[-1].shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(.3)).text = "User content"
+            prs.save(pptx)
+            write_custom_properties(pptx, {"md-slide-tool.qmd-body-sha256": qmd_body_sha256(qmd.read_bytes())})
+            with self.assertRaisesRegex(ValueError, "unsupported slide-local structure on title slide"):
+                do_import(pptx, qmd, assets)
+            self.assertFalse((root / ".md-slide-tool" / "transactions").exists())
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

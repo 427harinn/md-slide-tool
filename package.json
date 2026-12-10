@@ -14,7 +14,7 @@
     ],
     "scripts": {
         "start": "node ./cli/slidegen.js",
-        "test": "python3 -m unittest tests/test_postprocess_place.py tests/test_m2_stable_ids_assets.py tests/test_prepare_qmd_escape.py tests/test_m3_core.py tests/test_m3_import.py tests/test_m3_transaction.py tests/test_sync_checkpoint.py tests/test_sync_watch.py tests/test_status_events.py tests/test_watch_supervisor.py tests/test_m6_style.py tests/test_m6_extract.py tests/test_m6_generate.py && npm --prefix extensions/vscode test"
+        "test": "python3 -m unittest tests/test_postprocess_place.py tests/test_m2_stable_ids_assets.py tests/test_prepare_qmd_escape.py tests/test_m7_generate.py tests/test_m3_core.py tests/test_m3_import.py tests/test_m3_transaction.py tests/test_sync_checkpoint.py tests/test_sync_watch.py tests/test_status_events.py tests/test_watch_supervisor.py tests/test_m6_style.py tests/test_m6_extract.py tests/test_m6_generate.py && npm --prefix extensions/vscode test"
     },
     "dependencies": {
         "adm-zip": "^0.5.16",

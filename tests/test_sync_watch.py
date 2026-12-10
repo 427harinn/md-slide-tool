@@ -39,6 +39,45 @@ DOCUMENT_ID = "document-123e4567-e89b-42d3-a456-426614174000"
 
 
 class StableJudgmentTests(unittest.TestCase):
+    def test_m3_text_normalization_drops_image_nodes_and_keeps_neighboring_text(self):
+        ast = {"blocks": [
+            {"t": "Para", "c": [
+                {"t": "Str", "c": "before"},
+                {"t": "Image", "c": [["", [], []], [], ["legacy.png", ""]]},
+                {"t": "Space"},
+                {"t": "Str", "c": "after"},
+            ]},
+            {"t": "Para", "c": [
+                {"t": "Image", "c": [["", [], []], [], ["only.png", ""]]},
+            ]},
+            {"t": "Para", "c": [{"t": "Link", "c": [
+                ["", [], []],
+                [{"t": "Image", "c": [["", [], []], [], ["linked.png", ""]]}],
+                ["https://example.test", ""],
+            ]}]},
+        ]}
+        self.assertEqual(m3_content._drop_image_nodes(ast), {"blocks": [{
+            "t": "Para", "c": [
+                {"t": "Str", "c": "before"}, {"t": "Space"}, {"t": "Str", "c": "after"},
+            ],
+        }]})
+
+    def test_legacy_image_assets_are_ignored_without_reading_missing_files(self):
+        with tempfile.TemporaryDirectory() as temp_name:
+            project = Path(temp_name)
+            qmd = project / "deck.qmd"
+            assets = project / "deck.assets.json"
+            qmd.write_text("---\ntitle: Deck\n---\n\n## Slide\n\nText.\n", encoding="utf-8")
+            assets.write_text(json.dumps({"schemaVersion": 2, "elements": [{
+                "type": "image", "slideId": "slide-old", "path": "missing.png",
+                "x": 10, "y": 20, "width": 30, "height": 40,
+            }]}), encoding="utf-8")
+
+            qmd_bytes, assets_bytes, image_bytes = m3_content.read_content_inputs(qmd, assets)
+            self.assertEqual(qmd_bytes, qmd.read_bytes())
+            self.assertEqual(image_bytes, {})
+            self.assertEqual(json.loads(normalized_assets_bytes(assets_bytes))["elements"], [])
+
     def test_transitions_require_two_identical_poll_samples(self):
         debounce = StableJudgment()
         baseline = {"qmd": "q0", "pptx": "p0", "assets": "a0"}
@@ -445,7 +484,7 @@ class ConflictDiffTests(unittest.TestCase):
                 fenced_lines, fenced_joined, assets, assets, {}, {},
             ))
 
-    def test_slide_diff_includes_text_images_and_one_sided_slides(self):
+    def test_slide_diff_includes_text_and_one_sided_slides_but_ignores_images(self):
         sid_text = "slide-11111111-1111-4111-8111-111111111111"
         sid_image = "slide-22222222-2222-4222-8222-222222222222"
         sid_qmd = "slide-33333333-3333-4333-8333-333333333333"
@@ -469,11 +508,10 @@ class ConflictDiffTests(unittest.TestCase):
         slides = build_conflict_slides(qmd, pptx, q_assets, p_assets,
                                        {"qmd.png": b"one"}, {"pptx.png": b"two"})
         by_id = {slide["slideId"]: slide for slide in slides}
-        self.assertEqual(set(by_id), {sid_text, sid_image, sid_qmd, sid_pptx})
+        self.assertEqual(set(by_id), {sid_text, sid_qmd, sid_pptx})
         self.assertEqual(by_id[sid_text]["kind"], "text")
         self.assertIn("QMD words.", by_id[sid_text]["qmdText"])
         self.assertIn("PPTX words.", by_id[sid_text]["pptxText"])
-        self.assertEqual(by_id[sid_image]["kind"], "image")
         self.assertEqual(by_id[sid_qmd]["pptxText"], [])
         self.assertEqual(by_id[sid_pptx]["qmdText"], [])
 
@@ -544,8 +582,8 @@ class ConflictDiffTests(unittest.TestCase):
         self.assertIn(b"Edited body.", composed)
         self.assertNotIn(b"PPTX body.", composed)
         selected_assets = json.loads(_assets.decode("utf-8"))
-        self.assertEqual([entry["path"] for entry in selected_assets["elements"]], ["qmd.png"])
-        self.assertEqual(_images, {"qmd.png": b"qmd-image"})
+        self.assertEqual(selected_assets["elements"], [])
+        self.assertEqual(_images, {})
 
         conflict = {"conflictId": "episode", "slides": [{"slideId": sid}]}
         def resolution(choices, merged_texts_marker=True):
@@ -1450,7 +1488,7 @@ prs.save(path)
         self.assertIn("PPTX side edit", resolved)
         self.assertIn("QMD side edit", resolved)
 
-    def test_conflict_recheck_retries_if_referenced_image_changes_during_trial_import(self):
+    def test_conflict_recheck_ignores_legacy_image_file_changes_during_trial_import(self):
         marker = self.project / ".md-slide-tool" / "sync-paused"
         marker.write_text("", encoding="utf-8")
         self.qmd.write_text(self.qmd.read_text(encoding="utf-8") + "\nConcurrent QMD edit.\n",
@@ -1475,7 +1513,7 @@ prs.save(path)
                 record["documentId"], record, fingerprints,
             )
 
-        self.assertIsNone(result, "changed referenced bytes must discard the content classification")
+        self.assertEqual(result, "qmd_changed")
         self.assertNotEqual(image.read_bytes(), original_image)
         self.assertEqual(fingerprint_paths(self.qmd, self.pptx, self.assets), fingerprints)
 
@@ -1979,7 +2017,7 @@ prs.save(path)
         self.assertTrue(lock.exists())
         self._assert_status("in_sync")
 
-    def test_open_pptx_picture_replacement_with_stable_identity_requires_approval(self):
+    def test_open_pptx_picture_replacement_is_ignored_without_import_approval(self):
         lock = self.project / "~$deck.pptx"
         lock.write_text("", encoding="utf-8")
         self._write_vscode_state(dirty=False)
@@ -2003,27 +2041,15 @@ prs.save(path)
         )
 
         self._next("pptx_changed")
-        prompt_event = self._next_type("sync_import_prompt_requested")
-        prompt = json.loads((self.project / ".md-slide-tool" / "import-prompt.json").read_text(encoding="utf-8"))
-        self.assertEqual(prompt["requestId"], prompt_event["requestId"])
-        self._assert_no_type("sync_checkpoint_advanced", 0.25)
-        self._assert_no_type("sync_started", 0.15)
-        self.assertEqual(self.qmd.read_bytes(), before_qmd)
-        self.assertEqual(self.assets.read_bytes(), before_assets_bytes)
-        self.assertEqual(self.checkpoint.read_bytes(), before_checkpoint)
-
-        self._issue_import_approval(prompt)
-        self.assertEqual(self._next_type("sync_started")["phase"], "import")
-        self._next_type("sync_succeeded")
+        self._next_type("sync_checkpoint_advanced")
         self._next("in_sync")
         imported_assets = json.loads(self.assets.read_text(encoding="utf-8"))
-        imported_element = next(element for element in imported_assets["elements"] if element["elementId"] == element_id)
-        imported_image = self.project / imported_element["path"]
-        self.assertEqual(imported_image.read_bytes(), replacement_bytes)
-        self.assertEqual(imported_element["x"], before_geometry["x"])
-        self.assertEqual(imported_element["y"], before_geometry["y"])
-        self.assertEqual(imported_element["width"], before_geometry["width"])
-        self.assertEqual(imported_element["height"], before_geometry["height"])
+        self.assertEqual(imported_assets, before_assets)
+        self._assert_no_type("sync_import_prompt_requested", 0.2)
+        self._assert_no_type("sync_started", 0.15)
+        self.assertEqual(self.qmd.read_bytes(), before_qmd)
+        self.assertNotEqual(self.checkpoint.read_bytes(), before_checkpoint)
+        self.assertTrue((self.project / "picture.png").is_file())
         self.assertEqual(self.pptx.read_bytes(), saved_pptx_bytes)
         self.assertTrue(lock.exists())
         self._assert_status("in_sync")

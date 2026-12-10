@@ -2,7 +2,6 @@
 """Strict M3 import of an md-slide-tool managed presentation."""
 
 import argparse
-import hashlib
 import json
 import re
 import subprocess
@@ -17,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m2_identity import atomic_write_json, new_id, validate_id
 from m3_core import (
     MDST_PROPS, qmd_body_sha256, read_custom_properties, split_front_matter,
-    validate_assets, validate_crop, valid_document_id, write_custom_properties,
+    validate_assets, valid_document_id, write_custom_properties,
 )
 from m3_transaction import FileTransaction
 from m3_checkpoint import checkpoint_bytes, fingerprint_bytes, checkpoint_path, baseline_path
@@ -123,27 +122,62 @@ def escape_markdown(text):
     return "".join(("\\" + char) if char in string.punctuation else char for char in text)
 
 
-def crop_for_picture(shape):
-    src = shape._element.xpath("./p:blipFill/a:srcRect")
-    if not src:
-        return None
-    node = src[0]
-    crop = {"unit": "ooxml-percent"}
-    for key, xml_key in (("left", "l"), ("top", "t"), ("right", "r"), ("bottom", "b")):
-        try:
-            crop[key] = int(node.get(xml_key, "0"))
-        except ValueError as exc:
-            raise ValueError("invalid non-integer PowerPoint crop") from exc
-    return validate_crop(crop)
-
-
-def layout_crop(picture):
-    return crop_for_picture(picture)
-
-
 def slide_is_title_role(slide, document_id):
     expected = f"mdst-title-{document_id.removeprefix('document-')}"
     return slide.name == expected
+
+
+_SLIDE_ID_HEADING_RE = re.compile(rb'(?m)^##\s+.+?\{[^{}]*slide-id="(slide-[0-9a-f-]+)"[^{}]*\}[^\r\n]*(?:\r?\n|$)')
+_SOURCE_IMAGE_LINE_RE = re.compile(
+    r"^\s*!\[(?:\\.|[^\]])*\]\((?:<[^>]+>|(?:\\.|[^)])+)\)(?:\s*\{[^}]*\})?\s*$"
+)
+
+
+def preserve_qmd_image_rows(candidate_qmd: bytes, source_qmd: bytes) -> bytes:
+    """Keep unsupported source image rows for slides that still exist after text import."""
+    _source_front, source_body = split_front_matter(source_qmd)
+    source_sections = list(_SLIDE_ID_HEADING_RE.finditer(source_body))
+    image_rows: dict[bytes, list[bytes]] = {}
+    for index, heading in enumerate(source_sections):
+        end = source_sections[index + 1].start() if index + 1 < len(source_sections) else len(source_body)
+        sid = heading.group(1)
+        chunk = source_body[heading.start():end]
+        in_fence = False
+        fence_char = ""
+        fence_size = 0
+        for line in chunk.splitlines(keepends=True)[1:]:
+            text = line.decode("utf-8").rstrip("\r\n")
+            fence = re.match(r"^\s{0,3}(`{3,}|~{3,})", text)
+            if in_fence:
+                if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_size:
+                    in_fence = False
+                continue
+            if fence:
+                in_fence = True
+                fence_char = fence.group(1)[0]
+                fence_size = len(fence.group(1))
+                continue
+            if _SOURCE_IMAGE_LINE_RE.fullmatch(text):
+                image_rows.setdefault(sid, []).append(line)
+
+    _candidate_front, candidate_body = split_front_matter(candidate_qmd)
+    candidate_sections = list(_SLIDE_ID_HEADING_RE.finditer(candidate_body))
+    if not candidate_sections or not image_rows:
+        return candidate_qmd
+    prefix = candidate_body[:candidate_sections[0].start()]
+    rebuilt = [prefix]
+    for index, heading in enumerate(candidate_sections):
+        end = candidate_sections[index + 1].start() if index + 1 < len(candidate_sections) else len(candidate_body)
+        chunk = candidate_body[heading.start():end]
+        rows = image_rows.get(heading.group(1), [])
+        if rows:
+            if chunk and not chunk.endswith((b"\n", b"\r")):
+                chunk += b"\n"
+            if chunk and not chunk.endswith((b"\n\n", b"\r\n\r\n")):
+                chunk += b"\n"
+            chunk += b"".join(rows)
+        rebuilt.append(chunk)
+    return candidate_qmd[:len(candidate_qmd) - len(candidate_body)] + b"".join(rebuilt)
 
 
 def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTransaction,
@@ -170,43 +204,24 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
     assets = validate_assets(prior, document_id)
     if assets["schemaVersion"] != 2:
         raise ValueError("managed import requires assets schema v2; render first")
-    prior_by_id = {entry["elementId"]: entry for entry in assets["elements"]}
-
     prs = Presentation(str(pptx_path))
     title_count = sum(slide_is_title_role(slide, document_id) for slide in prs.slides)
     if title_count > 1:
         raise ValueError("duplicate title-role marker")
     slide_ids = set()
-    element_ids = set()
-    caption_by_element = {}
-    for slide in prs.slides:
-        for shape in slide.shapes:
-            if shape.name.startswith("mdst-caption-"):
-                if shape.is_placeholder or int(shape.shape_type) != TEXT_BOX_SHAPE_TYPE:
-                    raise ValueError("caption marker must be a non-placeholder text box")
-                eid = shape.name[len("mdst-caption-"):]
-                if not validate_id(eid, "element"):
-                    raise ValueError("malformed caption marker")
-                if eid in caption_by_element:
-                    raise ValueError("duplicate caption marker")
-                caption_by_element[eid] = shape.text.strip()
-
     rebuilt = []
-    layout_entries = []
-    extracted_writes = {}
-    referenced_caption_ids = set()
-    normal_slide_order = []
-    prior_path_users = {}
-    for entry in assets["elements"]:
-        prior_path_users.setdefault(entry["path"], set()).add(entry["elementId"])
     for slide in prs.slides:
         if slide_is_title_role(slide, document_id):
             # The reserved title role is excluded from QMD reconstruction,
-            # but its exact generated shape structure is still validated.
-            # T-301 render fixtures emit exactly one center-title placeholder;
-            # any subtitle/duplicate/other local shape may contain user data.
-            if (len(slide.shapes) != 1 or
-                    shape_placeholder_type(slide.shapes[0]) != 3):
+            # but its generated text structure is still validated. Pictures
+            # and their old caption markers are ignored with image import.
+            title_shapes = [shape for shape in slide.shapes if shape_placeholder_type(shape) == 3]
+            if (len(title_shapes) != 1 or any(
+                    shape_placeholder_type(shape) != 3
+                    and int(shape.shape_type) != PICTURE_SHAPE_TYPE
+                    and not (shape.name.startswith("mdst-caption-")
+                             and int(shape.shape_type) == TEXT_BOX_SHAPE_TYPE)
+                    for shape in slide.shapes)):
                 raise ValueError("unsupported slide-local structure on title slide")
             continue
         sid = slide.name
@@ -233,51 +248,17 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
         contents = []
         if body_shapes:
             contents.extend(text_and_kind(body_shapes[0]))
-        image_lines = []
         for shape in slide.shapes:
             phtype = shape_placeholder_type(shape)
             if phtype in (1, 2, 7):
                 continue
             if phtype == 3:
                 continue
-            if shape.name.startswith("mdst-caption-"):
+            if shape.name.startswith("mdst-caption-") and int(shape.shape_type) == TEXT_BOX_SHAPE_TYPE:
                 continue
             if int(shape.shape_type) == PICTURE_SHAPE_TYPE:
-                if int(shape.rotation) != 0:
-                    raise ValueError("picture rotation is unsupported")
-                eid = shape.name
-                if eid.startswith("element-") and not validate_id(eid, "element"):
-                    raise ValueError("malformed element-id")
-                if not eid.startswith("element-"):
-                    eid = new_id("element")
-                    shape.name = eid
-                if eid in element_ids:
-                    raise ValueError("duplicate element-id")
-                element_ids.add(eid)
-                caption = caption_by_element.get(eid, "")
-                if eid in caption_by_element:
-                    referenced_caption_ids.add(eid)
-                blob = shape.image.blob
-                digest = hashlib.sha256(blob).hexdigest()
-                previous = prior_by_id.get(eid)
-                source = previous.get("path") if previous else None
-                source_path = (qmd_path.parent / source).resolve(strict=False) if source else None
-                if source_path and source_path.is_file() and hashlib.sha256(source_path.read_bytes()).hexdigest() == digest:
-                    image_path = source
-                else:
-                    ext = shape.image.ext.lower() or "bin"
-                    image_path = f"img/imported/{eid}.{ext}"
-                    shared_by_other = prior_path_users.get(image_path, set()) - {eid}
-                    if shared_by_other:
-                        image_path = f"img/imported/{eid}-{digest[:12]}.{ext}"
-                    extracted_writes[qmd_path.parent / image_path] = blob
-                crop = layout_crop(shape)
-                entry = {"slideId": sid, "elementId": eid, "type": "image", "path": image_path,
-                         "x": int(shape.left), "y": int(shape.top), "width": int(shape.width), "height": int(shape.height)}
-                if crop is not None:
-                    entry["crop"] = crop
-                layout_entries.append(entry)
-                image_lines.append(f'![{escape_markdown(caption)}]({image_path}){{element-id="{eid}"}}')
+                # Image import is retired. Ignore pictures so supported text
+                # and slide structure can still be synchronized.
                 continue
             raise ValueError(f"unsupported slide-local shape: {shape.shape_type} / {shape.name}")
         lines = [f'## {escape_markdown(title)} {{slide-id="{sid}"}}']
@@ -291,33 +272,16 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
                     lines.append("")
                     current_list = kind
                 lines.append(("- " if kind == "bullet" else "1. ") + escape_markdown(text))
-        if image_lines:
-            lines.extend(["", *image_lines])
         rebuilt.append("\n".join(lines))
-        normal_slide_order.append(sid)
-    orphaned = set(caption_by_element) - referenced_caption_ids
-    if orphaned:
-        raise ValueError("orphan caption marker")
     body = ("\n\n" if rebuilt else "").join(rebuilt)
     new_qmd = front + body.encode("utf-8")
     if candidate_qmd_path is not None:
         new_qmd = candidate_qmd_path.read_bytes()
-
-    # Drop deleted images from imported storage only; never delete source files.
-    present_ids = set(element_ids)
-    retained_paths = {entry["path"] for entry in layout_entries}
-    staged_deletes = set()
-    for prior_entry in assets["elements"]:
-        if prior_entry["elementId"] not in present_ids:
-            old_path = prior_entry.get("path", "")
-            if old_path.startswith("img/imported/") and old_path not in retained_paths and old_path not in staged_deletes:
-                target = qmd_path.parent / old_path
-                tx.stage(target, None)
-                staged_deletes.add(old_path)
+    new_qmd = preserve_qmd_image_rows(new_qmd, raw_qmd)
 
     new_assets = {"schemaVersion": 2, "documentId": document_id,
                   "slideSize": {"width": int(prs.slide_width), "height": int(prs.slide_height), "unit": "emu"},
-                  "elements": layout_entries}
+                  "elements": []}
     # IDs and baseline are written into the staged PPTX before commit.
     with tempfile.TemporaryDirectory(dir=str(qmd_path.parent)) as tempdir:
         staged_pptx = Path(tempdir) / pptx_path.name
@@ -336,24 +300,8 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
     tx.stage(qmd_path, new_qmd)
     new_assets_bytes = (json.dumps(new_assets, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tx.stage(assets_path, new_assets_bytes)
-    for target, blob in extracted_writes.items():
-        tx.stage(target, blob)
-    imported_images = {}
-    for element in new_assets["elements"]:
-        image_path = element.get("path")
-        if not isinstance(image_path, str):
-            continue
-        staged_path = (qmd_path.parent / image_path).resolve()
-        try:
-            staged_path.relative_to(qmd_path.parent.resolve())
-        except ValueError as exc:
-            raise ValueError(f"referenced image escapes project: {image_path}") from exc
-        if staged_path in extracted_writes:
-            imported_images[image_path] = extracted_writes[staged_path]
-        elif staged_path.is_file():
-            imported_images[image_path] = staged_path.read_bytes()
     content_hash, front_hash = checkpoint_content_hashes_or_legacy(
-        new_qmd, new_assets_bytes, imported_images,
+        new_qmd, new_assets_bytes, {},
     )
     tx.stage(checkpoint_path(qmd_path.parent, document_id), checkpoint_bytes(
         document_id, "import", fingerprint_bytes(new_qmd, checkpoint_pptx, new_assets_bytes),
@@ -362,7 +310,7 @@ def reconstruct(pptx_path: Path, qmd_path: Path, assets_path: Path, tx: FileTran
     if defer_render:
         pending = qmd_path.parent / ".md-slide-tool" / "pending-render" / document_id
         tx.stage(pending, b"\n")
-    return len(rebuilt), len(layout_entries)
+    return len(rebuilt), 0
 
 
 def main():

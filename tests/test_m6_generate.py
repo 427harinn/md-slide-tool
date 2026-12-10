@@ -325,10 +325,9 @@ compare.divider { x: 16cm; y: 0cm; w: 0.1cm; h: 8cm; }
         self.style.write_text(compare_style, encoding="utf-8")
         self.qmd.write_text(compare_qmd, encoding="utf-8")
         prepared_qmd = self.root / "prepared.qmd"
-        metadata = self.root / "images.json"
         subprocess.run(
             [sys.executable, "scripts/prepare-qmd-for-pptx.py", "--input", str(self.qmd),
-             "--output", str(prepared_qmd), "--images-json", str(metadata)],
+             "--output", str(prepared_qmd)],
             check=True, capture_output=True,
         )
         self.assertNotIn("### Left", prepared_qmd.read_text(encoding="utf-8"))
@@ -345,7 +344,7 @@ band.band { x: 1cm; y: 1cm; w: 20cm; h: 1cm; fill: #FFCC00; }
         self.qmd.write_text(band_qmd, encoding="utf-8")
         subprocess.run(
             [sys.executable, "scripts/prepare-qmd-for-pptx.py", "--input", str(self.qmd),
-             "--output", str(prepared_qmd), "--images-json", str(metadata)],
+             "--output", str(prepared_qmd)],
             check=True, capture_output=True,
         )
         self.assertNotIn("Summary", prepared_qmd.read_text(encoding="utf-8"))
@@ -483,12 +482,10 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
             f'## Sample {{slide-id="{slide_id}"}}\n\n::: {{.grid}}\n- A | B\n- C | D\n:::\n',
             encoding="utf-8",
         )
-        images = self.root / "deck.images.json"
-        images.write_text(json.dumps([{"slide_index": 0, "slide_id": slide_id, "title": "Sample", "images": []}]), encoding="utf-8")
         assets = self.root / "deck.assets.json"
         assets.write_text(json.dumps({"schemaVersion": 2, "documentId": document_id, "slideSize": None, "elements": []}), encoding="utf-8")
         subprocess.run([sys.executable, "scripts/postprocess-pptx.py", "--pptx", str(self.pptx),
-                        "--images-json", str(images), "--assets", str(assets), "--qmd", str(self.qmd)],
+                        "--assets", str(assets), "--qmd", str(self.root / "deck.qmd")],
                        check=True, capture_output=True)
         processed = Presentation(str(self.pptx)).slides[0]
         self.assertNotIn("ms6:grid:1:card", self.named(processed))
@@ -617,14 +614,13 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
         self.assertIn("frame selector is missing", output)
         self.assertEqual(len(slide.shapes), 0)
         rendered = self.root / "render.qmd"
-        metadata = self.root / "images.json"
         subprocess.run([sys.executable, "scripts/prepare-qmd-for-pptx.py", "--input", str(self.qmd),
-                        "--output", str(rendered), "--images-json", str(metadata)], check=True, capture_output=True)
+                        "--output", str(rendered)], check=True, capture_output=True)
         self.assertIn("![chart](img/chart.png)", rendered.read_text(encoding="utf-8"))
         self.qmd.write_text(self.qmd_text("::: {.grid}\n- ![chart](img/chart.png) | Title | Body\n:::\n"), encoding="utf-8")
         self.style.write_text("frame { margin-left: 1cm; }\ngrid.card { x: 0cm; y: 0cm; w: 8cm; h: 6cm; }\n", encoding="utf-8")
         subprocess.run([sys.executable, "scripts/prepare-qmd-for-pptx.py", "--input", str(self.qmd),
-                        "--output", str(rendered), "--images-json", str(metadata)], check=True, capture_output=True)
+                        "--output", str(rendered)], check=True, capture_output=True)
         self.assertNotIn("- ![chart](img/chart.png) | Title | Body", rendered.read_text(encoding="utf-8"))
 
 
