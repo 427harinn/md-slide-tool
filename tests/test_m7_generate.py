@@ -674,6 +674,119 @@ class M7BlockRenderingTests(unittest.TestCase):
 
 
 class M7WarningTests(unittest.TestCase):
+    def test_notes_heading_does_not_shift_following_slide_body_assignment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx_path, qmd_path = root / "deck.pptx", root / "deck.qmd"
+            style_path = root / "style.css"
+            style_path.write_text("frame { margin-left: 0cm; }\ngrid.card { w: 1cm; h: 1cm; }\n", encoding="utf-8")
+            qmd_path.write_text(
+                "## First\n::: {.grid}\n- A | first\n:::\n"
+                "## Second\n::: {.notes}\n## Hidden notes heading\nSpeaker notes\n:::\n"
+                "Ordinary body\n::: {.grid}\n- B | second\n:::\n", encoding="utf-8"
+            )
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(str(pptx_path))
+            m7_generate.generate(pptx_path, qmd_path, style_path)
+            rendered = Presentation(str(pptx_path))
+            second_slide_card = next(shape for shape in rendered.slides[1].shapes if shape.shape_type == 1)
+        self.assertGreaterEqual(second_slide_card.top / 360000, 3.8)
+
+    def test_fenced_code_outside_div_counts_as_ordinary_body_lines(self):
+        with tempfile.TemporaryDirectory() as temp:
+            qmd_path = Path(temp) / "deck.qmd"
+            qmd_path.write_text(
+                "## One\n```{python}\nprint('one')\nprint('two')\n```\n"
+                "::: {.notes}\nSpeaker notes\n:::\n::: {.grid}\n- A | one\n:::\n",
+                encoding="utf-8",
+            )
+            counts = m7_generate._ordinary_body_line_counts(qmd_path)
+        # The opening fence, both source lines, and closing fence are non-empty
+        # top-level QMD lines. Notes and generated-block div contents are excluded.
+        self.assertEqual(counts, {0: 4})
+
+    def test_compare_intro_fallback_uses_effective_body_top(self):
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        warnings = []
+        shapes = m7_generate._draw_block(
+            slide,
+            {"kind": "compare", "content": ["Intro", "### Left", "- A", "### Right", "- B"]},
+            RGBColor(10, 20, 30), warnings, 1, 3.8, 13.2,
+        )
+        self.assertAlmostEqual(shapes[0].top / 360000, 3.8, places=3)
+
+    def test_ordinary_note_moves_grid_to_reserved_body_area(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx_path, qmd_path = root / "deck.pptx", root / "deck.qmd"
+            style_path = root / "style.css"
+            style_path.write_text("frame { margin-left: 0cm; }\ngrid.card { w: 1cm; h: 1cm; }\n", encoding="utf-8")
+            qmd_path.write_text(
+                "## One\nNote: ordinary content\n::: {.grid}\n- A | one\n- B | two\n:::\n", encoding="utf-8"
+            )
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(str(pptx_path))
+            warnings = m7_generate.generate(pptx_path, qmd_path, style_path)
+            rendered = Presentation(str(pptx_path))
+            card = next(shape for shape in rendered.slides[0].shapes if shape.shape_type == 1)
+        self.assertGreaterEqual(card.top / 360000, 3.8)
+        self.assertFalse(any("通常本文が多く" in warning for warning in warnings))
+
+    def test_three_ordinary_lines_warn_about_block_overlap(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx_path, qmd_path = root / "deck.pptx", root / "deck.qmd"
+            style_path = root / "style.css"
+            style_path.write_text("frame { margin-left: 0cm; }\ngrid.card { w: 1cm; h: 1cm; }\n", encoding="utf-8")
+            qmd_path.write_text(
+                "## One\nNote one\nNote two\n| A | B |\n"
+                "::: {.grid}\n- A | one\n- B | two\n:::\n", encoding="utf-8"
+            )
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(str(pptx_path))
+            warnings = m7_generate.generate(pptx_path, qmd_path, style_path)
+        self.assertTrue(any("通常本文が多く、ブロックと重なるおそれがあります" in warning
+                            for warning in warnings))
+
+    def test_blocks_and_notes_only_keep_default_body_top(self):
+        for prefix in ("", "::: {.notes}\nSpeaker notes\n:::\n"):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                pptx_path, qmd_path = root / "deck.pptx", root / "deck.qmd"
+                style_path = root / "style.css"
+                style_path.write_text("frame { margin-left: 0cm; }\ngrid.card { w: 1cm; h: 1cm; }\n", encoding="utf-8")
+                qmd_path.write_text(
+                    "## One\n" + prefix + "::: {.grid}\n- A | one\n- B | two\n:::\n", encoding="utf-8"
+                )
+                presentation = Presentation()
+                presentation.slides.add_slide(presentation.slide_layouts[6])
+                presentation.save(str(pptx_path))
+                m7_generate.generate(pptx_path, qmd_path, style_path)
+                rendered = Presentation(str(pptx_path))
+                card = next(shape for shape in rendered.slides[0].shapes if shape.shape_type == 1)
+                self.assertAlmostEqual(card.top / 360000, 2.4, places=3)
+
+    def test_slot_coordinates_remain_slide_relative_with_ordinary_body(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx_path, qmd_path = root / "deck.pptx", root / "deck.qmd"
+            qmd_path.write_text(
+                '## One\nOrdinary note\n::: {.slot name="diagram.png" x="2" y="2.4" w="8" h="6"}\n'
+                "Diagram\n:::\n", encoding="utf-8"
+            )
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(str(pptx_path))
+            m7_generate.generate(pptx_path, qmd_path, root / "style.css")
+            rendered = Presentation(str(pptx_path))
+            slot = next(shape for shape in rendered.slides[0].shapes if shape.shape_type == 1)
+        self.assertEqual((slot.left / 360000, slot.top / 360000), (2.0, 2.4))
+
     def test_qmd_image_row_warns_with_path_even_when_file_exists(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
