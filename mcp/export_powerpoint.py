@@ -8,6 +8,21 @@ import pythoncom
 import win32com.client
 
 
+def _powerpoint_pid(app) -> int | None:
+    """Return this COM instance's process ID when its window handle is available."""
+    try:
+        hwnd = int(app.Hwnd)
+        if not hwnd:
+            return None
+        pid = ctypes.c_ulong()
+        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value) or None
+    except Exception:
+        # Export does not depend on this handle; it only lets the caller clean up
+        # this isolated PowerPoint instance if the export times out.
+        return None
+
+
 def main() -> int:
     pptx = Path(sys.argv[1]).resolve()
     output = Path(sys.argv[2]).resolve()
@@ -17,10 +32,9 @@ def main() -> int:
     presentation = None
     try:
         app = win32com.client.DispatchEx("PowerPoint.Application")
-        hwnd = int(app.HWND)
-        pid = ctypes.c_ulong()
-        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        pid_path.write_text(str(pid.value), encoding="ascii")
+        pid = _powerpoint_pid(app)
+        if pid is not None:
+            pid_path.write_text(str(pid), encoding="ascii")
         app.Visible = True
         presentation = app.Presentations.Open(str(pptx), WithWindow=False, ReadOnly=True)
         presentation.Export(str(output), "PNG", 1280, 720)

@@ -1,19 +1,92 @@
 import json
 import importlib.util
+import ctypes
 import tempfile
 import unittest
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
 SERVER_PATH = Path(__file__).parents[1] / "mcp" / "server.py"
+EXPORT_PATH = Path(__file__).parents[1] / "mcp" / "export_powerpoint.py"
 SPEC = importlib.util.spec_from_file_location("slide_mcp_server", SERVER_PATH)
 server = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def _load_exporter(self):
+        pythoncom = types.ModuleType("pythoncom")
+        pythoncom.CoInitialize = lambda: None
+        pythoncom.CoUninitialize = lambda: None
+        win32com = types.ModuleType("win32com")
+        client = types.ModuleType("win32com.client")
+        win32com.client = client
+        with patch.dict(sys.modules, {"pythoncom": pythoncom, "win32com": win32com, "win32com.client": client}):
+            spec = importlib.util.spec_from_file_location("test_export_powerpoint", EXPORT_PATH)
+            exporter = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(exporter)
+        return exporter
+
+    def test_powerpoint_pid_uses_hwnd_property(self):
+        exporter = self._load_exporter()
+        handle = 1234
+
+        class User32:
+            @staticmethod
+            def GetWindowThreadProcessId(hwnd, pid_pointer):
+                self.assertEqual(hwnd, handle)
+                ctypes.cast(pid_pointer, ctypes.POINTER(ctypes.c_ulong)).contents.value = 9876
+
+        with patch.object(exporter.ctypes, "windll", types.SimpleNamespace(user32=User32), create=True):
+            pid = exporter._powerpoint_pid(types.SimpleNamespace(Hwnd=handle, HWND=lambda: -1))
+
+        self.assertEqual(pid, 9876)
+
+    def test_powerpoint_pid_is_optional_when_hwnd_unavailable(self):
+        exporter = self._load_exporter()
+        app = types.SimpleNamespace(HWND=lambda: 1234)
+        self.assertIsNone(exporter._powerpoint_pid(app))
+
+    def test_export_continues_when_hwnd_is_unavailable(self):
+        exporter = self._load_exporter()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pptx = root / "deck.pptx"
+            output = root / "images"
+            pid_path = root / ".powerpoint-pid"
+
+            class Presentation:
+                def Open(self, *_args, **_kwargs):
+                    return self
+
+                def Export(self, destination, *_args):
+                    Path(destination).mkdir()
+                    (Path(destination) / "Slide1.PNG").write_bytes(b"png")
+
+                def Close(self):
+                    pass
+
+            class Application:
+                Visible = False
+                Presentations = Presentation()
+
+                @property
+                def Hwnd(self):
+                    raise RuntimeError("PowerPoint window handle is unavailable")
+
+                def Quit(self):
+                    pass
+
+            exporter.win32com.client.DispatchEx = lambda *_args: Application()
+            with patch.object(sys, "argv", [str(EXPORT_PATH), str(pptx), str(output), str(pid_path)]):
+                self.assertEqual(exporter.main(), 0)
+
+            self.assertTrue((output / "slide-0001.png").is_file())
+            self.assertFalse(pid_path.exists())
+
     def test_template_catalog_includes_palette_outline_and_materials(self):
         info = server._template_info("company_blue")
         self.assertTrue(info["palette"])
