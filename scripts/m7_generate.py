@@ -166,17 +166,86 @@ def _ordinary_body_line_counts(qmd_path: Path) -> Dict[int, int]:
     return counts
 
 
-def _item_text(raw: str) -> Tuple[str, str]:
+def _parse_item(raw: str) -> Tuple[str, str, Optional[str], str, bool]:
+    """Return label, body, image filename/description, and malformed-image flag."""
     match = ITEM_LINE.match(raw)
     value = match.group(1).strip() if match else raw.strip()
-    if "|" in value:
-        label, body = value.split("|", 1)
-        return label.strip(), body.strip()
-    return "", value
+    fields = value.split("|")
+    if len(fields) < 2:
+        return "", value, None, "", False
+    label, body = fields[0].strip(), fields[1].strip()
+    if len(fields) >= 3 and fields[2].strip().startswith("img:"):
+        spec = fields[2].strip()[4:].strip()
+        filename_parts = spec.split(maxsplit=1)
+        filename = filename_parts[0] if filename_parts else ""
+        description = filename_parts[1] if len(filename_parts) > 1 else ""
+        description = " | ".join(part.strip() for part in [description, *fields[3:]] if part.strip())
+        if not filename:
+            return label, body, None, "", True
+        return label, body, filename, description, False
+    return label, "|".join(fields[1:]).strip(), None, "", False
+
+
+def _item_text(raw: str) -> Tuple[str, str]:
+    label, body, _filename, _description, _malformed = _parse_item(raw)
+    return label, body
 
 
 def _items(block: dict) -> List[Tuple[str, str]]:
     return [_item_text(line) for line in block.get("content", []) if line.strip()]
+
+
+def _items_with_images(block: dict) -> List[Tuple[str, str, Optional[str], str, bool]]:
+    return [_parse_item(line) for line in block.get("content", []) if line.strip()]
+
+
+def _strip_item_image_fields(block: dict) -> dict:
+    """Remove img metadata from list items before ordinary fallback rendering."""
+    content = []
+    for line in block.get("content", []):
+        match = ITEM_LINE.match(line)
+        if not match:
+            content.append(line)
+            continue
+        label, body, _filename, _description, malformed = _parse_item(line)
+        if "|" not in match.group(1):
+            content.append(line)
+        else:
+            content.append(f"{line[:match.start(1)]}{label} | {body}")
+    return {**block, "content": content}
+
+
+def _card_image_label_height(filename: str, description: str, width_cm: float) -> float:
+    height = _estimate_text_height(filename, width_cm, 12)
+    if description:
+        height += _estimate_text_height(description, width_cm, 10)
+    return height
+
+
+def _draw_card_image_slot(slide, x: float, y: float, w: float, h: float,
+                          filename: str, description: str, accent: RGBColor) -> List[Any]:
+    slot = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(x), Cm(y), Cm(w), Cm(h))
+    slot.fill.solid()
+    slot.fill.fore_color.rgb = _lighten(accent)
+    slot.line.color.rgb = accent
+    slot.line.width = Pt(1.5)
+    try:
+        slot.adjustments[0] = 0.08
+    except (IndexError, ValueError):
+        pass
+    label = _textbox(slide, x + .12, y + .06, max(.1, w - .24), max(.1, h - .12))
+    label.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    label.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+    run = label.text_frame.paragraphs[0].add_run()
+    run.text = filename
+    _font(run, 12, True, accent)
+    if description:
+        paragraph = label.text_frame.add_paragraph()
+        paragraph.alignment = PP_ALIGN.CENTER
+        run = paragraph.add_run()
+        run.text = description
+        _font(run, 10)
+    return [slot, label]
 
 
 def _has_non_item_content(block: dict) -> bool:
@@ -479,10 +548,25 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
     if kind in {"flowh", "cols3h"} and size not in {"auto", "fill"}:
         _warn(warnings, slide_no, kind, f"size={size} は未対応です。size=auto として描画します")
         size = "auto"
+    image_items = _items_with_images(block)
+    has_image_fields = any(filename or malformed for _, _, filename, _, malformed in image_items)
+    if has_image_fields:
+        if (kind not in {"flowh", "cols3h"} or variant != "cards"
+                or _has_non_item_content(block)):
+            _warn(warnings, slide_no, kind,
+                  "img 指定は flowh / cols3h の variant=cards でのみ描画できます。指定を無視します")
+        for index, (label, body, filename, description, malformed) in enumerate(image_items, start=1):
+            if malformed:
+                _warn(warnings, slide_no, kind, f"アイテム{index}の img: にファイル名がありません。画像なしで描画します")
+            elif filename and kind in {"flowh", "cols3h"} and variant == "cards":
+                continue
+            elif filename:
+                continue
+        block = _strip_item_image_fields(block)
     if kind == "slot":
         return _draw_slot(slide, block, accent, warnings, slide_no, body_y, body_h)
-    items = _items(block)
     raw = _block_content_text(block)
+    items = [(label, body) for label, body, _filename, _description, _malformed in image_items]
     if kind not in KNOWN_BLOCKS:
         return _draw_fallback(slide, block, warnings, slide_no, body_y, body_h)
     if kind in {"flowv", "flowh", "grid", "cols3h", "cols3v"} and _has_non_item_content(block):
@@ -533,20 +617,43 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
         if variant == "text":
             return _draw_text_flowh(slide, items, accent, attrs.get("sep", "→"), warnings, slide_no,
                                     body_y, body_h)
-        estimated = max((_estimated_item_height(label, body, card_w - .3, 20, 17, 20)
-                         for label, body in items), default=0) + .24
+        item_heights = [_estimated_item_height(label, body, card_w - .3, 20, 17, 20)
+                        for label, body in items]
+        estimated = max(item_heights, default=0) + .24
+        if size == "auto" and variant == "cards":
+            image_required = [item_heights[i] + .48 + max(
+                1.2, _card_image_label_height(item[2], item[3], card_w - .54) + .12)
+                for i, item in enumerate(image_items) if i < len(item_heights) and item[2]]
+            estimated = max(estimated, max(image_required, default=0))
         card_h = 7.2 if size == "fill" else min(7.2, max(3.4, estimated))
         start_y = body_y + (body_h - card_h) / 2
         for i, (label, body) in enumerate(items):
             x = BODY_X + i * (card_w + gap)
             card = _rounded_card(slide, x, start_y, card_w, card_h, accent); shapes.append(card)
-            box = _textbox(slide, x + .15, start_y + .12, card_w - .3, card_h - .24)
+            image = image_items[i] if i < len(image_items) else (label, body, None, "", False)
+            filename, description = image[2], image[3]
+            content_height = _estimated_item_height(label, body, card_w - .3, 20, 17, 20)
+            box_height = card_h - .24
+            slot_height = card_h - .12 - (.12 + content_height + .2)
+            required_slot_height = max(1.2, _card_image_label_height(filename or "", description, card_w - .54) + .12)
+            if filename and slot_height >= required_slot_height:
+                box_height = min(box_height, content_height + .04)
+            elif filename:
+                _warn(warnings, slide_no, kind,
+                      f"{filename} の画像枠を置く空きが必要な高さの空きがありません。テキストを優先して画像なしで描画します")
+                filename = None
+            box = _textbox(slide, x + .15, start_y + .12, card_w - .3, box_height)
             p = box.text_frame.paragraphs[0]; p.text = label or body
             for run in p.runs: _font(run, 20, True)
             if label:
                 p2 = box.text_frame.add_paragraph(); p2.text = body
                 for run in p2.runs: _font(run, 17)
             shapes.append(box)
+            if filename:
+                slot_y = start_y + .12 + box_height + .2
+                slot_h = start_y + card_h - .12 - slot_y
+                shapes.extend(_draw_card_image_slot(slide, x + .15, slot_y, card_w - .3, slot_h,
+                                                    filename, description, accent))
             if i < n - 1:
                 arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, Cm(x + card_w + (gap - 1.0) / 2), Cm(start_y + (card_h - 1.8) / 2), Cm(1.0), Cm(1.8))
                 arrow.fill.solid(); arrow.fill.fore_color.rgb = accent; arrow.line.fill.background(); shapes.append(arrow)
@@ -575,19 +682,42 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
             if _estimate_overflow(f"{label}\n{body}", card_w - .5, card_h - .5, 34): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "cols3h":
         n = len(items); gap = .85; card_w = 9.3 if n == 3 else max(1.0, (BODY_W - gap * max(0,n-1))/max(1,n))
-        estimated = max((_estimated_item_height(label, body, card_w - .4, 22, 17, 22)
-                         for label, body in items), default=0) + .3
+        item_heights = [_estimated_item_height(label, body, card_w - .4, 22, 17, 22)
+                        for label, body in items]
+        estimated = max(item_heights, default=0) + .3
+        if size == "auto" and variant == "cards":
+            image_required = [item_heights[i] + .54 + max(
+                1.2, _card_image_label_height(item[2], item[3], card_w - .64) + .12)
+                for i, item in enumerate(image_items) if i < len(item_heights) and item[2]]
+            estimated = max(estimated, max(image_required, default=0))
         card_h = 9.0 if size == "fill" else min(9.0, max(4.2, estimated))
         for i, (label, body) in enumerate(items):
             y = body_y + (body_h - card_h) / 2
             x = BODY_X + i * (card_w + gap); card = _rounded_card(slide, x, y, card_w, card_h, accent); shapes.append(card)
-            box = _textbox(slide, x + .2, y + .15, card_w - .4, card_h - .3)
+            image = image_items[i] if i < len(image_items) else (label, body, None, "", False)
+            filename, description = image[2], image[3]
+            content_height = _estimated_item_height(label, body, card_w - .4, 22, 17, 22)
+            box_height = card_h - .3
+            slot_height = card_h - .15 - (.15 + content_height + .2)
+            required_slot_height = max(1.2, _card_image_label_height(filename or "", description, card_w - .64) + .12)
+            if filename and slot_height >= required_slot_height:
+                box_height = min(box_height, content_height + .04)
+            elif filename:
+                _warn(warnings, slide_no, kind,
+                      f"{filename} の画像枠を置く空きが必要な高さの空きがありません。テキストを優先して画像なしで描画します")
+                filename = None
+            box = _textbox(slide, x + .2, y + .15, card_w - .4, box_height)
             p = box.text_frame.paragraphs[0]; p.text = label or body
             for run in p.runs: _font(run, 22, True)
             if label:
                 p2 = box.text_frame.add_paragraph(); p2.text = body
                 for run in p2.runs: _font(run, 17)
             shapes.append(box)
+            if filename:
+                slot_y = y + .15 + box_height + .2
+                slot_h = y + card_h - .15 - slot_y
+                shapes.extend(_draw_card_image_slot(slide, x + .2, slot_y, card_w - .4, slot_h,
+                                                    filename, description, accent))
             if _estimate_overflow(f"{label}\n{body}", card_w - .4, card_h - .3, 22): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "cols3v":
         pitch = body_h / len(items)

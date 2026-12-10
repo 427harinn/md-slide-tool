@@ -691,6 +691,199 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.assertTrue(any("compare" in warning and "カード内テキスト" in warning for warning in warnings))
 
 
+class M7CardImageTests(unittest.TestCase):
+    def setUp(self):
+        self.presentation = Presentation()
+        self.slide = self.presentation.slides.add_slide(self.presentation.slide_layouts[6])
+        self.accent = RGBColor(20, 80, 140)
+
+    @staticmethod
+    def image_slots(shapes):
+        return [shape for shape in shapes
+                if shape.shape_type == 1 and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE
+                and shape.line.width == Pt(1.5)]
+
+    def test_flowh_and_cols3h_draw_requested_image_only_inside_its_card(self):
+        for kind, size, content in (
+            ("flowh", "fill", ["- A | first body | img:folder.png Shared folder | Meeting prep",
+                                "- B | second body"]),
+            ("cols3h", "auto", ["- A | first body | img:folder.png Shared folder | Meeting prep",
+                                  "- B | second body", "- C | third body"]),
+        ):
+            with self.subTest(kind=kind, size=size):
+                warnings = []
+                shapes = m7_generate._draw_block(
+                    self.slide, {"kind": kind, "attrs": {"size": size}, "content": content},
+                    self.accent, warnings, 1,
+                )
+                cards = [shape for shape in shapes if shape.shape_type == 1
+                         and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE
+                         and shape.line.width == Pt(2.25)]
+                slots = self.image_slots(shapes)
+                label = next(shape for shape in shapes if shape.shape_type == 17
+                             and "folder.png" in shape.text_frame.text)
+                self.assertEqual(len(cards), len(content))
+                self.assertEqual(len(slots), 1)
+                self.assertIn("Shared folder | Meeting prep", label.text_frame.text)
+                self.assertEqual(label.text_frame.paragraphs[0].text, "folder.png")
+                self.assertEqual(warnings, [])
+                card = cards[0]
+                slot = slots[0]
+                self.assertGreaterEqual(slot.left, card.left)
+                self.assertGreaterEqual(slot.top, card.top)
+                self.assertLessEqual(slot.left + slot.width, card.left + card.width)
+                self.assertLessEqual(slot.top + slot.height, card.top + card.height)
+                for text_box in (shape for shape in shapes if shape.shape_type == 17 and shape is not label):
+                    self.assertFalse(
+                        text_box.left < slot.left + slot.width
+                        and text_box.left + text_box.width > slot.left
+                        and text_box.top < slot.top + slot.height
+                        and text_box.top + text_box.height > slot.top,
+                        f"text overlaps image slot for {kind}/{size}",
+                    )
+
+    def test_fill_and_auto_keep_text_and_image_separate(self):
+        for kind in ("flowh", "cols3h"):
+            for size in ("fill", "auto"):
+                with self.subTest(kind=kind, size=size):
+                    items = ["- A | body that remains readable | img:one.png Diagram"]
+                    if kind == "flowh":
+                        items.append("- B | other body")
+                    else:
+                        items.extend(("- B | other body", "- C | last body"))
+                    shapes = m7_generate._draw_block(
+                        self.slide, {"kind": kind, "attrs": {"size": size}, "content": items},
+                        self.accent, [], 1,
+                    )
+                    self.assertEqual(len(self.image_slots(shapes)), 1)
+                    slot = self.image_slots(shapes)[0]
+                    item_text = next(shape for shape in shapes if shape.shape_type == 17
+                                     and "body that remains readable" in shape.text_frame.text)
+                    self.assertTrue(item_text.text_frame.text.startswith("A"))
+                    self.assertLessEqual(item_text.top + item_text.height, slot.top)
+
+    def test_optional_description_malformed_filename_and_pipe_body(self):
+        warnings = []
+        shapes = m7_generate._draw_block(
+            self.slide,
+            {"kind": "flowh", "content": [
+                "- A | keep A | img:only-name.png",
+                "- B | body before|body after",
+                "- C | keep C | img:",
+            ]},
+            self.accent, warnings, 1,
+        )
+        boxes = [shape for shape in shapes if shape.shape_type == 17]
+        self.assertTrue(any(box.text_frame.text.startswith("A\nkeep A") for box in boxes))
+        self.assertTrue(any("B\nbody before|body after" == box.text_frame.text for box in boxes))
+        self.assertTrue(any("C\nkeep C" == box.text_frame.text for box in boxes))
+        labels = [shape.text_frame.text for shape in boxes if "only-name.png" in shape.text_frame.text]
+        self.assertEqual(labels, ["only-name.png"])
+        self.assertEqual(len(self.image_slots(shapes)), 1)
+        self.assertTrue(any("img: にファイル名がありません" in warning for warning in warnings))
+        self.assertFalse(any("img:" in box.text_frame.text for box in boxes))
+
+    def test_text_variant_and_other_blocks_warn_and_ignore_image(self):
+        text_warnings = []
+        text_shapes = m7_generate._draw_block(
+            self.slide,
+            {"kind": "flowh", "attrs": {"variant": "text"},
+             "content": ["- A | keep text | img:skip.png Picture", "- B | also keep"]},
+            self.accent, text_warnings, 1,
+        )
+        self.assertTrue(any("img 指定は flowh / cols3h の variant=cards" in w for w in text_warnings))
+        self.assertEqual(self.image_slots(text_shapes), [])
+        self.assertTrue(any("keep text" in shape.text_frame.text for shape in text_shapes))
+
+        other_warnings = []
+        other_shapes = m7_generate._draw_block(
+            self.slide,
+            {"kind": "grid", "attrs": {"cols": "1"},
+             "content": ["- A | keep body | img:skip.png Picture"]},
+            self.accent, other_warnings, 1,
+        )
+        self.assertTrue(any("img 指定は flowh / cols3h の variant=cards" in w for w in other_warnings))
+        self.assertEqual(self.image_slots(other_shapes), [])
+        self.assertTrue(any("keep body" in shape.text_frame.text for shape in other_shapes))
+        self.assertFalse(any("skip.png" in shape.text_frame.text for shape in other_shapes))
+
+    def test_mixed_flowh_content_and_slot_block_warn_when_ignoring_image(self):
+        warnings = []
+        shapes = m7_generate._draw_block(
+            self.slide,
+            {"kind": "flowh", "content": ["- A | keep body | img:skip.png Picture", "intro text"]},
+            self.accent, warnings, 1,
+        )
+        self.assertTrue(any("img" in w and "flowh / cols3h" in w for w in warnings))
+        self.assertEqual(self.image_slots(shapes), [])
+        self.assertTrue(any("keep body" in shape.text_frame.text for shape in shapes))
+        self.assertTrue(any("intro text" in shape.text_frame.text for shape in shapes))
+        self.assertFalse(any("skip.png" in shape.text_frame.text for shape in shapes))
+
+        slot_warnings = []
+        slot_shapes = m7_generate._draw_block(
+            self.slide,
+            {"kind": "slot", "attrs": {"name": "existing.png", "x": "1", "y": "1", "w": "8", "h": "4"},
+             "content": ["- A | keep slot body | img:ignored.png Picture"]},
+            self.accent, slot_warnings, 1,
+        )
+        self.assertTrue(any("img" in w and "flowh / cols3h" in w for w in slot_warnings))
+        self.assertTrue(any("keep slot body" in shape.text_frame.text for shape in slot_shapes))
+        self.assertFalse(any("ignored.png" in shape.text_frame.text for shape in slot_shapes))
+
+    def test_long_image_description_stays_inside_its_slot(self):
+        description = "Detailed image description " * 8
+        warnings = []
+        shapes = m7_generate._draw_block(
+            self.slide,
+            {"kind": "flowh", "attrs": {"size": "auto"},
+             "content": [f"- A | body | img:diagram.png {description}", "- B | other body"]},
+            self.accent, warnings, 1,
+        )
+        slot = self.image_slots(shapes)[0]
+        label = next(shape for shape in shapes if shape.shape_type == 17 and "diagram.png" in shape.text_frame.text)
+        self.assertIn(description.strip(), label.text_frame.text)
+        self.assertGreaterEqual(label.height / 360000 + .001,
+                                m7_generate._card_image_label_height("diagram.png", description, label.width / 360000))
+        self.assertLessEqual(label.left, slot.left + slot.width)
+        self.assertLessEqual(label.top + label.height, slot.top + slot.height)
+
+    def test_generate_preserves_powerpoint_speaker_notes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pptx_path, qmd_path, style_path = root / "deck.pptx", root / "deck.qmd", root / "style.css"
+            presentation = Presentation()
+            slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+            slide.notes_slide.notes_text_frame.text = "Presenter notes stay intact"
+            presentation.save(str(pptx_path))
+            qmd_path.write_text(
+                "## One\n::: {.flowh}\n- A | body | img:diagram.png Diagram\n- B | other\n:::\n",
+                encoding="utf-8",
+            )
+            style_path.write_text(
+                "frame { margin-left: 0cm; }\nflowh.card { w: 1cm; h: 1cm; }\n", encoding="utf-8"
+            )
+            warnings = m7_generate.generate(pptx_path, qmd_path, style_path)
+            rendered = Presentation(str(pptx_path))
+        self.assertFalse(any("img ??" in warning for warning in warnings))
+        self.assertEqual(rendered.slides[0].notes_slide.notes_text_frame.text, "Presenter notes stay intact")
+
+    def test_auto_card_with_insufficient_room_warns_and_keeps_long_text(self):
+        body = "long content " * 250
+        warnings = []
+        shapes = m7_generate._draw_block(
+            self.slide,
+            {"kind": "cols3h", "attrs": {"size": "auto"},
+             "content": [f"- A | {body} | img:diagram.png Long text diagram", "- B | brief", "- C | brief"]},
+            self.accent, warnings, 1,
+        )
+        self.assertEqual(self.image_slots(shapes), [])
+        self.assertTrue(any("必要な高さの空きがありません" in warning for warning in warnings))
+        self.assertTrue(any(body.strip() in shape.text_frame.text for shape in shapes if shape.shape_type == 17))
+        self.assertTrue(any(shape.shape_type == 1 and shape.line.width == Pt(2.25)
+                            for shape in shapes))
+
+
 class M7WarningTests(unittest.TestCase):
     def test_notes_heading_does_not_shift_following_slide_body_assignment(self):
         with tempfile.TemporaryDirectory() as temp:
