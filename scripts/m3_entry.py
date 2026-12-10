@@ -73,34 +73,6 @@ def capture_open_pptx_snapshot(pptx: Path, work_dir: Path) -> Path | None:
         return None
 
 
-def _copy_import_assets_for_trial(qmd: Path, trial_dir: Path) -> None:
-    """Copy only existing image files referenced by the paired assets file."""
-    assets = qmd.with_name(qmd.stem + ".assets.json")
-    if not assets.is_file():
-        return
-    try:
-        record = json.loads(assets.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
-    elements = record.get("elements", []) if isinstance(record, dict) else []
-    if not isinstance(elements, list):
-        return
-    source_root = qmd.parent.resolve()
-    for element in elements:
-        if not isinstance(element, dict) or not isinstance(element.get("path"), str):
-            continue
-        source = (qmd.parent / element["path"]).resolve()
-        try:
-            relative = source.relative_to(source_root)
-        except ValueError:
-            continue
-        if not source.is_file():
-            continue
-        target = trial_dir / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-
-
 def remove_open_pptx_snapshot(snapshot: Path | None) -> None:
     if snapshot is not None:
         shutil.rmtree(snapshot.parent, ignore_errors=True)
@@ -133,7 +105,6 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
         assets = qmd.with_name(qmd.stem + ".assets.json")
         if assets.is_file():
             shutil.copy2(assets, trial_assets)
-        _copy_import_assets_for_trial(qmd, trial_dir)
         shutil.copy2(snapshot, trial_pptx)
         bypass_qmd_baseline_guard = bypass_qmd_baseline_guard or allow_stale_qmd
         importer = Path(__file__).resolve().parent / "import-pptx.py"
@@ -148,23 +119,10 @@ def preflight_snapshot_import(snapshot: Path, qmd: Path,
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "snapshot import preflight failed")
         candidate_assets = trial_assets.read_bytes()
-        candidate_record = json.loads(candidate_assets.decode("utf-8"))
-        candidate_images = {}
-        for element in candidate_record.get("elements", []):
-            image_path = element.get("path")
-            if not isinstance(image_path, str):
-                continue
-            source = (trial_dir / image_path).resolve()
-            try:
-                source.relative_to(trial_dir.resolve())
-            except ValueError:
-                continue
-            if source.is_file():
-                candidate_images[image_path] = source.read_bytes()
         candidate_qmd = _restore_qmd_soft_break_lines(
             trial_qmd.read_bytes(), qmd.read_bytes(),
         )
-        return candidate_qmd, candidate_assets, candidate_images
+        return candidate_qmd, candidate_assets, {}
 
 
 _SLIDE_HEADING_RE = re.compile(rb"(?m)^##\s+(.+?)\s+\{[^{}]*slide-id=\"(slide-[0-9a-f-]+)\"[^{}]*\}\s*$")
@@ -465,25 +423,6 @@ def _restore_qmd_soft_break_lines(candidate_qmd: bytes, qmd: bytes) -> bytes:
     return candidate_prefix + b"".join(restored_sections)
 
 
-def _slide_image_signatures(assets_bytes: bytes, image_bytes: dict[str, bytes]) -> dict[str, list[dict]]:
-    value = json.loads(assets_bytes.decode("utf-8"))
-    result: dict[str, list[dict]] = {}
-    for element in value.get("elements", []):
-        if not isinstance(element, dict) or element.get("type") != "image":
-            continue
-        slide_id = element.get("slideId")
-        image_path = element.get("path")
-        if not isinstance(slide_id, str) or not isinstance(image_path, str):
-            continue
-        image = image_bytes.get(image_path)
-        signature = {
-            "elementId": element.get("elementId"),
-            "contentHash": sha256_bytes(image) if image is not None else None,
-        }
-        result.setdefault(slide_id, []).append(signature)
-    return result
-
-
 def _merge_conflict_lines(base: list[str], qmd: list[str], pptx: list[str]) -> list[str]:
     """Merge line edits against a common ancestor; overlapping edits remain explicit."""
     def hunks(side: list[str], label: str) -> list[tuple[int, int, list[str], str]]:
@@ -572,8 +511,6 @@ def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
         baseline_qmd_bytes = _ensure_conflict_slide_ids(baseline_qmd_bytes, document_id)
         _bprefix, b_sections = _qmd_slide_sections(baseline_qmd_bytes)
         base_by_id = {sid: ([f"## {heading}"] + text) for sid, heading, _chunk, text in b_sections}
-    q_images = _slide_image_signatures(qmd_assets, qmd_images)
-    p_images = _slide_image_signatures(pptx_assets, pptx_images)
     ordered_ids = list(dict.fromkeys([sid for sid, *_ in q_sections]
                                      + [sid for sid, *_ in p_sections]))
     slides = []
@@ -588,17 +525,15 @@ def build_conflict_slides(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
         p_content = _qmd_import_content("\n".join(p[1]).encode("utf-8"))[1] if p else None
         text_differs = (q is None or p is None or q[0] != p[0]
                         or q_content != p_content)
-        image_differs = q_images.get(slide_id, []) != p_images.get(slide_id, [])
-        if not text_differs and not image_differs:
+        if not text_differs:
             continue
-        kind = "both" if text_differs and image_differs else "image" if image_differs else "text"
         slides.append({
             "slideId": slide_id,
             "heading": q[0] if q else (p[0] if p else ""),
             "qmdText": q_lines,
             "pptxText": p_lines,
             "mergedText": "\n".join(merged_lines),
-            "kind": kind,
+            "kind": "text",
         })
     return slides
 
@@ -897,29 +832,18 @@ def _compose_conflict_choice(qmd_bytes: bytes, pptx_qmd_bytes: bytes,
     q_record = json.loads(qmd_assets.decode("utf-8"))
     p_record = json.loads(pptx_assets.decode("utf-8"))
     entries = []
-    selected_images: dict[str, bytes] = {}
-    path_bytes: dict[str, bytes] = {}
     for slide_id in ordered_ids:
         use_qmd = choices.get(slide_id, "qmd") != "pptx"
         source_record = q_record if use_qmd else p_record
-        source_images = qmd_images if use_qmd else pptx_images
         for entry in source_record.get("elements", []):
-            if entry.get("slideId") != slide_id:
+            if (not isinstance(entry, dict) or entry.get("type") == "image"
+                    or entry.get("slideId") != slide_id):
                 continue
             entries.append(entry)
-            image_path = entry.get("path")
-            if isinstance(image_path, str):
-                if image_path not in source_images:
-                    raise ValueError(f"resolved image is unavailable: {image_path}")
-                image = source_images[image_path]
-                if image_path in path_bytes and path_bytes[image_path] != image:
-                    raise ValueError(f"selected slides use conflicting image paths: {image_path}")
-                path_bytes[image_path] = image
-                selected_images[image_path] = image
     merged = dict(q_record)
     merged["elements"] = entries
     assets_out = (json.dumps(merged, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    return resolved_qmd, assets_out, selected_images
+    return resolved_qmd, assets_out, {}
 
 
 class InvalidConflictResolution(ValueError):
@@ -1070,12 +994,6 @@ def apply_conflict_resolution(project_dir: Path, qmd: Path, pptx: Path, assets: 
         tx = FileTransaction(project_dir, document_id, paired_qmd_path=qmd)
         tx.stage(qmd, qmd_out)
         tx.stage(assets, assets_out)
-        for image_path, data in images_out.items():
-            image_target = (project_dir / image_path).resolve(strict=False)
-            if not image_target.is_relative_to(project_dir.resolve()):
-                raise ValueError(f"resolved image escapes project: {image_path}")
-            if not image_target.is_file() or image_target.read_bytes() != data:
-                tx.stage(image_target, data)
         tx.stage(checkpoint_path(project_dir, document_id), checkpoint)
         tx.stage(baseline_path(project_dir, document_id), qmd_out)
         pending = pending_normalization_path(project_dir, document_id)
@@ -2452,21 +2370,9 @@ def watch_pair(target: Path, interval_ms: int = 500, emit_initial: bool = False,
                                             same_content = (
                                                 _qmd_import_content(candidate_qmd)
                                                 == _qmd_import_content(qmd.read_bytes())
-                                                and json.loads(candidate_assets.decode("utf-8"))
-                                                == json.loads(assets.read_text(encoding="utf-8"))
+                                                and normalized_assets_bytes(candidate_assets)
+                                                == normalized_assets_bytes(assets.read_bytes())
                                             )
-                                            if same_content:
-                                                for image_path, candidate_bytes in candidate_images.items():
-                                                    current_image = (project_dir / image_path).resolve()
-                                                    try:
-                                                        current_image.relative_to(project_dir.resolve())
-                                                    except ValueError:
-                                                        same_content = False
-                                                        break
-                                                    if (not current_image.is_file()
-                                                            or current_image.read_bytes() != candidate_bytes):
-                                                        same_content = False
-                                                        break
                                         except Exception:
                                             # A structurally invalid presentation proceeds
                                             # through the existing import error/prompt flow.

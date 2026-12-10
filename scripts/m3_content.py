@@ -1,4 +1,4 @@
-"""Canonical QMD/assets/image content fingerprints shared by sync paths."""
+"""Canonical QMD/assets content fingerprints shared by sync paths."""
 from __future__ import annotations
 import hashlib
 import json
@@ -122,6 +122,32 @@ def _normalize_soft_breaks_for_comparison(ast: dict) -> dict:
     return ast
 
 
+def _drop_image_nodes(ast: dict) -> dict:
+    """Exclude unsupported QMD images from M3 text comparisons and fingerprints."""
+    inline_containers = {"Emph", "Underline", "Strong", "Strikeout", "Superscript",
+                         "Subscript", "SmallCaps", "Quoted", "Link", "Span"}
+
+    def visit(value):
+        if isinstance(value, list):
+            return [child for item in value if (child := visit(item)) is not None]
+        if not isinstance(value, dict):
+            return value
+        node_type = value.get("t")
+        if node_type == "Image":
+            return None
+        updated = {key: visit(child) for key, child in value.items()}
+        content = updated.get("c")
+        if node_type in ("Para", "Plain") and isinstance(content, list) and not content:
+            return None
+        if node_type in inline_containers and isinstance(content, list):
+            inline_content = content[1] if node_type in ("Quoted", "Link", "Span") and len(content) > 1 else content
+            if isinstance(inline_content, list) and not inline_content:
+                return None
+        return updated
+
+    return visit(ast)
+
+
 def _qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
     """Return front matter and a canonical Markdown AST (or exact body fallback)."""
     front, body = split_front_matter(raw)
@@ -135,7 +161,7 @@ def _qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
             )
             if parsed.returncode == 0:
                 ast = _normalize_soft_breaks_for_comparison(
-                    _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
+                    _drop_image_nodes(_normalize_import_ast(json.loads(parsed.stdout.decode("utf-8"))))
                 )
                 return front, json.dumps(
                     ast, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
@@ -173,7 +199,7 @@ def _strict_qmd_import_content(raw: bytes) -> tuple[bytes, bytes]:
         raise RuntimeError(parsed.stderr.decode("utf-8", errors="replace").strip()
                            or "Pandoc failed to calculate contentHash")
     ast = _normalize_soft_breaks_for_comparison(
-        _normalize_import_ast(json.loads(parsed.stdout.decode("utf-8")))
+        _drop_image_nodes(_normalize_import_ast(json.loads(parsed.stdout.decode("utf-8"))))
     )
     return front, json.dumps(ast, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":")).encode("utf-8")
@@ -202,13 +228,17 @@ def normalized_assets_bytes(raw: bytes) -> bytes:
     value = json.loads(raw.decode("utf-8"))
     if not isinstance(value, dict):
         raise ValueError("invalid assets record for contentHash")
+    elements = value.get("elements")
+    if isinstance(elements, list):
+        value["elements"] = [item for item in elements
+                             if not isinstance(item, dict) or item.get("type") != "image"]
     return json.dumps(value, ensure_ascii=False, sort_keys=True,
                       separators=(",", ":")).encode("utf-8")
 
 
 def content_hash_from_bytes(qmd: bytes, assets: bytes, image_bytes: dict[str, bytes],
                             front_matter_hash: str | None = None) -> str:
-    """Hash the normalized QMD/assets/image components without storing source text."""
+    """Hash normalized QMD/assets content; legacy image entries are ignored."""
     front, ast = _strict_qmd_import_content(qmd)
     front_hash = (hashlib.sha256(front).hexdigest()
                   if front_matter_hash is None else front_matter_hash)
@@ -219,18 +249,10 @@ def content_hash_from_bytes(qmd: bytes, assets: bytes, image_bytes: dict[str, by
     asset_record = json.loads(normalized_assets.decode("utf-8"))
     if not isinstance(asset_record.get("elements"), list):
         raise ValueError("invalid assets record for contentHash")
-    referenced = sorted({item["path"] for item in asset_record["elements"]
-                         if isinstance(item, dict) and isinstance(item.get("path"), str)})
-    image_hashes = {}
-    for image_path in referenced:
-        if image_path not in image_bytes:
-            raise ValueError(f"referenced image is unavailable for contentHash: {image_path}")
-        image_hashes[image_path] = hashlib.sha256(image_bytes[image_path]).hexdigest()
     normalized = json.dumps({
         "frontMatterHash": front_hash,
         "ast": json.loads(ast.decode("utf-8")),
         "assets": json.loads(normalized_assets.decode("utf-8")),
-        "images": image_hashes,
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(normalized).hexdigest()
 
@@ -238,43 +260,18 @@ def content_hash_from_bytes(qmd: bytes, assets: bytes, image_bytes: dict[str, by
 def content_hash_for_pair(qmd_path: Path, qmd: bytes, assets: bytes,
                           image_overrides: dict[str, bytes] | None = None,
                           front_matter_hash: str | None = None) -> str:
-    """Fingerprint candidate bytes with referenced images from disk or overrides."""
-    root = qmd_path.resolve().parent
-    record = json.loads(assets.decode("utf-8"))
-    images = dict(image_overrides or {})
-    for element in record.get("elements", []):
-        image_path = element.get("path") if isinstance(element, dict) else None
-        if not isinstance(image_path, str) or image_path in images:
-            continue
-        image = (root / image_path).resolve()
-        try:
-            image.relative_to(root)
-        except ValueError as exc:
-            raise ValueError(f"referenced image escapes project for contentHash: {image_path}") from exc
-        images[image_path] = image.read_bytes()
-    return content_hash_from_bytes(qmd, assets, images, front_matter_hash)
+    """Fingerprint candidate QMD/assets; image overrides are accepted for compatibility."""
+    return content_hash_from_bytes(qmd, assets, {}, front_matter_hash)
 
 
 def read_content_inputs(qmd_path: Path, assets_path: Path) -> tuple[bytes, bytes, dict[str, bytes]]:
-    """Read one coherent candidate's QMD/assets and all referenced image bytes."""
-    qmd_path = qmd_path.resolve()
-    root = qmd_path.parent
+    """Read one coherent candidate's QMD/assets, ignoring legacy image entries."""
     qmd_bytes = qmd_path.read_bytes()
     assets_bytes = assets_path.read_bytes()
     record = json.loads(assets_bytes.decode("utf-8"))
     if not isinstance(record, dict) or not isinstance(record.get("elements"), list):
         raise ValueError("invalid assets record for contentHash")
-    images: dict[str, bytes] = {}
-    referenced = sorted({item["path"] for item in record["elements"]
-                         if isinstance(item, dict) and isinstance(item.get("path"), str)})
-    for image_path in referenced:
-        image = (root / image_path).resolve()
-        try:
-            image.relative_to(root)
-        except ValueError as exc:
-            raise ValueError(f"referenced image escapes project for contentHash: {image_path}") from exc
-        images[image_path] = image.read_bytes()
-    return qmd_bytes, assets_bytes, images
+    return qmd_bytes, assets_bytes, {}
 
 
 def content_hash_for_files(qmd_path: Path, assets_path: Path) -> str:

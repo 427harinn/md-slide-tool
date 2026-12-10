@@ -1,6 +1,4 @@
-import importlib.util
 from copy import deepcopy
-import json
 import sys
 import tempfile
 import unittest
@@ -22,12 +20,6 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import m7_generate
-
-POSTPROCESS_PATH = SCRIPTS / "postprocess-pptx.py"
-_spec = importlib.util.spec_from_file_location("postprocess_pptx_m7_tests", POSTPROCESS_PATH)
-postprocess = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(postprocess)
-
 
 class M7CoverTests(unittest.TestCase):
     def test_title_and_subtitle_fill_empty_title_slide_placeholders(self):
@@ -127,114 +119,6 @@ class M7CoverTests(unittest.TestCase):
         warnings = m7_generate.ensure_cover_title(presentation, "Title", "Subtitle")
 
         self.assertTrue(any("表紙タイトルプレースホルダーがありません" in warning for warning in warnings))
-
-
-class M7ImagePlacementTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
-        self.image_path = self.root / "wide.png"
-        Image.new("RGB", (160, 80), "blue").save(self.image_path)
-
-    def tearDown(self):
-        self.temp.cleanup()
-
-    def test_unsaved_image_uses_default_area_and_preserves_ratio(self):
-        presentation = Presentation()
-        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-        image = {
-            "resolved_path": self.image_path,
-            "raw_path": "wide.png",
-            "slide_id": "slide-1",
-            "element_id": "image-1",
-            "caption": "",
-        }
-
-        layout = postprocess.add_default_images_to_slide(presentation, slide, [image], False)[0]
-
-        self.assertEqual(layout["x"], int(Cm(2.0)))
-        self.assertEqual(layout["y"], int(Cm(3.8)))
-        self.assertLessEqual(layout["width"], int(Cm(29.6)))
-        self.assertLessEqual(layout["height"], int(Cm(13.0)))
-        self.assertAlmostEqual(layout["width"] / layout["height"], 2.0, places=2)
-
-    def test_body_text_caps_default_image_width_at_half_area(self):
-        presentation = Presentation()
-        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-        slide.shapes.add_textbox(Cm(2), Cm(3.8), Cm(8), Cm(2)).text = "Body text"
-        image = {
-            "resolved_path": self.image_path,
-            "raw_path": "wide.png",
-            "slide_id": "slide-1",
-            "element_id": "image-1",
-            "caption": "",
-        }
-
-        layout = postprocess.add_default_images_to_slide(presentation, slide, [image], postprocess.has_body_text(slide))[0]
-
-        self.assertLessEqual(layout["width"], int(Cm(14.8)))
-
-    def test_existing_assets_geometry_is_retained(self):
-        presentation = Presentation()
-        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-        saved = {
-            "slideId": "slide-1", "elementId": "image-1", "type": "image",
-            "x": int(Cm(8)), "y": int(Cm(6)), "width": int(Cm(4)), "height": int(Cm(2)),
-        }
-        slide_info = {"slide_id": "slide-1", "images": [{"path": "wide.png", "element_id": "image-1"}]}
-
-        layout = postprocess.add_images_to_slide(
-            presentation, slide, slide_info, self.root,
-            {("slide-1", "image-1"): saved}, is_m3_assets=True,
-        )[0]
-
-        self.assertEqual((layout["x"], layout["y"], layout["width"], layout["height"]),
-                         (saved["x"], saved["y"], saved["width"], saved["height"]))
-
-    def test_missing_geometry_uses_default_when_other_image_has_saved_geometry(self):
-        presentation = Presentation()
-        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-        saved = {
-            "slideId": "slide-1", "elementId": "image-known", "type": "image",
-            "x": int(Cm(8)), "y": int(Cm(6)), "width": int(Cm(4)), "height": int(Cm(2)),
-        }
-        slide_info = {"slide_id": "slide-1", "images": [
-            {"path": "wide.png", "element_id": "image-known"},
-            {"path": "wide.png", "element_id": "image-default"},
-        ]}
-
-        layouts = postprocess.add_images_to_slide(
-            presentation, slide, slide_info, self.root,
-            {("slide-1", "image-known"): saved}, is_m3_assets=True,
-        )
-
-        known, default = layouts
-        self.assertEqual((known["x"], known["y"], known["width"], known["height"]),
-                         (saved["x"], saved["y"], saved["width"], saved["height"]))
-        self.assertEqual((default["x"], default["y"]), (int(Cm(2)), int(Cm(3.8))))
-
-    def test_degenerate_saved_geometry_uses_default_area(self):
-        presentation = Presentation()
-        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-        # Reproduce assets recorded by an earlier render: a 0.03 cm point past
-        # the right edge. It is present in assets but is not usable geometry.
-        saved = {
-            "slideId": "slide-1", "elementId": "image-1", "type": "image",
-            "x": 12265152, "y": int(Cm(1.85)), "width": 9525, "height": 9525,
-        }
-        slide_info = {"slide_id": "slide-1", "images": [
-            {"path": "wide.png", "element_id": "image-1"},
-        ]}
-
-        layout = postprocess.add_images_to_slide(
-            presentation, slide, slide_info, self.root,
-            {("slide-1", "image-1"): saved}, is_m3_assets=True,
-        )[0]
-
-        self.assertEqual((layout["x"], layout["y"]), (int(Cm(2)), int(Cm(3.8))))
-        self.assertLessEqual(layout["width"], int(Cm(29.6)))
-        self.assertLessEqual(layout["height"], int(Cm(13.0)))
-        self.assertAlmostEqual(layout["width"] / layout["height"], 2.0, places=2)
 
 
 class M7BlockRenderingTests(unittest.TestCase):
@@ -520,7 +404,7 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.assertTrue(any("本文エリアの40%未満" in warning and "この空白は画像スロットの配置候補です" in warning
                             for warning in warnings))
 
-    def test_sparse_warning_is_suppressed_when_slide_has_image(self):
+    def test_sparse_warning_is_not_suppressed_by_existing_pptx_image(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             image = root / "tiny.png"
@@ -535,7 +419,7 @@ class M7BlockRenderingTests(unittest.TestCase):
             slide.shapes.add_picture(str(image), Cm(2), Cm(3.8), width=Cm(1), height=Cm(1))
             presentation.save(str(pptx_path))
             warnings = m7_generate.generate(pptx_path, qmd_path, style_path)
-        self.assertFalse(any("40%未満" in warning for warning in warnings))
+        self.assertTrue(any("40%" in warning for warning in warnings))
 
     def test_density_warnings_cover_card_text_and_out_of_area_content(self):
         warnings = []
@@ -580,33 +464,21 @@ class M7BlockRenderingTests(unittest.TestCase):
 
 
 class M7WarningTests(unittest.TestCase):
-    def test_missing_qmd_image_warns_without_failing_postprocess(self):
+    def test_qmd_image_row_warns_with_path_even_when_file_exists(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pptx_path = root / "deck.pptx"
             qmd_path = root / "deck.qmd"
-            images_json = root / ".deck.images.json"
+            image = root / "photo.png"
+            Image.new("RGB", (4, 4), "red").save(image)
+            qmd_path.write_text("## One\n\nBody text stays here.\n\n![Photo](photo.png)\n![Remote](https://example.test/photo.png)\n", encoding="utf-8")
             presentation = Presentation()
-            slide = presentation.slides.add_slide(presentation.slide_layouts[0])
-            slide.name = "slide-1"
+            presentation.slides.add_slide(presentation.slide_layouts[6])
             presentation.save(str(pptx_path))
-            qmd_path.write_text("---\ntitle: Title\nsubtitle: Subtitle\n---\n", encoding="utf-8")
-            images_json.write_text(json.dumps([{
-                "slide_id": "slide-1", "title": "", "images": [{"path": "missing.png", "element_id": "image-1"}]
-            }]), encoding="utf-8")
+            warnings = m7_generate.generate(pptx_path, qmd_path, root / "style.css")
 
-            with patch("m6_generate.generate", side_effect=AssertionError("M7 must not invoke M6 generation")), patch("sys.argv", [
-                "postprocess-pptx.py", "--pptx", str(pptx_path), "--images-json", str(images_json), "--qmd", str(qmd_path)
-            ]), patch("builtins.print") as mocked_print:
-                exit_code = postprocess.main()
-            output = "\n".join(str(call.args[0]) for call in mocked_print.call_args_list)
-
-            rendered = Presentation(str(pptx_path))
-            title = next(shape for shape in rendered.slides[0].shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3))
-        self.assertEqual(exit_code, 0)
-        self.assertIn("M7-WARNING: ", output)
-        self.assertIn("missing.png", output)
-        self.assertEqual(title.text, "Title")
+        self.assertIn(f"{m7_generate.UNSUPPORTED_IMAGE_WARNING}: photo.png", warnings)
+        self.assertIn(f"{m7_generate.UNSUPPORTED_IMAGE_WARNING}: https://example.test/photo.png", warnings)
 
 
 if __name__ == "__main__":

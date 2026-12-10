@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import ast
-import json
 import math
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
+from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.enum.dml import MSO_THEME_COLOR
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -28,6 +27,8 @@ PREPARE_REMOVED_BLOCKS = KNOWN_BLOCKS | {"triangle"}
 BLOCK_OPEN = re.compile(r"^\s*:::\s*\{(?P<attrs>[^{}]*)\}\s*$")
 CLASS_TOKEN = re.compile(r"\.([A-Za-z_][\w-]*)")
 ITEM_LINE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+(.*)$")
+IMAGE_LINE = re.compile(r"^\s*!\[(?:\\.|[^\]])*\]\((?P<target><[^>]+>|(?:\\.|[^)])+)\)(?:\s*\{[^}]*\})?\s*$")
+UNSUPPORTED_IMAGE_WARNING = "画像記法は未対応です。画像はスロットで指定してください"
 
 
 def _attrs(raw: str) -> Dict[str, str]:
@@ -560,52 +561,43 @@ def ensure_cover_title(presentation, title: Optional[str], subtitle: Optional[st
     return warnings
 
 
-def _images_json_for_qmd(qmd_path: Path) -> Optional[Path]:
-    candidates = (
-        qmd_path.parent / f".{qmd_path.stem}.images.json",
-        qmd_path.parent / f"{qmd_path.stem}.images.json",
-    )
-    return next((candidate for candidate in candidates if candidate.is_file()), None)
-
-
-def _qmd_image_paths(qmd_path: Path) -> List[str]:
-    text = qmd_path.read_text(encoding="utf-8")
-    pattern = re.compile(r"!\[(?:\\.|[^\]])*\]\((?P<target><[^>]+>|(?:\\.|[^)])+)\)")
-    paths = []
-    for match in pattern.finditer(text):
+def _unsupported_image_warnings(qmd_path: Path) -> List[str]:
+    warnings: List[str] = []
+    in_front_matter = False
+    fence_char = ""
+    fence_size = 0
+    for index, line in enumerate(qmd_path.read_text(encoding="utf-8").splitlines()):
+        stripped = line.strip()
+        if index == 0 and stripped == "---":
+            in_front_matter = True
+            continue
+        if in_front_matter:
+            if stripped == "---":
+                in_front_matter = False
+            continue
+        fence = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if fence_char:
+            if fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_size:
+                fence_char = ""
+                fence_size = 0
+            continue
+        if fence:
+            fence_char = fence.group(1)[0]
+            fence_size = len(fence.group(1))
+            continue
+        match = IMAGE_LINE.match(line)
+        if not match:
+            continue
         target = match.group("target").strip()
         if target.startswith("<") and target.endswith(">"):
             target = target[1:-1]
         else:
             target = target.split(None, 1)[0]
         target = re.sub(r"\\([ !#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])", r"\1", target)
-        if target and not target.startswith(("http://", "https://", "data:")):
-            paths.append(target)
-    return paths
-
-
-def _missing_image_warnings(qmd_path: Path) -> List[str]:
-    images_json_path = _images_json_for_qmd(qmd_path)
-    warnings: List[str] = []
-    referenced_paths: List[str] = []
-    if images_json_path is not None:
-        try:
-            slides = json.loads(images_json_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            slides = None
-        if isinstance(slides, list):
-            for slide in slides:
-                if isinstance(slide, dict):
-                    referenced_paths.extend(
-                        str(image.get("path", "")).strip()
-                        for image in slide.get("images", [])
-                        if isinstance(image, dict)
-                    )
-    if not referenced_paths:
-        referenced_paths = _qmd_image_paths(qmd_path)
-    for raw_path in dict.fromkeys(path for path in referenced_paths if path):
-        if not (qmd_path.parent / raw_path).resolve().is_file():
-            warnings.append(f"QMD が参照する画像ファイルがありません: {raw_path}")
+        if target:
+            warning = f"{UNSUPPORTED_IMAGE_WARNING}: {target}"
+            if warning not in warnings:
+                warnings.append(warning)
     return warnings
 
 
@@ -671,13 +663,12 @@ def generate(
             bottom = max((shape.top + shape.height for shape in drawn_shapes if shape.height > 0), default=0)
             top = min(tops, default=0)
             content_height = (bottom - top) / 360000 if tops else 0
-            has_image = any(shape.shape_type == MSO_SHAPE_TYPE.PICTURE for shape in slide.shapes)
-            if content_height < BODY_H * 0.4 and not has_image:
+            if content_height < BODY_H * 0.4:
                 names = ", ".join(block["kind"] for block in slide_blocks)
                 _warn(warnings, slide_index + 1, names,
                       "描画範囲が本文エリアの40%未満で、大きな空白域があります。この空白は画像スロットの配置候補です")
     # Placeholder and generated drawings are persisted together.
     presentation.save(str(pptx_path))
 
-    warnings.extend(_missing_image_warnings(qmd_path))
+    warnings.extend(_unsupported_image_warnings(qmd_path))
     return warnings
