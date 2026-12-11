@@ -329,14 +329,14 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "slots": {"fields": ["name", "x", "y", "w", "h"], "unit": "cm"},
             "sizes": ["fill", "auto"],
             "card_image": "Specify an image filename in the third field of a card item.",
-            "image_fill_note": "Image fills are applied to the generated PPTX. A later deck_update regenerates the PPTX and removes those image fills, so fill images after the final deck_update.",
+            "image_fill_note": "QMD slot src and card img files under images/ are embedded on every render. Images added separately with deck_fill_images must be filled after the final deck_update, which removes those PPTX-only fills.",
             "ordinary_qmd": ["headings", "bullet lists", "tables", "bold", "other standard QMD"],
         },
         "density": "Keep the number of elements low and text large; use illustrations to fill remaining space.",
         "notes": [
-            "Specify images by filename only; actual image placement is a later step.",
-            "Fill image slots after the final deck_update; deck_update regenerates the PPTX and removes filled images.",
-            "Do not put image syntax in the body.",
+            "For slot images, use a deck-relative src path; for card images, use a filename found under images/.",
+            "QMD image directives are embedded on each deck_update; separate deck_fill_images replacements are removed by the next deck_update.",
+            "Do not put ordinary Markdown image syntax in the body; it remains unsupported.",
             "Content without a block directive is rendered as ordinary body content.",
         ],
     }
@@ -717,7 +717,7 @@ def deck_slots(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_fill_images(deck_id: str, images: list[dict[str, str]]) -> list[TextContent | ImageContent]:
-    """Replace named image slots with local images, preserving aspect ratio; call after the final deck_update because regeneration removes filled images."""
+    """Replace named placeholder slots using the existing fit/crop behavior; call after deck_update for external images, while QMD src/img directives are re-embedded on each regeneration."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         result = _image_fill_report(deck_id)
         result["status"] = "error"
@@ -921,7 +921,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None) -> list[TextContent | ImageContent]:
-    """Replace the QMD body and regenerate the deck; this removes images filled into PPTX slots, so fill images after the final update."""
+    """Replace the QMD body and regenerate the deck; this removes images filled into PPTX slots and embeds QMD src/img files from images/."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:

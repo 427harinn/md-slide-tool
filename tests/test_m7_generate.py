@@ -654,6 +654,64 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.assertTrue(any("スライド範囲" in warning for warning in warnings))
         self.assertTrue(any("slot が slot の図形と重なります" in warning for warning in warnings))
 
+    def test_slot_src_embeds_deck_relative_image_and_keeps_geometry(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image_dir = root / "images"
+            image_dir.mkdir()
+            Image.new("RGB", (400, 200), "red").save(image_dir / "project.png")
+            warnings = []
+            shapes = m7_generate._draw_block(
+                self.slide,
+                {"kind": "slot", "attrs": {"name": "project.png", "src": "images/project.png",
+                                             "x": "2", "y": "3", "w": "4", "h": "4"}},
+                self.accent, warnings, 1, deck_dir=root,
+            )
+
+        self.assertEqual(len(shapes), 1)
+        picture = shapes[0]
+        self.assertEqual(picture.shape_type, 13)
+        self.assertEqual((picture.left, picture.top, picture.width, picture.height),
+                         (Cm(2), Cm(3), Cm(4), Cm(4)))
+        self.assertAlmostEqual(picture.crop_left, picture.crop_right)
+        self.assertGreater(picture.crop_left, 0)
+        self.assertEqual(warnings, [])
+
+    def test_slot_src_missing_file_keeps_placeholder_and_warns_with_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            warnings = []
+            shapes = m7_generate._draw_block(
+                self.slide,
+                {"kind": "slot", "attrs": {"name": "project.png", "src": "images/project.png",
+                                             "x": "2", "y": "3", "w": "8", "h": "4"}},
+                self.accent, warnings, 1, deck_dir=root,
+            )
+
+        self.assertEqual(len(shapes), 2)
+        self.assertTrue(any("images/project.png" in warning for warning in warnings))
+        self.assertTrue(any("画像スロット：project.png" in shape.text_frame.text
+                            for shape in shapes if shape.has_text_frame))
+
+    def test_slot_src_cannot_escape_the_deck_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck_dir = root / "deck"
+            deck_dir.mkdir()
+            (root / "outside.png").write_bytes(b"outside the deck")
+            warnings = []
+            shapes = m7_generate._draw_block(
+                self.slide,
+                {"kind": "slot", "attrs": {"name": "outside.png", "src": "../outside.png",
+                                             "x": "2", "y": "3", "w": "8", "h": "4"}},
+                self.accent, warnings, 1, deck_dir=deck_dir,
+            )
+        self.assertEqual(len(shapes), 2)
+        self.assertFalse(any(shape.shape_type == 13 for shape in shapes))
+        self.assertTrue(any("../outside.png" in warning for warning in warnings))
+
     def test_slot_overlapping_block_warns_and_large_slot_counts_for_density(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -741,6 +799,93 @@ class M7CardImageTests(unittest.TestCase):
                         and text_box.top + text_box.height > slot.top,
                         f"text overlaps image slot for {kind}/{size}",
                     )
+
+    def test_flowh_and_cols3h_embed_images_from_images_directory(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image_dir = root / "images"
+            image_dir.mkdir()
+            Image.new("RGB", (300, 200), "blue").save(image_dir / "diagram.png")
+            for kind, items in (
+                ("flowh", ["- A | body | img:diagram.png Diagram", "- B | other"]),
+                ("cols3h", ["- A | body | img:diagram.png Diagram", "- B | other", "- C | last"]),
+            ):
+                with self.subTest(kind=kind):
+                    slide = self.presentation.slides.add_slide(self.presentation.slide_layouts[6])
+                    warnings = []
+                    shapes = m7_generate._draw_block(
+                        slide, {"kind": kind, "content": items}, self.accent, warnings, 1,
+                        deck_dir=root,
+                    )
+                    pictures = [shape for shape in shapes if shape.shape_type == 13]
+                    self.assertEqual(len(pictures), 1)
+                    self.assertFalse(any(shape.shape_type == 17 and "diagram.png" in shape.text_frame.text
+                                         for shape in shapes))
+                    self.assertEqual(warnings, [])
+
+    def test_card_image_missing_file_keeps_placeholder_and_warns(self):
+        with tempfile.TemporaryDirectory() as temp:
+            warnings = []
+            shapes = m7_generate._draw_block(
+                self.slide,
+                {"kind": "flowh", "content": ["- A | body | img:missing.png Diagram", "- B | other"]},
+                self.accent, warnings, 1, deck_dir=Path(temp),
+            )
+        self.assertEqual(len(self.image_slots(shapes)), 1)
+        self.assertTrue(any("images/missing.png" in warning for warning in warnings))
+
+    def test_card_image_lookup_rejects_paths_outside_images_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "deck"
+            root.mkdir()
+            (root.parent / "outside.png").write_bytes(b"outside the images directory")
+            warnings = []
+            shapes = m7_generate._draw_block(
+                self.slide,
+                {"kind": "flowh", "content": ["- A | body | img:../outside.png Diagram", "- B | other"]},
+                self.accent, warnings, 1, deck_dir=root,
+            )
+        self.assertEqual(len(self.image_slots(shapes)), 1)
+        self.assertFalse(any(shape.shape_type == 13 for shape in shapes))
+        self.assertTrue(any("images/../outside.png" in warning for warning in warnings))
+
+    def test_generate_twice_rebuilds_slot_and_card_images_from_qmd(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image_dir = root / "images"
+            image_dir.mkdir()
+            Image.new("RGB", (240, 160), "green").save(image_dir / "slot.png")
+            Image.new("RGB", (160, 240), "orange").save(image_dir / "card.png")
+            qmd_path = root / "deck.qmd"
+            qmd_path.write_text(
+                '## Slot\n::: {.slot name="slot.png" src="images/slot.png" x="2" y="3" w="5" h="4"}\n:::\n'
+                '## Cards\n::: {.flowh}\n- A | Body | img:card.png Diagram\n- B | Other\n:::\n',
+                encoding="utf-8",
+            )
+            style_path = root / "style.css"
+            style_path.write_text("frame { margin-left: 0cm; }\nflowh.card { w: 1cm; h: 1cm; }\n",
+                                  encoding="utf-8")
+            base_path = root / "base.pptx"
+            base = Presentation()
+            base.slides.add_slide(base.slide_layouts[6])
+            base.slides.add_slide(base.slide_layouts[6])
+            base.save(str(base_path))
+
+            for run in range(2):
+                pptx_path = root / f"deck-{run}.pptx"
+                pptx_path.write_bytes(base_path.read_bytes())
+                warnings = m7_generate.generate(pptx_path, qmd_path, style_path)
+                rendered = Presentation(str(pptx_path))
+                self.assertEqual(sum(shape.shape_type == 13 for shape in rendered.slides[0].shapes), 1)
+                self.assertEqual(sum(shape.shape_type == 13 for shape in rendered.slides[1].shapes), 1)
+                self.assertFalse(any("slot.png" in shape.text_frame.text
+                                     for shape in rendered.slides[0].shapes if shape.has_text_frame))
+                self.assertFalse(any("card.png" in shape.text_frame.text
+                                     for shape in rendered.slides[1].shapes if shape.has_text_frame))
+                self.assertFalse(any("images/" in warning and "見つからない" in warning
+                                     for warning in warnings))
 
     def test_fill_and_auto_keep_text_and_image_separate(self):
         for kind in ("flowh", "cols3h"):
