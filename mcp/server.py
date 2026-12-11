@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import importlib.util
 import json
 import os
 import re
+import signal
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +16,7 @@ import threading
 import time
 import uuid
 import sys
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,12 +27,133 @@ from pptx import Presentation
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DECKS_ROOT = Path(os.environ.get("MD_SLIDE_TOOL_DECKS", ROOT / "decks")).resolve()
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    """Stop a timed-out command and descendants that may hold its output pipes."""
+    if os.name == "nt":
+        job = getattr(process, "_md_slide_job_handle", None)
+        terminated = bool(job and _kernel32().TerminateJobObject(job, 1))
+        if job:
+            _close_process_job(process)
+        if not terminated:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+
+    if process.poll() is None:
+        process.kill()
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            pipe.close()
+
+
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+    kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    kernel32.TerminateJobObject.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return kernel32
+
+
+def _attach_windows_job(process: subprocess.Popen[str]) -> None:
+    """Assign the command to a Job Object so descendants can be killed together."""
+    if os.name != "nt":
+        return
+    try:
+        kernel32 = _kernel32()
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return
+        if not kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(process._handle)):
+            kernel32.CloseHandle(job)
+            return
+        process._md_slide_job_handle = job
+    except (OSError, AttributeError):
+        return
+
+
+def _close_process_job(process: subprocess.Popen[str]) -> None:
+    job = getattr(process, "_md_slide_job_handle", None)
+    if job:
+        _kernel32().CloseHandle(job)
+        process._md_slide_job_handle = None
+
+
+def _run_capture(command: list[str], *, timeout: float, text: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run a captured command with a bounded timeout for the entire process tree."""
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=text,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        start_new_session=os.name != "nt",
+    )
+    _attach_windows_job(process)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(process)
+        raise
+    finally:
+        _close_process_job(process)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _main_repository_root() -> Path:
+    """Resolve the main checkout root even when this server runs in a worktree."""
+    try:
+        result = _run_capture(
+            ["git", "-C", os.fspath(ROOT), "rev-parse", "--git-common-dir"],
+            timeout=5,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            common_dir = Path(result.stdout.strip())
+            if not common_dir.is_absolute():
+                common_dir = ROOT / common_dir
+            return common_dir.resolve().parent
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ROOT
+
+
+MAIN_REPOSITORY_ROOT = _main_repository_root()
+PROJECTS_ROOT = (MAIN_REPOSITORY_ROOT / "projects").resolve()
+_DECKS_OVERRIDE = os.environ.get("MD_SLIDE_TOOL_DECKS")
+DECKS_ROOT = Path(_DECKS_OVERRIDE).resolve() if _DECKS_OVERRIDE else PROJECTS_ROOT
+LEGACY_DECKS_ROOT = (MAIN_REPOSITORY_ROOT / "decks").resolve()
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
 RENDER_TIMEOUT_SECONDS = 300
 COM_TIMEOUT_SECONDS = 120
+DOCKER_ENGINE_TIMEOUT_SECONDS = 300
+DOCKER_ENGINE_RETRY_SECONDS = 5
+PROJECTS_CONTAINER_ROOT = "/work/projects"
+DECKS_OVERRIDE_CONTAINER_ROOT = "/mcp-decks"
 DECK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 WARNING_RE = re.compile(r"^.*M7-WARNING:.*$", re.MULTILINE)
+SLOT_LABEL_RE = re.compile(r"^画像スロット：\s*(.*?)\s*$")
+WINDOWS_INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE)
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
@@ -64,12 +188,55 @@ def _template_dir(template_id: str) -> Path:
 def _deck_dir(deck_id: str) -> Path:
     if not DECK_ID_RE.fullmatch(deck_id):
         raise DeckError(f"Invalid deck_id: {deck_id}")
-    path = (DECKS_ROOT / deck_id).resolve()
-    if path.parent != DECKS_ROOT:
-        raise DeckError(f"Invalid deck_id: {deck_id}")
-    if not path.is_dir():
+    matches: list[Path] = []
+    for root in _deck_search_roots():
+        if not root.is_dir():
+            continue
+        try:
+            folders = list(root.iterdir())
+        except OSError:
+            continue
+        for folder in folders:
+            if folder.is_symlink() or not folder.is_dir() or not (folder.name.startswith("mcp-") or DECK_ID_RE.fullmatch(folder.name)):
+                continue
+            resolved = folder.resolve()
+            if resolved.parent != root.resolve():
+                continue
+            try:
+                metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(metadata, dict) and metadata.get("deck_id") == deck_id:
+                if resolved not in matches:
+                    matches.append(resolved)
+    if len(matches) > 1:
+        raise DeckError(f"Ambiguous deck_id: {deck_id} is present in multiple deck folders")
+    if not matches:
         raise DeckError(f"Deck not found: {deck_id}")
-    return path
+    return matches[0]
+
+
+def _deck_search_roots() -> list[Path]:
+    roots = [PROJECTS_ROOT, DECKS_ROOT, LEGACY_DECKS_ROOT, ROOT / "decks"]
+    unique: list[Path] = []
+    for root in roots:
+        resolved = root.resolve()
+        if resolved not in unique:
+            unique.append(resolved)
+    return unique
+
+
+def _sanitize_deck_name(name: str) -> str:
+    sanitized = WINDOWS_INVALID_FILENAME_RE.sub("", name).rstrip(" .")
+    if not sanitized:
+        return "deck"
+    if WINDOWS_RESERVED_NAME_RE.fullmatch(sanitized):
+        sanitized = f"_{sanitized}"
+    return sanitized
+
+
+def _new_deck_dir(name: str, deck_id: str) -> Path:
+    return DECKS_ROOT / f"mcp-{_sanitize_deck_name(name)}--{deck_id}"
 
 
 def _qmd_path(deck_dir: Path) -> Path:
@@ -140,11 +307,13 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "slots": {"fields": ["name", "x", "y", "w", "h"], "unit": "cm"},
             "sizes": ["fill", "auto"],
             "card_image": "Specify an image filename in the third field of a card item.",
+            "image_fill_note": "Image fills are applied to the generated PPTX. A later deck_update regenerates the PPTX and removes those image fills, so fill images after the final deck_update.",
             "ordinary_qmd": ["headings", "bullet lists", "tables", "bold", "other standard QMD"],
         },
         "density": "Keep the number of elements low and text large; use illustrations to fill remaining space.",
         "notes": [
             "Specify images by filename only; actual image placement is a later step.",
+            "Fill image slots after the final deck_update; deck_update regenerates the PPTX and removes filled images.",
             "Do not put image syntax in the body.",
             "Content without a block directive is rendered as ordinary body content.",
         ],
@@ -180,46 +349,149 @@ def _remaining_timeout(default: int) -> float:
     return min(float(default), remaining)
 
 
+def _wait_for_docker_engine(docker: str) -> None:
+    deadline = time.monotonic() + DOCKER_ENGINE_TIMEOUT_SECONDS
+    last_error = ""
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            detail = f": {last_error}" if last_error else ""
+            raise StageError(
+                "container_start",
+                f"Docker Engine is not running or did not respond within {DOCKER_ENGINE_TIMEOUT_SECONDS} seconds{detail}",
+            )
+        try:
+            result = _run_capture(
+                [docker, "info"],
+                timeout=min(15.0, remaining),
+            )
+            if result.returncode == 0:
+                return
+            last_error = (result.stderr or result.stdout or "docker info failed").strip()[-500:]
+        except subprocess.TimeoutExpired:
+            last_error = "docker info timed out"
+        except OSError as exc:
+            last_error = str(exc)
+        time.sleep(min(DOCKER_ENGINE_RETRY_SECONDS, max(0, deadline - time.monotonic())))
+
+
+def _required_container_mounts() -> list[tuple[Path, str]]:
+    mounts = [(PROJECTS_ROOT, PROJECTS_CONTAINER_ROOT)]
+    if _DECKS_OVERRIDE:
+        try:
+            DECKS_ROOT.relative_to(PROJECTS_ROOT)
+        except ValueError:
+            try:
+                DECKS_ROOT.relative_to(ROOT)
+            except ValueError:
+                mounts.append((DECKS_ROOT, DECKS_OVERRIDE_CONTAINER_ROOT))
+    return mounts
+
+
+def _projects_mount_args() -> list[str]:
+    return [argument for source, target in _required_container_mounts()
+            for argument in ("--mount", f"type=bind,source={source},target={target}")]
+
+
+def _container_qmd_path(qmd: Path) -> str:
+    resolved = qmd.resolve()
+    try:
+        relative = resolved.relative_to(PROJECTS_ROOT)
+        return f"{PROJECTS_CONTAINER_ROOT}/{relative.as_posix()}"
+    except ValueError:
+        pass
+    try:
+        relative = resolved.relative_to(ROOT)
+        return f"/work/{relative.as_posix()}"
+    except ValueError:
+        pass
+    if _DECKS_OVERRIDE:
+        try:
+            relative = resolved.relative_to(DECKS_ROOT)
+            return f"{DECKS_OVERRIDE_CONTAINER_ROOT}/{relative.as_posix()}"
+        except ValueError:
+            pass
+    raise StageError("render", f"Deck QMD is outside mounted repository and deck roots: {resolved}")
+
+
+def _container_has_projects_mount(docker: str, container_id: str) -> bool:
+    try:
+        result = _run_capture(
+            [docker, "inspect", "--format", "{{json .Mounts}}", container_id],
+            timeout=_remaining_timeout(15),
+        )
+        if result.returncode:
+            return False
+        mounts = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, TimeoutError):
+        return False
+    if not isinstance(mounts, list):
+        return False
+    normalized_mounts = set()
+    for mount in mounts:
+        if not isinstance(mount, dict) or mount.get("Type") != "bind":
+            continue
+        try:
+            source = os.path.normcase(os.path.normpath(os.fspath(Path(mount.get("Source", "")).resolve())))
+        except (OSError, ValueError):
+            continue
+        normalized_mounts.add((source, mount.get("Destination")))
+    return all(
+        (os.path.normcase(os.path.normpath(os.fspath(source.resolve()))), target) in normalized_mounts
+        for source, target in _required_container_mounts()
+    )
+
+
 def _ensure_container() -> list[str]:
     docker = shutil.which("docker") or r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
     if not Path(docker).is_file():
         raise StageError("container_start", "Docker CLI is unavailable")
+    _wait_for_docker_engine(docker)
     id_file = ROOT / ".mcp-container-id"
     container_id = id_file.read_text(encoding="ascii").strip() if id_file.is_file() else ""
+    missing_projects_mount = False
     try:
         if container_id:
-            inspect = subprocess.run([docker, "inspect", "--format", "{{.State.Status}}", container_id], capture_output=True, text=True, timeout=_remaining_timeout(15))
+            inspect = _run_capture([docker, "inspect", "--format", "{{.State.Status}}", container_id], timeout=_remaining_timeout(15))
             if inspect.returncode == 0:
                 if inspect.stdout.strip() != "running":
-                    started = subprocess.run([docker, "start", container_id], capture_output=True, text=True, timeout=_remaining_timeout(60))
+                    started = _run_capture([docker, "start", container_id], timeout=_remaining_timeout(60))
                     if started.returncode:
                         raise StageError("container_start", "Could not start the existing dev container", started.returncode, (started.stderr or started.stdout)[-4000:])
-                return [docker, "exec", container_id]
+                if _container_has_projects_mount(docker, container_id):
+                    return [docker, "exec", container_id]
+                missing_projects_mount = True
         executable = _devcontainer_command()
-        command = executable + ["up", "--workspace-folder", str(ROOT), "--id-label", "md-slide-tool.mcp=server"]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
+        command = executable + ["up", "--workspace-folder", str(ROOT), "--id-label", "md-slide-tool.mcp=server"] + _projects_mount_args()
+        result = _run_capture(command, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
     except TimeoutError:
         raise
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StageError("container_start", f"Could not start the dev container: {exc}") from exc
     if result.returncode:
         tail = (result.stderr or result.stdout)[-4000:]
-        raise StageError("container_start", f"Could not start the dev container (exit {result.returncode})", result.returncode, tail)
+        rebuild_note = " Rebuild the dev container to provision the required projects bind mount." if missing_projects_mount else ""
+        raise StageError("container_start", f"Could not start the dev container (exit {result.returncode}).{rebuild_note}", result.returncode, tail)
     payload = next((line for line in reversed(result.stdout.splitlines()) if line.startswith("{")), "{}")
     try:
         container_id = json.loads(payload)["containerId"]
     except (json.JSONDecodeError, KeyError) as exc:
         raise StageError("container_start", "Dev Containers CLI did not return a container ID", result.returncode, result.stdout[-4000:]) from exc
+    if not _container_has_projects_mount(docker, container_id):
+        raise StageError(
+            "container_start",
+            "The dev container does not have the required projects bind mount. Rebuild the dev container so `devcontainer up --mount` can provision it.",
+        )
     id_file.write_text(container_id, encoding="ascii")
     return [docker, "exec", container_id]
 
 
 def _render_in_container(qmd: Path) -> tuple[str, int]:
     executable = _ensure_container()
-    rel = qmd.relative_to(ROOT).as_posix()
-    command = executable + ["python3", "/work/scripts/m3_entry.py", "render", f"/work/{rel}"]
+    container_qmd = _container_qmd_path(qmd)
+    command = executable + ["python3", "/work/scripts/m3_entry.py", "render", container_qmd]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
+        result = _run_capture(command, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"render timed out after {RENDER_TIMEOUT_SECONDS} seconds") from exc
     output = (result.stdout or "") + "\n" + (result.stderr or "")
@@ -243,17 +515,17 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
                 [sys.executable, os.fspath(helper), os.fspath(pptx_path), os.fspath(image_dir), os.fspath(pid_file)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
+            _attach_windows_job(process)
             try:
                 stdout, stderr = process.communicate(timeout=_remaining_timeout(COM_TIMEOUT_SECONDS))
             except subprocess.TimeoutExpired:
                 if pid_file.exists():
                     try:
                         pid = int(pid_file.read_text(encoding="ascii"))
-                        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10)
+                        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
                     except (ValueError, OSError, subprocess.TimeoutExpired):
                         pass
-                process.kill()
-                process.communicate()
+                _terminate_process_tree(process)
                 raise TimeoutError(f"PowerPoint export timed out after {COM_TIMEOUT_SECONDS} seconds")
             if process.returncode:
                 raise StageError("powerpoint_export", "PowerPoint export failed", process.returncode, (stderr or stdout)[-4000:])
@@ -283,6 +555,286 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
+    return blocks
+
+
+def _slot_shapes(presentation) -> dict[str, list[dict[str, Any]]]:
+    """Find M7-generated coordinate and card image placeholders by their labels."""
+    from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
+    from pptx.util import Cm
+
+    slots: dict[str, list[dict[str, Any]]] = {}
+    for slide_number, slide in enumerate(presentation.slides, start=1):
+        for label in slide.shapes:
+            if label.shape_type not in (MSO_SHAPE_TYPE.TEXT_BOX, MSO_SHAPE_TYPE.AUTO_SHAPE) or not getattr(label, "has_text_frame", False):
+                continue
+            lines = [line.strip() for line in label.text.splitlines()]
+            if not lines or not lines[0]:
+                continue
+            coordinate_match = SLOT_LABEL_RE.match(lines[0])
+            coordinate = coordinate_match is not None
+            slot_name = coordinate_match.group(1).strip() if coordinate else lines[0]
+            if not slot_name:
+                continue
+            center_x = label.left + label.width // 2
+            center_y = label.top + label.height // 2
+            backgrounds = []
+            for shape in slide.shapes:
+                if shape is label or shape.shape_type != MSO_SHAPE_TYPE.AUTO_SHAPE:
+                    continue
+                if getattr(shape, "has_text_frame", False) and shape.text.strip():
+                    continue
+                try:
+                    if shape.auto_shape_type != MSO_SHAPE.ROUNDED_RECTANGLE:
+                        continue
+                except (AttributeError, ValueError):
+                    continue
+                if not coordinate and not (shape.left <= center_x <= shape.left + shape.width and shape.top <= center_y <= shape.top + shape.height):
+                    continue
+                if coordinate:
+                    # Coordinate-slot labels are inset from their own 2.25pt
+                    # placeholder by fixed margins. A different card can also
+                    # contain the label center, so center containment alone can
+                    # select and delete that card when the slot overlaps it.
+                    expected_left = label.left - Cm(0.15)
+                    expected_top = label.top - Cm(0.12)
+                    if abs(shape.left - expected_left) > 100 or abs(shape.top - expected_top) > 100:
+                        continue
+                    # _draw_slot clamps the label dimensions to 0.1cm for
+                    # narrow or short slots, so only compare an axis when its
+                    # inverse inset can recover the original slot dimension.
+                    if label.width > Cm(0.1) + 100 and abs(shape.width - (label.width + Cm(0.30))) > 100:
+                        continue
+                    if label.height > Cm(0.1) + 100 and abs(shape.height - (label.height + Cm(0.24))) > 100:
+                        continue
+                else:
+                    # Card image placeholders are the smaller, 1.5pt rounded boxes
+                    # drawn by _draw_card_image_slot. Main cards use a 2.25pt line.
+                    line_width = getattr(getattr(shape, "line", None), "width", None)
+                    if line_width is None or abs(line_width - 19050) > 100:
+                        continue
+                backgrounds.append(shape)
+            if coordinate:
+                # Do not let slide shape traversal order break a tie between
+                # equally matching coordinate placeholders.
+                background = backgrounds[0] if len(backgrounds) == 1 else None
+            else:
+                background = min(backgrounds, key=lambda shape: shape.width * shape.height) if backgrounds else None
+            if not coordinate and background is None:
+                continue
+            slots.setdefault(slot_name, []).append({
+                "name": slot_name,
+                "description": "\n".join(line for line in lines[1:] if line),
+                "slide_number": slide_number,
+                "label_shape": label,
+                "background_shape": background,
+            })
+    return slots
+
+
+def _delete_shape(shape) -> None:
+    if shape is not None:
+        shape._element.getparent().remove(shape._element)
+
+
+def _add_cropped_picture(slide, image_path: Path, placeholder) -> None:
+    from PIL import Image
+
+    left, top, width, height = placeholder.left, placeholder.top, placeholder.width, placeholder.height
+    if width <= 0 or height <= 0:
+        raise DeckError("Image slot has invalid dimensions")
+    with Image.open(image_path) as image:
+        source_width, source_height = image.size
+    if source_width <= 0 or source_height <= 0:
+        raise DeckError(f"Image has invalid dimensions: {image_path}")
+    picture = slide.shapes.add_picture(os.fspath(image_path), left, top, width=width, height=height)
+    source_aspect = source_width / source_height
+    target_aspect = width / height
+    if source_aspect > target_aspect:
+        cropped = 1 - (target_aspect / source_aspect)
+        picture.crop_left = cropped / 2
+        picture.crop_right = cropped / 2
+    elif source_aspect < target_aspect:
+        cropped = 1 - (source_aspect / target_aspect)
+        picture.crop_top = cropped / 2
+        picture.crop_bottom = cropped / 2
+
+
+def _image_fill_report(deck_id: str) -> dict[str, Any]:
+    return {
+        "deck_id": deck_id,
+        "status": "no_op",
+        "partial_success": False,
+        "filled": [],
+        "not_found": [],
+        "ambiguous_slots": [],
+        "missing_files": [],
+        "errors": [],
+        "images": [],
+    }
+
+
+@mcp.tool()
+def deck_slots(deck_id: str) -> dict[str, Any]:
+    """List unfilled image slots in the current deck PPTX, including slot name, description, and slide number."""
+    deck_dir, _metadata, qmd = _read_deck(deck_id)
+    pptx_path = qmd.with_suffix(".pptx")
+    if not pptx_path.is_file():
+        raise DeckError(f"Rendered PowerPoint is missing: {deck_id}")
+    presentation = Presentation(str(pptx_path))
+    slots = _slot_shapes(presentation)
+    return {
+        "deck_id": deck_id,
+        "slots": [
+            {"name": slot["name"], "description": slot["description"], "slide_number": slot["slide_number"]}
+            for name in sorted(slots)
+            for slot in slots[name]
+        ],
+    }
+
+
+@mcp.tool()
+def deck_fill_images(deck_id: str, images: list[dict[str, str]]) -> list[TextContent | ImageContent]:
+    """Replace named image slots with local images, preserving aspect ratio; call after the final deck_update because regeneration removes filled images."""
+    if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
+        result = _image_fill_report(deck_id)
+        result["status"] = "error"
+        result["errors"].append(f"image fill lock timed out after {RENDER_TIMEOUT_SECONDS} seconds")
+        return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False))]
+    try:
+        return _deck_fill_images_locked(deck_id, images)
+    finally:
+        _render_lock.release()
+
+
+def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list[TextContent | ImageContent]:
+    deck_dir, metadata, qmd = _read_deck(deck_id)
+    pptx_path = qmd.with_suffix(".pptx")
+    report = _image_fill_report(deck_id)
+    if not pptx_path.is_file():
+        report["status"] = "error"
+        report["errors"].append(f"Rendered PowerPoint is missing: {deck_id}")
+        return [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
+
+    try:
+        presentation = Presentation(str(pptx_path))
+        slots = _slot_shapes(presentation)
+    except Exception as exc:
+        report["status"] = "error"
+        report["errors"].append(f"Could not inspect PowerPoint: {exc}")
+        return [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
+
+    requests: dict[str, list[dict[str, str]]] = {}
+    for item in images:
+        if not isinstance(item, dict) or not isinstance(item.get("slot"), str) or not isinstance(item.get("path"), str):
+            report["errors"].append("Each image requires a slot name and an absolute local path")
+            continue
+        requests.setdefault(item["slot"], []).append(item)
+
+    valid: list[tuple[str, Path, dict[str, Any]]] = []
+    for slot_name, items in requests.items():
+        candidates = slots.get(slot_name, [])
+        if len(items) > 1:
+            report["errors"].append({"slot": slot_name, "error": "slot was requested more than once"})
+            continue
+        if not candidates:
+            report["not_found"].append(slot_name)
+            continue
+        if len(candidates) > 1:
+            report["ambiguous_slots"].append({"slot": slot_name, "slide_numbers": [slot["slide_number"] for slot in candidates]})
+            continue
+        candidate = candidates[0]
+        if candidate["background_shape"] is None:
+            report["errors"].append({"slot": slot_name, "error": "placeholder shape was not found"})
+            continue
+        try:
+            image_path = Path(items[0]["path"])
+            if not image_path.is_absolute():
+                report["errors"].append({"slot": slot_name, "path": items[0]["path"], "error": "image path must be absolute"})
+                continue
+            image_path = image_path.resolve()
+            if not image_path.is_file():
+                report["missing_files"].append({"slot": slot_name, "path": str(image_path)})
+                continue
+        except (OSError, ValueError) as exc:
+            report["missing_files"].append({"slot": slot_name, "path": items[0]["path"], "error": str(exc)})
+            continue
+        try:
+            from PIL import Image
+            with Image.open(image_path) as image:
+                image.verify()
+        except Exception as exc:
+            report["errors"].append({"slot": slot_name, "path": str(image_path), "error": f"invalid image: {exc}"})
+            continue
+        valid.append((slot_name, image_path, candidate))
+
+    if valid:
+        temp_pptx = None
+        temp_metadata = None
+        backup_pptx = None
+        committed = False
+        metadata_path = deck_dir / "deck.json"
+        try:
+            for slot_name, image_path, candidate in valid:
+                slide = presentation.slides[candidate["slide_number"] - 1]
+                target = candidate["background_shape"]
+                _add_cropped_picture(slide, image_path, target)
+                _delete_shape(candidate["label_shape"])
+                _delete_shape(target)
+                report["filled"].append({"slot": slot_name, "path": str(image_path), "slide_number": candidate["slide_number"]})
+
+            with tempfile.NamedTemporaryFile(prefix=".mcp-filled-", suffix=".pptx", dir=deck_dir, delete=False) as handle:
+                temp_pptx = Path(handle.name)
+            presentation.save(str(temp_pptx))
+            fill_record = metadata.setdefault("image_fills", {})
+            filled_at = _now()
+            for slot_name, image_path, _candidate in valid:
+                fill_record[slot_name] = {"path": str(image_path), "filled_at": filled_at}
+            metadata["updated_at"] = filled_at
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", prefix=".mcp-metadata-", suffix=".json", dir=deck_dir, delete=False) as handle:
+                temp_metadata = Path(handle.name)
+                handle.write(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
+            with tempfile.NamedTemporaryFile(prefix=".mcp-original-", suffix=".pptx", dir=deck_dir, delete=False) as handle:
+                backup_pptx = Path(handle.name)
+            shutil.copy2(pptx_path, backup_pptx)
+            os.replace(temp_pptx, pptx_path)
+            temp_pptx = None
+            try:
+                os.replace(temp_metadata, metadata_path)
+                temp_metadata = None
+            except OSError:
+                os.replace(backup_pptx, pptx_path)
+                backup_pptx = None
+                raise
+            committed = True
+        except Exception as exc:
+            report["errors"].append(f"Could not complete image fill: {exc}")
+            report["filled"] = []
+            if not committed and backup_pptx is not None and backup_pptx.exists():
+                with suppress(OSError):
+                    if pptx_path.exists():
+                        os.replace(backup_pptx, pptx_path)
+                    else:
+                        shutil.copy2(backup_pptx, pptx_path)
+        finally:
+            for temporary in (temp_pptx, temp_metadata, backup_pptx):
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        if committed:
+            try:
+                report["images"] = [path.name for path in _powerpoint_export(deck_dir, pptx_path)]
+            except Exception as exc:
+                report["errors"].append(f"Could not export updated slide images: {exc}")
+
+    blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
+    for image_name in report["images"]:
+        image_path = deck_dir / "images" / image_name
+        if image_path.is_file():
+            blocks.append(ImageContent(type="image", data=base64.b64encode(image_path.read_bytes()).decode("ascii"), mimeType="image/png"))
+    failed = bool(report["not_found"] or report["ambiguous_slots"] or report["missing_files"] or report["errors"])
+    report["partial_success"] = bool(report["filled"] and failed)
+    report["status"] = "partial_success" if report["partial_success"] else "success" if report["filled"] else "error" if failed else "no_op"
+    blocks[0] = TextContent(type="text", text=json.dumps(report, ensure_ascii=False))
     return blocks
 
 
@@ -327,7 +879,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     """Create a deck from QMD body text, render it, and return slide images."""
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
-    deck_dir = DECKS_ROOT / deck_id
+    deck_dir = _new_deck_dir(name, deck_id)
     deck_dir.mkdir(parents=True, exist_ok=False)
     shutil.copy2(template / "template.pptx", deck_dir / "template.pptx")
     shutil.copy2(template / "style.css", deck_dir / "style.css")
@@ -341,7 +893,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None) -> list[TextContent | ImageContent]:
-    """Replace the body of an existing deck's QMD and render it again."""
+    """Replace the QMD body and regenerate the deck; this removes images filled into PPTX slots, so fill images after the final update."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
@@ -395,17 +947,40 @@ def deck_get_qmd(deck_id: str) -> dict[str, str]:
 def decks_list() -> dict[str, Any]:
     """List decks and their slide counts."""
     decks = []
-    if not DECKS_ROOT.is_dir():
-        return {"decks": []}
-    for folder in sorted(DECKS_ROOT.iterdir()):
-        if not folder.is_dir() or not DECK_ID_RE.fullmatch(folder.name):
+    folders: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
+    for root in _deck_search_roots():
+        if not root.is_dir():
             continue
         try:
-            metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
+            folders_in_root = sorted(root.iterdir())
+        except OSError:
+            continue
+        for folder in folders_in_root:
+            if folder.is_symlink() or not folder.is_dir() or not (folder.name.startswith("mcp-") or DECK_ID_RE.fullmatch(folder.name)):
+                continue
+            if folder.resolve().parent != root.resolve():
+                continue
+            try:
+                metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
+                deck_id = metadata.get("deck_id")
+                if not isinstance(deck_id, str) or not DECK_ID_RE.fullmatch(deck_id):
+                    continue
+                entry = (folder.resolve(), metadata)
+                entries = folders.setdefault(deck_id, [])
+                if all(existing[0] != entry[0] for existing in entries):
+                    entries.append(entry)
+            except (OSError, ValueError, AttributeError):
+                continue
+    ambiguous = sorted(deck_id for deck_id, entries in folders.items() if len(entries) > 1)
+    if ambiguous:
+        raise DeckError(f"Ambiguous deck_id values found in multiple folders: {', '.join(ambiguous)}")
+    for deck_id, entries in sorted(folders.items()):
+        folder, metadata = entries[0]
+        try:
             qmd = _qmd_path(folder)
             pptx = qmd.with_suffix(".pptx")
             slides = len(Presentation(str(pptx)).slides) if pptx.is_file() else 0
-            decks.append({"deck_id": folder.name, "name": metadata["name"], "title": metadata["title"], "slide_count": slides, "updated_at": metadata["updated_at"]})
+            decks.append({"deck_id": deck_id, "name": metadata["name"], "title": metadata["title"], "slide_count": slides, "updated_at": metadata["updated_at"]})
         except (OSError, ValueError, KeyError):
             continue
     return {"decks": decks}

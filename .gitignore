@@ -152,4 +152,5 @@ __pycache__/
 
 # Local MCP deck projects
 /decks/
+/projects/mcp-*/
 /.mcp-container-id

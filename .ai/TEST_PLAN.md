@@ -1,5 +1,13 @@
 # TEST_PLAN
 
+## PR #56 regression: overlapping coordinate and card image slots
+
+- Build a PPTX fixture with a coordinate slot whose bounds overlap a 2.25pt flowh card, and a card image slot using the normal 1.5pt outline.
+- Verify coordinate-only fill uses the exact coordinate-slot bounds, deletes that placeholder, and preserves the overlapping card shape/text.
+- Verify card-image-only fill keeps its existing placement and removal behavior.
+- Verify filling both slots in one `deck_fill_images` call places each image in the matching bounds, deletes only the two intended placeholders, and causes `deck_slots` to return an empty list.
+- Run the focused MCP server tests, the full available `npm test` suite, Python compile, and `git diff --check`; report any environment-dependent skips and reasons.
+
 ## Issue #124 correction round (2026-12-09)
 
 - Add a focused `add_images_to_slide` regression using saved layout values from the reported degenerate case (9525 × 9525 EMU and `x=12265152`) and verify the picture is regenerated at x=2.0 cm / y=3.8 cm with the existing 29.6 cm × 13.0 cm maximum area and preserved aspect ratio. Also cover the specified thresholds for either dimension below 36000 EMU and off-slide left/top values where the fixture setup permits.
@@ -456,3 +464,9 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - 回帰テストで、通常本文1行＋gridのカード先頭が3.8cm以上であること、通常本文3行で指定の警告が出ること、block-only / notes-only は2.4cm開始であることを確認する。
 - パーサーが front matter、slide heading、div 内（特に .notes）を通常本文行数に含めず、fenced code を含む div 外の箇条書き・段落・表の非空行を数えることを確認する。
 - slot の明示座標は通常本文の有無にかかわらず変更しない。全自動テストを Dev Container で実行し、paperless-test を実レンダリングしてスライド3の注記と他スライドの差分を目視確認する。
+
+## PR #56 regression: subprocess timeout tree cleanup
+
+- Run a test command that starts a parent which spawns a sleeping child inheriting stdout/stderr, then times out. Verify the runner returns within the cleanup budget and the child cannot write a delayed marker.
+- Cover the shared captured-process runner used by Docker info/inspect/start, Dev Containers startup, container render, and repository-root discovery.
+- Run focused MCP server tests, Python compile, and git diff --check.
