@@ -42,3 +42,9 @@ if __name__ == "__main__":
 - **AC-128-01:** .notes を除く div 外の空でない通常本文があるスライドでは、全 M7 ブロック描画領域を Y=3.8cm、H=13.2cm にする。本文のないスライドは既定の BODY_Y=2.4cm、BODY_H=14.6cm を維持する。明示された slot 座標は変更しない。
 - **AC-128-02:** 通常本文の非空行数×1.0cm が1.4cmを超えた場合、通常本文が多く、ブロックと重なるおそれがあります と警告し、本文・ブロック内容を削らない。
 - **AC-128-03:** grid＋通常本文1行の先頭カードは3.8cm以上から始まる。3行の通常本文では重なり警告が出る。block-only と notes-only は2.4cmから描画する。
+
+## PR #56 regression: overlapping coordinate and card image slots
+
+- **AC-56-IMG-01:** `deck_fill_images` identifies a coordinate slot from the coordinate placeholder associated with its label, even when the slot overlaps a flowh card. Filling `main.png` places the image at x=20, y=10, w=12, h=6 cm, removes the slot label and placeholder, and preserves the overlapping card rectangle and its text.
+- **AC-56-IMG-02:** Coordinate-slot-only, card-image-slot-only, and combined fills all place pictures in their respective placeholder geometry, remove the intended placeholder shapes, and leave `deck_slots` empty after a successful fill.
+- **Verification:** Automated regression tests in `tests/test_mcp_server.py` exercise all three cases and inspect the saved PPTX geometry, remaining rounded rectangles/text, and `deck_slots` output.

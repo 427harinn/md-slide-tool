@@ -213,7 +213,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
     def _deck(self, root: Path, deck_id: str = "a" * 32, slots: bool = True):
         from pptx import Presentation
         from pptx.enum.shapes import MSO_SHAPE
-        from pptx.util import Inches, Pt
+        from pptx.util import Cm, Inches, Pt
 
         folder = root / f"mcp-Example--{deck_id}"
         folder.mkdir(parents=True)
@@ -230,7 +230,10 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             )
             coordinate_bg.fill.background()
             coordinate_bg.line.width = Pt(2.25)
-            coordinate_label = slide.shapes.add_textbox(Inches(1.1), Inches(1.1), Inches(1.8), Inches(.8))
+            coordinate_label = slide.shapes.add_textbox(
+                coordinate_bg.left + Cm(.15), coordinate_bg.top + Cm(.12),
+                coordinate_bg.width - Cm(.30), coordinate_bg.height - Cm(.24),
+            )
             coordinate_label.text = "画像スロット：hero\nメイン画像"
 
             card_bg = slide.shapes.add_shape(
@@ -243,6 +246,127 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
         pptx = folder / "deck.pptx"
         presentation.save(pptx)
         return folder, qmd, pptx
+
+    def _overlapping_slots_deck(self, root: Path, coordinate: bool, card_image: bool):
+        from pptx import Presentation
+        from pptx.enum.text import MSO_ANCHOR
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.util import Cm, Pt
+
+        deck_id = "e" * 32
+        folder = root / f"mcp-Example--{deck_id}"
+        folder.mkdir(parents=True)
+        (folder / "deck.json").write_text(json.dumps({
+            "deck_id": deck_id, "name": "Example", "title": "Title", "updated_at": "now",
+        }), encoding="utf-8")
+        qmd = folder / "deck.qmd"
+        qmd.write_text("---\ntitle: Title\n---\n\n## Slide\n", encoding="utf-8")
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+
+        if coordinate:
+            # This card overlaps the coordinate slot and contains the center of
+            # its label, reproducing the old smallest-containing-shape mistake.
+            card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(22.53), Cm(6.1), Cm(9.07), Cm(7.2))
+            card.fill.background()
+            card.line.width = Pt(2.25)
+            card_text = slide.shapes.add_textbox(Cm(23), Cm(7), Cm(3), Cm(1))
+            card_text.text = "確認"
+
+            background = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(20), Cm(10), Cm(12), Cm(6))
+            background.fill.background()
+            background.line.width = Pt(2.25)
+            label = slide.shapes.add_textbox(Cm(20.15), Cm(10.12), Cm(11.7), Cm(5.76))
+            label.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            label.text = "画像スロット：main.png"
+
+        if card_image:
+            background = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(2.15), Cm(8.46), Cm(8.77), Cm(4.72))
+            background.fill.background()
+            background.line.width = Pt(1.5)
+            label = slide.shapes.add_textbox(Cm(2.27), Cm(8.52), Cm(8.53), Cm(4.6))
+            label.text = "prep.png"
+
+        pptx = folder / "deck.pptx"
+        presentation.save(pptx)
+        return deck_id, folder, pptx
+
+    def _fill_overlap_fixture(self, coordinate: bool, card_image: bool):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            deck_id, folder, pptx_path = self._overlapping_slots_deck(projects, coordinate, card_image)
+            main_image = self._png(root, "main.png") if coordinate else None
+            prep_image = self._png(root, "prep.png") if card_image else None
+            requested = []
+            if coordinate:
+                requested.append({"slot": "main.png", "path": str(main_image)})
+            if card_image:
+                requested.append({"slot": "prep.png", "path": str(prep_image)})
+            exported = folder / "images" / "slide-0001.png"
+            exported.parent.mkdir()
+            exported.write_bytes(b"updated slide image")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3], patch.object(server, "_powerpoint_export", return_value=[exported]):
+                report = self._report(server.deck_fill_images(deck_id, requested))
+                after = Presentation(str(pptx_path))
+                remaining_slots = server.deck_slots(deck_id)["slots"]
+
+            slide = after.slides[0]
+            pictures = [shape for shape in slide.shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            rounded = [shape for shape in slide.shapes if shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and shape.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
+            return report, pictures, rounded, [shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False) and shape.text.strip()], remaining_slots
+
+    def test_deck_fill_coordinate_slot_overlapping_card_keeps_card_and_clears_slot(self):
+        report, pictures, rounded, texts, remaining_slots = self._fill_overlap_fixture(True, False)
+        self.assertEqual(report["status"], "success")
+        self.assertEqual(remaining_slots, [])
+        self.assertEqual(len(pictures), 1)
+        self.assertEqual(tuple(round(getattr(pictures[0], edge) / 360000, 2) for edge in ("left", "top", "width", "height")), (20.0, 10.0, 12.0, 6.0))
+        self.assertEqual(len(rounded), 1)
+        self.assertIn("確認", texts)
+        self.assertNotIn("画像スロット：main.png", texts)
+
+    def test_deck_fill_card_image_slot_alone_clears_slot_and_preserves_geometry(self):
+        report, pictures, rounded, _texts, remaining_slots = self._fill_overlap_fixture(False, True)
+        self.assertEqual(report["status"], "success")
+        self.assertEqual(remaining_slots, [])
+        self.assertEqual(len(pictures), 1)
+        self.assertEqual(tuple(round(getattr(pictures[0], edge) / 360000, 2) for edge in ("left", "top", "width", "height")), (2.15, 8.46, 8.77, 4.72))
+        self.assertEqual(rounded, [])
+
+    def test_deck_fill_coordinate_and_card_slots_together_preserves_card_and_clears_both(self):
+        report, pictures, rounded, texts, remaining_slots = self._fill_overlap_fixture(True, True)
+        self.assertEqual(report["status"], "success")
+        self.assertEqual(remaining_slots, [])
+        self.assertEqual(len(pictures), 2)
+        geometry = [tuple(round(getattr(shape, edge) / 360000, 2) for edge in ("left", "top", "width", "height")) for shape in pictures]
+        self.assertEqual(geometry, [(20.0, 10.0, 12.0, 6.0), (2.15, 8.46, 8.77, 4.72)])
+        self.assertEqual(len(rounded), 1)
+        self.assertIn("確認", texts)
+        self.assertNotIn("画像スロット：main.png", texts)
+        self.assertNotIn("prep.png", texts)
+
+    def test_coordinate_slot_detection_handles_minimum_clamped_label_geometry(self):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.util import Cm, Pt
+
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        background = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(10), Cm(2), Cm(.1), Cm(.1))
+        background.fill.background()
+        background.line.width = Pt(2.25)
+        label = slide.shapes.add_textbox(Cm(10.15), Cm(2.12), Cm(.1), Cm(.1))
+        label.text = "画像スロット：tiny.png"
+
+        slot = server._slot_shapes(presentation)["tiny.png"][0]
+        self.assertEqual(slot["background_shape"].shape_id, background.shape_id)
 
     def _patch_deck_roots(self, root: Path):
         return (

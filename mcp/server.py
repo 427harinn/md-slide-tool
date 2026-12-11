@@ -468,6 +468,7 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
 def _slot_shapes(presentation) -> dict[str, list[dict[str, Any]]]:
     """Find M7-generated coordinate and card image placeholders by their labels."""
     from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
+    from pptx.util import Cm
 
     slots: dict[str, list[dict[str, Any]]] = {}
     for slide_number, slide in enumerate(presentation.slides, start=1):
@@ -495,16 +496,37 @@ def _slot_shapes(presentation) -> dict[str, list[dict[str, Any]]]:
                         continue
                 except (AttributeError, ValueError):
                     continue
-                if not (shape.left <= center_x <= shape.left + shape.width and shape.top <= center_y <= shape.top + shape.height):
+                if not coordinate and not (shape.left <= center_x <= shape.left + shape.width and shape.top <= center_y <= shape.top + shape.height):
                     continue
-                if not coordinate:
+                if coordinate:
+                    # Coordinate-slot labels are inset from their own 2.25pt
+                    # placeholder by fixed margins. A different card can also
+                    # contain the label center, so center containment alone can
+                    # select and delete that card when the slot overlaps it.
+                    expected_left = label.left - Cm(0.15)
+                    expected_top = label.top - Cm(0.12)
+                    if abs(shape.left - expected_left) > 100 or abs(shape.top - expected_top) > 100:
+                        continue
+                    # _draw_slot clamps the label dimensions to 0.1cm for
+                    # narrow or short slots, so only compare an axis when its
+                    # inverse inset can recover the original slot dimension.
+                    if label.width > Cm(0.1) + 100 and abs(shape.width - (label.width + Cm(0.30))) > 100:
+                        continue
+                    if label.height > Cm(0.1) + 100 and abs(shape.height - (label.height + Cm(0.24))) > 100:
+                        continue
+                else:
                     # Card image placeholders are the smaller, 1.5pt rounded boxes
                     # drawn by _draw_card_image_slot. Main cards use a 2.25pt line.
                     line_width = getattr(getattr(shape, "line", None), "width", None)
                     if line_width is None or abs(line_width - 19050) > 100:
                         continue
                 backgrounds.append(shape)
-            background = min(backgrounds, key=lambda shape: shape.width * shape.height) if backgrounds else None
+            if coordinate:
+                # Do not let slide shape traversal order break a tie between
+                # equally matching coordinate placeholders.
+                background = backgrounds[0] if len(backgrounds) == 1 else None
+            else:
+                background = min(backgrounds, key=lambda shape: shape.width * shape.height) if backgrounds else None
             if not coordinate and background is None:
                 continue
             slots.setdefault(slot_name, []).append({
