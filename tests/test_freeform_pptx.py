@@ -116,6 +116,16 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertNotIn('freeform_pptx.py" --qmd "$FILE" --output "$CANDIDATE_PPTX"', pipeline)
         self.assertLess(pipeline.index('cp "$TEMPLATE_PATH" "$CANDIDATE_PPTX"'), pipeline.index('scripts/postprocess-pptx.py'))
 
+    def test_devcontainer_repairs_missing_freeform_yaml_dependency_on_start(self):
+        import json
+
+        config = json.loads((ROOT / ".devcontainer" / "devcontainer.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["postStartCommand"], "bash /work/scripts/ensure-freeform-deps.sh")
+        ensure_script = (ROOT / "scripts" / "ensure-freeform-deps.sh").read_text(encoding="utf-8")
+        self.assertIn("python3 -c 'import yaml'", ensure_script)
+        self.assertIn("python3 -m pip install --no-cache-dir PyYAML", ensure_script)
+        self.assertIn("python3 -c 'import yaml;", ensure_script)
+
     def test_only_configured_slide_level_splits_and_notes_are_preserved(self):
         self._write(
             "# Deck title\n\n## Slide one\n\n### Subheading\n\nBody\n\n"
