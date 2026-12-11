@@ -2,6 +2,7 @@ import json
 import importlib.util
 import ctypes
 import hashlib
+import re
 import tempfile
 import time
 import unittest
@@ -11,6 +12,7 @@ import types
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 SERVER_PATH = Path(__file__).parents[1] / "mcp" / "server.py"
 EXPORT_PATH = Path(__file__).parents[1] / "mcp" / "export_powerpoint.py"
@@ -123,6 +125,67 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertRegex(info["standard_card_outline"]["color_hex"], r"^#[0-9A-F]{6}$")
         self.assertIn("flowv", info["materials"]["blocks"])
         self.assertIn("auto", info["materials"]["sizes"])
+
+    def test_templates_list_includes_all_registered_templates(self):
+        self.assertEqual(
+            server.templates_list(),
+            {"templates": [
+                {"id": "company_blue", "name": "Company Blue"},
+                {"id": "waves_blue", "name": "Waves Blue"},
+            ]},
+        )
+
+    def test_unknown_template_id_is_rejected(self):
+        with self.assertRaises(server.DeckError):
+            server._template_dir("unknown")
+
+    def test_waves_blue_template_info_uses_design_palette_and_outline(self):
+        info = server._template_info("waves_blue")
+        self.assertEqual(info["name"], "Waves Blue")
+        self.assertEqual(info["slide_size_cm"], {"width": 33.87, "height": 19.05})
+        self.assertEqual(
+            {item["hex"] for item in info["palette"]},
+            {"#2563EB", "#0E2954", "#0F2A4D", "#64748B", "#E2E8F0", "#FFFFFF"},
+        )
+        self.assertEqual(info["standard_card_outline"]["color_hex"], "#2563EB")
+        self.assertEqual(info["standard_card_outline"]["width_pt"], 4.5)
+        self.assertIn("flowv", info["materials"]["blocks"])
+        self.assertIn("auto", info["materials"]["sizes"])
+
+    def test_waves_blue_wave_is_on_master_and_all_layouts_inherit_it(self):
+        presentation = server.Presentation(str(server.TEMPLATE_ROOT / "waves_blue" / "template.pptx"))
+        self.assertEqual(len(presentation.slides), 8)
+        self.assertEqual(len(presentation.slide_layouts), 11)
+        master = presentation.slide_masters[0]
+        pictures = [shape for shape in master.shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        self.assertEqual(len(pictures), 1)
+        wave = pictures[0]
+        self.assertEqual(round(wave.left / 360000, 2), 0)
+        self.assertEqual(round(wave.top / 360000, 2), 14.82)
+        self.assertEqual(round(wave.width / 360000, 2), 33.87)
+        self.assertEqual(round(wave.height / 360000, 2), 4.23)
+        self.assertTrue(any(rel.reltype.endswith("/image") for rel in master.part.rels.values()))
+        for layout in presentation.slide_layouts:
+            self.assertTrue(any(rel.target_part is master.part for rel in layout.part.rels.values()))
+        self.assertFalse(
+            any(shape.shape_type == MSO_SHAPE_TYPE.PICTURE for slide in presentation.slides for shape in slide.shapes)
+        )
+
+    def test_waves_blue_cols3v_body_stays_inside_card_and_above_wave(self):
+        css = (server.TEMPLATE_ROOT / "waves_blue" / "style.css").read_text(encoding="utf-8")
+
+        def vertical_bounds(selector):
+            match = re.search(rf"(?m)^{re.escape(selector)}\s*\{{([^}}]+)\}}", css)
+            self.assertIsNotNone(match, f"missing CSS selector {selector}")
+            properties = dict(re.findall(r"(?m)^\s*(y|h):\s*([0-9.]+)cm;", match.group(1)))
+            self.assertEqual(set(properties), {"y", "h"})
+            return float(properties["y"]), float(properties["h"])
+
+        card_y, card_h = vertical_bounds("cols3v.card")
+        body_y, body_h = vertical_bounds("cols3v.body")
+        self.assertGreaterEqual(body_y, card_y)
+        self.assertLessEqual(body_y + body_h, card_y + card_h)
+        self.assertLessEqual(body_y + body_h, 14.8)
 
     def test_parse_qmd_preserves_document_id_metadata_and_body(self):
         title, subtitle, body = server._parse_qmd('---\ntitle: "Example"\nsubtitle: "Sub"\nreference-doc: template.pptx\n---\n\nbody\n')

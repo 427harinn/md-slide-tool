@@ -143,6 +143,18 @@ _DECKS_OVERRIDE = os.environ.get("MD_SLIDE_TOOL_DECKS")
 DECKS_ROOT = Path(_DECKS_OVERRIDE).resolve() if _DECKS_OVERRIDE else PROJECTS_ROOT
 LEGACY_DECKS_ROOT = (MAIN_REPOSITORY_ROOT / "decks").resolve()
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
+REGISTERED_TEMPLATES = {
+    "company_blue": "Company Blue",
+    "waves_blue": "Waves Blue",
+}
+WAVES_BLUE_PALETTE = [
+    {"name": "blue", "hex": "#2563EB"},
+    {"name": "deep_navy", "hex": "#0E2954"},
+    {"name": "navy", "hex": "#0F2A4D"},
+    {"name": "slate", "hex": "#64748B"},
+    {"name": "light", "hex": "#E2E8F0"},
+    {"name": "white", "hex": "#FFFFFF"},
+]
 RENDER_TIMEOUT_SECONDS = 300
 COM_TIMEOUT_SECONDS = 120
 DOCKER_ENGINE_TIMEOUT_SECONDS = 300
@@ -177,7 +189,7 @@ def _now() -> str:
 
 
 def _template_dir(template_id: str) -> Path:
-    if template_id != "company_blue":
+    if template_id not in REGISTERED_TEMPLATES:
         raise DeckError(f"Unknown template_id: {template_id}")
     path = TEMPLATE_ROOT / template_id
     if not (path / "template.pptx").is_file() or not (path / "style.css").is_file():
@@ -282,25 +294,35 @@ def _template_palette(pptx_path: Path) -> list[dict[str, str]]:
 def _template_info(template_id: str) -> dict[str, Any]:
     folder = _template_dir(template_id)
     presentation = Presentation(str(folder / "template.pptx"))
-    generator_spec = importlib.util.spec_from_file_location("mcp_m7_generate", ROOT / "scripts" / "m7_generate.py")
-    if generator_spec is None or generator_spec.loader is None:
-        raise RuntimeError("Could not load scripts/m7_generate.py")
-    generator = importlib.util.module_from_spec(generator_spec)
-    generator_spec.loader.exec_module(generator)
-    accent = generator._accent_color(presentation)
+    if template_id == "company_blue":
+        generator_spec = importlib.util.spec_from_file_location("mcp_m7_generate", ROOT / "scripts" / "m7_generate.py")
+        if generator_spec is None or generator_spec.loader is None:
+            raise RuntimeError("Could not load scripts/m7_generate.py")
+        generator = importlib.util.module_from_spec(generator_spec)
+        generator_spec.loader.exec_module(generator)
+        accent = generator._accent_color(presentation)
+        palette = _template_palette(folder / "template.pptx")
+        outline = {
+            "source": "scripts/m7_generate.py:_accent_color, _rounded_card, and _draw_slot",
+            "color_hex": f"#{accent}" if accent is not None else None,
+            "width_pt": 2.25,
+        }
+    else:
+        palette = WAVES_BLUE_PALETTE
+        outline = {
+            "source": "mcp/templates/waves_blue/style.css: cols3v.card",
+            "color_hex": "#2563EB",
+            "width_pt": 4.5,
+        }
     return {
         "template_id": template_id,
-        "name": "Company Blue",
+        "name": REGISTERED_TEMPLATES[template_id],
         "slide_size_cm": {
             "width": round(presentation.slide_width / 360000, 2),
             "height": round(presentation.slide_height / 360000, 2),
         },
-        "palette": _template_palette(folder / "template.pptx"),
-        "standard_card_outline": {
-            "source": "scripts/m7_generate.py:_accent_color, _rounded_card, and _draw_slot",
-            "color_hex": f"#{accent}" if accent is not None else None,
-            "width_pt": 2.25,
-        },
+        "palette": palette,
+        "standard_card_outline": outline,
         "materials": {
             "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
             "variants": ["cards", "text", "sep"],
@@ -864,8 +886,14 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
 @mcp.tool()
 def templates_list() -> dict[str, Any]:
     """List the available deck templates."""
-    _template_dir("company_blue")
-    return {"templates": [{"id": "company_blue", "name": "Company Blue"}]}
+    for template_id in REGISTERED_TEMPLATES:
+        _template_dir(template_id)
+    return {
+        "templates": [
+            {"id": template_id, "name": name}
+            for template_id, name in REGISTERED_TEMPLATES.items()
+        ]
+    }
 
 
 @mcp.tool()
