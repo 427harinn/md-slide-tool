@@ -222,8 +222,60 @@ def _card_image_label_height(filename: str, description: str, width_cm: float) -
     return height
 
 
+def _find_deck_image(deck_dir: Optional[Path], source: str, *, images_only: bool = False) -> Optional[Path]:
+    """Resolve a deck-relative image without allowing it to escape the deck."""
+    if deck_dir is None or not source:
+        return None
+    root = Path(deck_dir).resolve()
+    relative = Path(source)
+    if relative.is_absolute() or (images_only and (relative.name != source or source in {".", ".."})):
+        return None
+    candidate = (root / "images" / relative if images_only else root / relative).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _add_cropped_picture(slide, image_path: Path, left: int, top: int, width: int, height: int):
+    """Fill a target rectangle using the same centered crop as deck_fill_images."""
+    from PIL import Image
+
+    with Image.open(image_path) as image:
+        source_width, source_height = image.size
+        image.verify()
+    if source_width <= 0 or source_height <= 0 or width <= 0 or height <= 0:
+        raise ValueError(f"invalid image or target dimensions: {image_path}")
+    picture = slide.shapes.add_picture(str(image_path), left, top, width=width, height=height)
+    source_aspect = source_width / source_height
+    target_aspect = width / height
+    if source_aspect > target_aspect:
+        cropped = 1 - target_aspect / source_aspect
+        picture.crop_left = cropped / 2
+        picture.crop_right = cropped / 2
+    elif source_aspect < target_aspect:
+        cropped = 1 - source_aspect / target_aspect
+        picture.crop_top = cropped / 2
+        picture.crop_bottom = cropped / 2
+    return picture
+
+
+def _delete_shape(shape) -> None:
+    shape._element.getparent().remove(shape._element)
+
+
 def _draw_card_image_slot(slide, x: float, y: float, w: float, h: float,
-                          filename: str, description: str, accent: RGBColor) -> List[Any]:
+                          filename: str, description: str, accent: RGBColor,
+                          image_path: Optional[Path] = None,
+                          warnings: Optional[List[str]] = None, slide_no: int = 1) -> List[Any]:
+    if image_path is not None:
+        try:
+            return [_add_cropped_picture(slide, image_path, Cm(x), Cm(y), Cm(w), Cm(h))]
+        except Exception as exc:
+            # Keep the labeled placeholder when an image cannot be decoded or embedded.
+            if warnings is not None:
+                _warn(warnings, slide_no, "img", f"画像を埋め込めませんでした: images/{filename} ({exc})")
     slot = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(x), Cm(y), Cm(w), Cm(h))
     slot.fill.solid()
     slot.fill.fore_color.rgb = _lighten(accent)
@@ -454,7 +506,8 @@ def _draw_text_flowh(slide, items, accent: RGBColor, sep: str, warnings: List[st
 
 
 def _draw_slot(slide, block: dict, accent: RGBColor, warnings: List[str], slide_no: int,
-               body_y: float = BODY_Y, body_h: float = BODY_H) -> List[Any]:
+               body_y: float = BODY_Y, body_h: float = BODY_H,
+               deck_dir: Optional[Path] = None) -> List[Any]:
     attrs = block.get("attrs", {})
     name = attrs.get("name", "").strip()
     try:
@@ -465,6 +518,19 @@ def _draw_slot(slide, block: dict, accent: RGBColor, warnings: List[str], slide_
     if not name or not valid:
         _warn(warnings, slide_no, "slot", "name と数値の x/y/w/h が必要です。通常本文へフォールバックします")
         return _draw_fallback(slide, block, warnings, slide_no, body_y, body_h)
+    src = attrs.get("src", "").strip()
+    if src:
+        image_path = _find_deck_image(deck_dir, src)
+        if image_path is None:
+            _warn(warnings, slide_no, "slot", f"画像ファイルが見つからないか、デッキ外のパスです: {src}")
+        else:
+            try:
+                picture = _add_cropped_picture(slide, image_path, Cm(x), Cm(y), Cm(w), Cm(h))
+                if x < 0 or y < 0 or x + w > 33.87 or y + h > 19.05:
+                    _warn(warnings, slide_no, "slot", "指定範囲がスライド範囲（33.87 × 19.05cm）を超えています")
+                return [picture]
+            except Exception as exc:
+                _warn(warnings, slide_no, "slot", f"画像を埋め込めませんでした: {src} ({exc})")
     slot = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Cm(x), Cm(y), Cm(w), Cm(h))
     slot.fill.solid()
     slot.fill.fore_color.rgb = _lighten(accent)
@@ -532,7 +598,8 @@ def _block_content_text(block: dict) -> str:
 
 
 def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide_no: int,
-                body_y: float = BODY_Y, body_h: float = BODY_H) -> List[Any]:
+                body_y: float = BODY_Y, body_h: float = BODY_H,
+                deck_dir: Optional[Path] = None) -> List[Any]:
     kind = block.get("kind", "unknown")
     attrs = block.get("attrs", {})
     variant = attrs.get("variant", "cards")
@@ -549,6 +616,16 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
         _warn(warnings, slide_no, kind, f"size={size} は未対応です。size=auto として描画します")
         size = "auto"
     image_items = _items_with_images(block)
+    card_image_paths: Dict[int, Optional[Path]] = {}
+    if deck_dir is not None:
+        for index, item in enumerate(image_items):
+            filename = item[2]
+            if filename and kind in {"flowh", "cols3h"} and variant == "cards":
+                image_path = _find_deck_image(deck_dir, filename, images_only=True)
+                card_image_paths[index] = image_path
+                if image_path is None:
+                    _warn(warnings, slide_no, kind,
+                          f"画像ファイルが見つかりません: images/{filename}")
     has_image_fields = any(filename or malformed for _, _, filename, _, malformed in image_items)
     if has_image_fields:
         if (kind not in {"flowh", "cols3h"} or variant != "cards"
@@ -564,7 +641,7 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
                 continue
         block = _strip_item_image_fields(block)
     if kind == "slot":
-        return _draw_slot(slide, block, accent, warnings, slide_no, body_y, body_h)
+        return _draw_slot(slide, block, accent, warnings, slide_no, body_y, body_h, deck_dir)
     raw = _block_content_text(block)
     items = [(label, body) for label, body, _filename, _description, _malformed in image_items]
     if kind not in KNOWN_BLOCKS:
@@ -653,7 +730,8 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
                 slot_y = start_y + .12 + box_height + .2
                 slot_h = start_y + card_h - .12 - slot_y
                 shapes.extend(_draw_card_image_slot(slide, x + .15, slot_y, card_w - .3, slot_h,
-                                                    filename, description, accent))
+                                                    filename, description, accent,
+                                                    card_image_paths.get(i), warnings, slide_no))
             if i < n - 1:
                 arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, Cm(x + card_w + (gap - 1.0) / 2), Cm(start_y + (card_h - 1.8) / 2), Cm(1.0), Cm(1.8))
                 arrow.fill.solid(); arrow.fill.fore_color.rgb = accent; arrow.line.fill.background(); shapes.append(arrow)
@@ -717,7 +795,8 @@ def _draw_block(slide, block: dict, accent: RGBColor, warnings: List[str], slide
                 slot_y = y + .15 + box_height + .2
                 slot_h = y + card_h - .15 - slot_y
                 shapes.extend(_draw_card_image_slot(slide, x + .2, slot_y, card_w - .4, slot_h,
-                                                    filename, description, accent))
+                                                    filename, description, accent,
+                                                    card_image_paths.get(i), warnings, slide_no))
             if _estimate_overflow(f"{label}\n{body}", card_w - .4, card_h - .3, 22): _warn(warnings, slide_no, kind, f"カード内テキストが高さを超える見込みです ({len(label + body)}文字)")
     elif kind == "cols3v":
         pitch = body_h / len(items)
@@ -988,7 +1067,8 @@ def generate(
             start_shape = len(slide.shapes)
             block_shapes = []
             for block in slide_blocks:
-                shapes = _draw_block(slide, block, accent, warnings, slide_index + 1, body_y, body_h)
+                shapes = _draw_block(slide, block, accent, warnings, slide_index + 1, body_y, body_h,
+                                     deck_dir=qmd_path.parent)
                 if shapes:
                     block_shapes.append((block, shapes))
             for slot_block, shapes in block_shapes:
