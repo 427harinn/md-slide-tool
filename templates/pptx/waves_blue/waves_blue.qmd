@@ -1,0 +1,15 @@
+---
+title: "{{TITLE}}"
+format:
+    pptx:
+        reference-doc: template.pptx
+---
+
+## 1枚目
+
+- テキスト1
+- 箇条書き2
+
+## 2枚目
+
+- 2枚目の内容
