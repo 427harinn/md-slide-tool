@@ -255,3 +255,22 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **独立 gate**：Review / Architecture PASS。
 - **未実施**：Windows VS Code terminal と PowerPoint dialog / COM の実機確認。push と Issue close は未実施。
 - **レシート**：verified — 自動 suite と focused checks 上記 PASS。unmet — Windows VS Code / PowerPoint 実機確認。next — Windows で端末の close / 再表示、QMD/PPTX/競合遷移、および複数 deck の reopen を確認する。
+
+## M7: Freeform Generation (追加指示 2026-12-11)
+
+- **状態**：実装・AI側自動検証済み。Dev Container統合確認と人間の目視Gateは未完了。ユーザー指定の `assignment-freeform.md` に基づく作業用スコープ。`.ai/MILESTONE.md` は既存M4履歴のまま維持し、この追加指示でM4完了を宣言しない。
+- **範囲**：明示された `md-slide-tool-format: freeform-v1` のみをpython-pptx直接生成へ分岐する。QMD heading / bullet / `.notes` と `slide-elements` (shape/text/image/line/arrow)、意味色・テーマフォント、画像警告、MCP template_info とPNG upload、deck_render/deck_update接続を対象とする。
+- **制約**：既存Quarto render、旧形式デッキ、DOCX、M3 managed metadata / transactionを維持する。自由配置shapeのPPTX→QMD完全往復と旧ブロック移植は未決定・対象外。Issue #139の入力サイズ制限は指示がないため追加しない。
+- **受入条件**：`.ai/ACCEPTANCE_CRITERIA.md` の AC-FREEFORM-01〜07。
+- **検証**：`.ai/TEST_PLAN.md` の Freeform Generation。Dev Container `npm test`、focused generator/MCP tests、template実物調査、waves_blue年表/4-boxesのPPTXおよびPNG確認を記録する。
+- **作業記録**：verified / unmet / next とコマンド出力を作業完了時に追記する。
+
+### M7 Freeform Generation execution record (2026-12-11)
+
+- **verified:** New-format marker is read only from QMD front matter. `slidegen render` keeps its existing M3 transaction boundary and direct-generates only after the explicit marker. Legacy Quarto render and DOCX path remain unchanged.
+- **verified:** Waves Blue and Company Blue layouts/master shapes/theme fonts/colors/text placeholder styles were inspected from the template PPTX files. A new text box measured `font.name=None` and `font.size=None`; master body styles are 32pt + • + 342900 / -342900 EMU for Waves Blue and 28pt + • + 228600 / -228600 EMU for Company Blue. The generator explicitly resolves font, bullet character, indent, spacing, and theme color tokens.
+- **verified:** Final focused Python suite: 137 run, 135 passed, 2 skipped. Full feasible Python suite: 306 run, 240 passed, 66 skipped. This uses in-memory FastMCP/TextContent/ImageContent stubs; 64 skips require Quarto/Bash/Pandoc/Dev Container render integration, and 2 require Windows symlink permission or the Dev Container `/work` mount. `py_compile` and `git diff --check` PASS. Pipeline routing test confirms template staging followed by one postprocess/M7 generation.
+- **verified:** `freeform_pptx.generate` produced both fixture PPTX files; timeline has one slide / 4 shapes / no warnings, four-box has one slide / 6 shapes / no warnings.
+- **unmet:** Dev Container `npm test` could not run because Docker daemon access is denied. Host `npm test` cannot launch the configured `python3` shim; extension tests lack `tsc` / `node_modules`. PNG export / visual inspection is HUMAN_REQUIRED (H-M7-FREEFORM-01): the host has no registered PowerPoint COM server.
+- **unmet:** GitHub issue API returned 404 for #123 and #139, so no issue status comments were posted from this session. Push / Draft PR and CI remain for Root Agent.
+- **next:** Push and open Draft PR; run Dev Container `npm test` when Docker is available; complete H-M7-FREEFORM-01 visual review on Windows. GitHub issue APIs returned 404 for #123 and #139, so no status comments were posted.

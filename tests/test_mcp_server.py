@@ -1,4 +1,6 @@
 import json
+import base64
+import io
 import importlib.util
 import ctypes
 import hashlib
@@ -126,6 +128,22 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("flowv", info["materials"]["blocks"])
         self.assertIn("auto", info["materials"]["sizes"])
 
+    def test_template_info_exposes_freeform_contract_for_both_templates(self):
+        for template_id in ("waves_blue", "company_blue"):
+            with self.subTest(template_id=template_id):
+                info = server._template_info(template_id)
+                self.assertTrue(info["layouts"])
+                self.assertIn("shapes", info["master"])
+                self.assertIn("major_latin", info["fonts"])
+                self.assertEqual(info["text_box_defaults"]["bullet_char"], "•")
+                self.assertGreater(info["text_box_defaults"]["font_size_pt"], 0)
+                self.assertTrue(info["text_box_defaults"]["bullet_font"])
+                self.assertIn("left_indent_cm", info["text_box_defaults"])
+                self.assertEqual(info["semantic_styles"]["accent"], "accent1" if template_id == "company_blue" else "#2563EB")
+                self.assertEqual(info["element_contract"]["unit"], "cm")
+                self.assertIn("line_endpoints", info["element_contract"])
+                self.assertIn("slide-elements", info["element_contract"]["fence"])
+
     def test_templates_list_includes_all_registered_templates(self):
         self.assertEqual(
             server.templates_list(),
@@ -221,6 +239,24 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("/work/scripts/m3_entry.py", args)
         self.assertEqual(args[args.index("render") + 1], "/work/deck-under-test.qmd")
 
+    def test_freeform_mode_uses_managed_cli_pipeline_for_transaction_safety(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            deck_id = "f" * 32
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n", encoding="utf-8")
+            metadata = {"deck_id": deck_id}
+            with patch.object(server, "_read_deck", return_value=(deck_dir, metadata, qmd)), \
+                 patch.object(server, "_render_in_container", return_value=("M7-WARNING: test", 0)) as render, \
+                 patch.object(server, "_render_deck", return_value=["rendered"]):
+                result = server._run_render(deck_id)
+            self.assertEqual(result, ["rendered"])
+            render.assert_called_once_with(qmd)
+            self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
+            self.assertEqual(metadata["last_warnings"], ["M7-WARNING: test"])
+            qmd.write_text("---\ntitle: legacy\n---\n\n```text\nmd-slide-tool-format: freeform-v1\n```\n", encoding="utf-8")
+            self.assertEqual(server._qmd_generation_mode(qmd), "legacy")
+
     def test_existing_deck_metadata_is_not_reissued_on_update(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -236,6 +272,19 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertEqual(updated["deck_id"], metadata["deck_id"])
             self.assertEqual(updated["created_at"], metadata["created_at"])
             self.assertEqual(server._parse_qmd(qmd.read_text(encoding="utf-8")), ("New", "S", "new body\n"))
+
+    def test_deck_render_and_update_preserve_explicit_freeform_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_run_render", return_value=[]):
+                server.deck_render("company_blue", "Freeform", "Title", "Subtitle", "## Slide\n", generation_mode="freeform")
+                deck_dir = next(root.glob("mcp-Freeform--*"))
+                deck_id = deck_dir.name.rsplit("--", 1)[1]
+                qmd = deck_dir / "deck.qmd"
+                self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
+                server.deck_update(deck_id, "## Updated\n")
+                self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
+                self.assertIn("## Updated", qmd.read_text(encoding="utf-8"))
 
     def test_deck_render_creates_first_m3_assets_with_document_uuid(self):
         m3_entry = Path("/work/scripts/m3_entry.py")
@@ -448,6 +497,56 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
         path = directory / name
         Image.new("RGB", size, (30, 120, 210)).save(path)
         return path
+
+    def test_deck_upload_image_saves_and_freeform_renderer_embeds_png(self):
+        from PIL import Image
+        from pptx import Presentation
+
+        scripts_dir = Path(__file__).parents[1] / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        import freeform_pptx
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deck_dir, qmd, _pptx = self._deck(root)
+            image_buffer = io.BytesIO()
+            Image.new("RGB", (2, 2), (12, 34, 56)).save(image_buffer, format="PNG")
+            image_bytes = image_buffer.getvalue()
+            payload = base64.b64encode(image_bytes).decode("ascii")
+            with patch.object(server, "DECKS_ROOT", root):
+                result = server.deck_upload_image("a" * 32, "hero.png", payload)
+            self.assertEqual(result["path"], "images/hero.png")
+            self.assertEqual(result["src"], "hero.png")
+            self.assertEqual((deck_dir / "images" / "hero.png").read_bytes(), image_bytes)
+
+            template = server.TEMPLATE_ROOT / "waves_blue" / "template.pptx"
+            qmd.write_text(
+                "---\ntitle: Uploaded image\nmd-slide-tool-format: freeform-v1\n"
+                "template-id: waves_blue\n"
+                f"reference-doc: {json.dumps(str(template).replace(chr(92), '/'))}\n"
+                "---\n\n## Slide\n\n```slide-elements\n"
+                "- id: uploaded-hero\n  type: image\n  x: 1\n  y: 1\n"
+                f"  w: 4\n  h: 3\n  src: {result['src']}\n```\n",
+                encoding="utf-8",
+            )
+            output = deck_dir / "deck.pptx"
+            self.assertEqual(freeform_pptx.generate(output, qmd), [])
+            pictures = [shape for shape in Presentation(str(output)).slides[0].shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            self.assertEqual(len(pictures), 1)
+            self.assertEqual(pictures[0].name, "mdst-freeform-uploaded-hero")
+            self.assertEqual(pictures[0].image.blob, image_bytes)
+
+    def test_deck_upload_image_rejects_invalid_names_and_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._deck(root)
+            with patch.object(server, "DECKS_ROOT", root):
+                for name, payload in (("../outside.png", ""), ("image.svg", ""), ("hero.png", "not base64!"),
+                                      ("hero.png", base64.b64encode(b"not png").decode("ascii"))):
+                    with self.subTest(name=name, payload=payload[:12]), self.assertRaises(server.DeckError):
+                        server.deck_upload_image("a" * 32, name, payload)
+            self.assertFalse((root / "outside.png").exists())
 
     def _report(self, result):
         return json.loads(result[0].text)

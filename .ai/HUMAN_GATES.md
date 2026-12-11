@@ -207,3 +207,27 @@ Expected:
 
 Result: HUMAN_REQUIRED
 ```
+
+## M7 Freeform Generation
+
+```text
+HUMAN_REQUIRED
+
+H-M7-FREEFORM-01: Inspect freeform template rendering in PNG
+
+Precondition:
+- The branch Docker image has been rebuilt so it includes `mcp==1.30.0`, `PyYAML`, and the freeform generator dependencies.
+- Dev Container `npm test` and focused tests pass.
+
+Steps:
+1. In the Dev Container, render `tests/fixtures/freeform/waves-blue-timeline.qmd` and `tests/fixtures/freeform/waves-blue-four-boxes.qmd` using `slidegen render`.
+2. From Windows, export each generated PPTX to PNG using the PowerPoint COM exporter: `python mcp/export_powerpoint.py <deck.pptx> <png-output-dir> <temp-pid-file>`.
+3. Inspect the resulting `slide-0001.png` files in an image viewer.
+
+Expected:
+- Waves Blue master wave decoration appears at the bottom.
+- The slide title uses the template title placeholder position and font.
+- The chronology and four boxes render in the specified positions with master/theme fonts and colors.
+
+Result: WAITING — Automated generation produced the two PPTX files, but this environment has no registered PowerPoint COM server, so PNG export and visual confirmation could not be performed.
+```

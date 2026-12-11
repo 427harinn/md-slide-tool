@@ -250,3 +250,11 @@ Detailed behavior: `docs/M4_SYNC_ENGINE.md`.
 - **Open gate:** PPTX-to-QMD synchronization does not detect unsaved VS Code editor text. QMD open-dirty protection remains HUMAN_REQUIRED and is not claimed as implemented or verified.
 
 M4 v3 here means the implemented CLI/Core save-driven sync engine. Destination freeze, forced close/reopen, editor orchestration, and conflict comparison UI are not part of T-415–T-420.
+
+## M7 Freeform Generation (追加指示 2026-12-11)
+
+- QMD front matter に `md-slide-tool-format: freeform-v1` がある場合のみ、`scripts/freeform_pptx.py` で直接PPTX生成する。既存のM3 render transaction / managed metadataを維持し、未指定のQMDはQuarto経路を使う。
+- `slide-elements` はshape/text/image/line/arrowを描画し、テンプレートのsemantic colors/fontsと要素順を使う。MCP画像アップロードの `path` は `images/<filename>`、返却する `src` はそのままfreeform QMDで使える `<filename>`。
+- 自由配置要素の完全なPPTX→QMD round-tripは未対応。DOCXと既存render経路は維持する。
+- Focused suite: 137 run / 135 pass / 2 environment skips. Full feasible Python suite: 306 run / 240 pass / 66 skip. Independent code review and architecture checks PASS. `py_compile` and `git diff --check` pass. The pipeline stages the resolved template and dispatches generation once through existing postprocess/M7 path.
+- **Open gates:** Dev Container `npm test` and PowerPoint PNG visual review (H-M7-FREEFORM-01). Docker daemon / Bash invocation are unavailable in this host environment; PNG export needs PowerPoint COM.

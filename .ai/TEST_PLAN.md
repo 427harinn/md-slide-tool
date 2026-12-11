@@ -470,3 +470,12 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - Run a test command that starts a parent which spawns a sleeping child inheriting stdout/stderr, then times out. Verify the runner returns within the cleanup budget and the child cannot write a delayed marker.
 - Cover the shared captured-process runner used by Docker info/inspect/start, Dev Containers startup, container render, and repository-root discovery.
 - Run focused MCP server tests, Python compile, and git diff --check.
+
+## Freeform Generation (Issue #123; image upload #139)
+
+- Parser/validator tests: marker opt-in and legacy fallback; slide split/title/bullets/notes; exactly one YAML `slide-elements` fence; shape/text/image/line/arrow schema; cm bounds; required unique IDs; bad YAML, missing fields, unknown tokens; image path traversal, absent file, unsupported extension and unreadable PNG warnings.
+- Generator tests: template title-layout resolution, master preservation, title placeholder assignment, removal of body placeholder, Markdown bullets through a free text box, notes, element ordering, token-to-theme mapping, wrapping/overflow warnings, and PPTX save/reopen shape geometry.
+- Template tests: inspect `waves_blue` and `company_blue` master/layout decorations, title placeholders, font scheme and theme palette; create new text boxes and compare inherited font/bullet formatting to the template; record any style resolution required in code.
+- MCP tests: template_info contract for both templates; old-deck render stays legacy; freeform deck_render/update route uses direct generator; image upload rejects invalid deck id/name/base64, traversal, non-PNG and invalid PNG, and saves a valid PNG to `images/`.
+- Render fixtures: waves_blue chronology (large year, small explanation, shape) and four-box deck, render each via the explicit freeform marker; export / inspect PNGs for master wave, title position and font. Missing-image fixture must report a warning.
+- Run focused Python tests, `python -m py_compile`, `git diff --check`, and Dev Container `npm test`; record unavailable real-render / human visual checks as HUMAN_REQUIRED, never PASS. Recheck legacy render and DOCX regression.

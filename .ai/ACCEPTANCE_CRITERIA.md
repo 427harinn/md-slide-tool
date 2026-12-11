@@ -54,3 +54,20 @@ if __name__ == "__main__":
 - **AC-56-TIMEOUT-01:** Every MCP subprocess that captures stdout/stderr and has a timeout returns within its timeout plus a bounded cleanup interval, even when a descendant inherits the output pipes.
 - **AC-56-TIMEOUT-02:** Windows timeout cleanup terminates the full process tree; POSIX cleanup terminates the isolated process group. Existing caller timeout errors remain intact.
 - **Verification:** A parent process spawns a sleeping child that inherits both output pipes; the regression asserts prompt timeout return and that the child cannot write a delayed marker.
+
+## Freeform Generation (Issue #123; image upload #139)
+
+- **AC-FREEFORM-01:** A QMD opts into direct generation only with an explicit `md-slide-tool-format: freeform-v1` marker. The legacy Quarto/render/postprocess path and DOCX behavior remain unchanged for all other inputs.
+- **AC-FREEFORM-02:** The direct generator opens the selected PPTX template, adds slides using a layout carrying its master decoration, writes the slide title through the layout title placeholder, removes the body placeholder, preserves Markdown title/body/notes, and draws ordered `slide-elements` records from top to bottom.
+- **AC-FREEFORM-03:** The `slide-elements` YAML subset supports shape, text, image, line, and arrow; coordinates/sizes use centimeters from the top-left, IDs are required and unique per slide, order determines z-order, and bounds/malformed values produce actionable warnings or validation errors without silently dropping valid slides.
+- **AC-FREEFORM-04:** Meaning-style tokens resolve to template-specific theme/accent/surface/outline colors and master/theme fonts by default. `template_info` reports template size, layouts, title placeholder, master decoration/font information, palette, semantic styles, and the element YAML contract for both `waves_blue` and `company_blue`.
+- **AC-FREEFORM-05:** PNG assets resolve relative to the deck `images/` directory. Missing / unsupported / unembeddable image references emit warnings. MCP image upload accepts a deck id, safe filename, and base64 image data and saves a validated PNG into that deck's `images/` directory.
+- **AC-FREEFORM-06:** MCP `deck_render` and `deck_update` accept explicit freeform QMD and use the new route; old-form decks keep the current route. Existing `slidegen render`, managed import protections, and DOCX rendering remain intact. No guarantee of arbitrary-shape PPTX-to-QMD roundtrip is introduced.
+- **AC-FREEFORM-07:** `python-pptx` text-box style inheritance is empirically checked against both supplied templates. A waves_blue chronology and four-box fixture render to PPTX and PNG; visual inspection confirms master wave, title placement, and font. Existing-form regression and `npm test` in Dev Container pass.
+
+### Freeform Generation execution record
+
+- **AC-FREEFORM-01–06:** PASS for code and focused regression scope. The explicit marker is frontmatter-only; direct generation is routed inside the existing `slidegen render` pipeline; MCP uses the managed CLI pipeline; legacy/default deck generation remains on the existing route; shape import remains outside the claimed roundtrip guarantee.
+- **AC-FREEFORM-07:** PARTIAL. Template master/theme/body-style inspection, focused tests, and PPTX fixture generation pass. PowerPoint PNG export could not run because no COM server is registered; Dev Container `npm test` and visual PNG check remain pending.
+- **Template inheritance finding:** New text boxes do not inherit font name, size, or bullet formatting from either supplied template. The generator therefore resolves them from each master `bodyStyle` and emits explicit run font, bullet character and hanging indent. Company Blue semantic tokens resolve through its PPTX theme palette (`accent` → `accent1`, `text` → `dk1`).
+- **Independent Test / Review / Architecture:** pending Root Agent gates.

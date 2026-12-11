@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import importlib.util
+import io
 import json
 import os
 import re
@@ -267,6 +268,56 @@ def _read_deck(deck_id: str) -> tuple[Path, dict[str, Any], Path]:
     return folder, metadata, _qmd_path(folder)
 
 
+@mcp.tool()
+def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> dict[str, str]:
+    """Save a validated PNG under images/. `path` is storage-relative; `src` is ready for slide-elements (relative to images/)."""
+    from PIL import Image, UnidentifiedImageError
+
+    _deck, _metadata, _qmd = _read_deck(deck_id)
+    if not isinstance(filename, str) or not filename or filename in {".", ".."}:
+        raise DeckError("filename must be a safe .png filename")
+    if filename != Path(filename).name or WINDOWS_INVALID_FILENAME_RE.search(filename):
+        raise DeckError("filename must not contain path separators or invalid filename characters")
+    if WINDOWS_RESERVED_NAME_RE.fullmatch(filename):
+        raise DeckError("filename is a reserved device name")
+    if Path(filename).suffix.lower() != ".png":
+        raise DeckError("Only PNG image uploads are supported")
+    if not isinstance(image_data_base64, str):
+        raise DeckError("image_data_base64 must be a base64 string")
+    try:
+        image_bytes = base64.b64decode(image_data_base64, validate=True)
+    except (ValueError, base64.binascii.Error) as exc:
+        raise DeckError("image_data_base64 is not valid base64") from exc
+    if not image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise DeckError("Uploaded image data is not a PNG file")
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            if image.format != "PNG":
+                raise DeckError("Uploaded image data is not a PNG file")
+            image.verify()
+    except (OSError, UnidentifiedImageError) as exc:
+        raise DeckError("Uploaded PNG image is unreadable or corrupt") from exc
+
+    deck_dir, _metadata, _qmd = _read_deck(deck_id)
+    image_dir = deck_dir / "images"
+    image_dir.mkdir(exist_ok=True)
+    if image_dir.is_symlink() or image_dir.resolve().parent != deck_dir.resolve():
+        raise DeckError("deck images directory must be a normal subdirectory of the deck")
+    destination = image_dir / filename
+    if destination.parent.resolve() != image_dir.resolve():
+        raise DeckError("filename must stay inside the deck images directory")
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix=".upload-", suffix=".tmp", dir=image_dir, delete=False) as handle:
+            temp_path = Path(handle.name)
+            handle.write(image_bytes)
+        os.replace(temp_path, destination)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    return {"deck_id": deck_id, "filename": filename, "path": f"images/{filename}", "src": filename}
+
+
 def _template_palette(pptx_path: Path) -> list[dict[str, str]]:
     from zipfile import ZipFile
     from xml.etree import ElementTree
@@ -289,6 +340,51 @@ def _template_palette(pptx_path: Path) -> list[dict[str, str]]:
         if value:
             palette.append({"name": item.tag.rsplit("}", 1)[-1], "hex": f"#{value.upper()}"})
     return palette
+
+
+def _template_font_scheme(pptx_path: Path) -> dict[str, str | None]:
+    from zipfile import ZipFile
+    from xml.etree import ElementTree
+
+    drawing = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    try:
+        with ZipFile(pptx_path) as archive:
+            theme_name = next(name for name in archive.namelist() if re.fullmatch(r"ppt/theme/theme\d+\.xml", name))
+            root = ElementTree.fromstring(archive.read(theme_name))
+        scheme = root.find(f".//{drawing}fontScheme")
+        major = scheme.find(f"{drawing}majorFont/{drawing}latin") if scheme is not None else None
+        minor = scheme.find(f"{drawing}minorFont/{drawing}latin") if scheme is not None else None
+        return {"major_latin": major.attrib.get("typeface") if major is not None else None,
+                "minor_latin": minor.attrib.get("typeface") if minor is not None else None,
+                "source": "ppt/theme fontScheme"}
+    except (OSError, StopIteration, ValueError):
+        return {"major_latin": None, "minor_latin": None, "source": "theme font scheme unavailable"}
+
+
+def _template_body_text_style(pptx_path: Path) -> dict[str, Any]:
+    from zipfile import ZipFile
+    from xml.etree import ElementTree
+
+    drawing = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    presentation = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+    with ZipFile(pptx_path) as archive:
+        master = next((name for name in archive.namelist() if re.fullmatch(r"ppt/slideMasters/slideMaster\d+\.xml", name)), None)
+        if master is None:
+            return {"font_size_pt": 24, "bullet_char": "•", "bullet_font": "Arial", "left_indent_cm": 0, "hanging_indent_cm": 0}
+        root = ElementTree.fromstring(archive.read(master))
+    level = root.find(f".//{presentation}txStyles/{presentation}bodyStyle/{drawing}lvl1pPr")
+    if level is None:
+        return {"font_size_pt": 24, "bullet_char": "•", "bullet_font": "Arial", "left_indent_cm": 0, "hanging_indent_cm": 0}
+    run = level.find(f"{drawing}defRPr")
+    bullet = level.find(f"{drawing}buChar")
+    bullet_font = level.find(f"{drawing}buFont")
+    return {
+        "font_size_pt": int(run.attrib.get("sz", "2400")) / 100 if run is not None else 24,
+        "bullet_char": bullet.attrib.get("char", "•") if bullet is not None else "•",
+        "bullet_font": bullet_font.attrib.get("typeface", "Arial") if bullet_font is not None else "Arial",
+        "left_indent_cm": round(int(level.attrib.get("marL", "0")) / 360000, 3),
+        "hanging_indent_cm": round(int(level.attrib.get("indent", "0")) / 360000, 3),
+    }
 
 
 def _template_info(template_id: str) -> dict[str, Any]:
@@ -314,6 +410,33 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "color_hex": "#2563EB",
             "width_pt": 4.5,
         }
+    layouts = []
+    for index, layout in enumerate(presentation.slide_layouts):
+        placeholders = [
+            {
+                "idx": int(shape.placeholder_format.idx),
+                "type": int(shape.placeholder_format.type),
+                "name": shape.name,
+                "x_cm": round(shape.left / 360000, 2),
+                "y_cm": round(shape.top / 360000, 2),
+                "width_cm": round(shape.width / 360000, 2),
+                "height_cm": round(shape.height / 360000, 2),
+            }
+            for shape in layout.shapes if getattr(shape, "is_placeholder", False)
+        ]
+        layouts.append({"index": index, "name": layout.name, "placeholders": placeholders})
+    master_shapes = [
+        {"name": shape.name, "type": str(shape.shape_type),
+         "x_cm": round(shape.left / 360000, 2), "y_cm": round(shape.top / 360000, 2),
+         "width_cm": round(shape.width / 360000, 2), "height_cm": round(shape.height / 360000, 2)}
+        for shape in presentation.slide_masters[0].shapes
+    ]
+    font_scheme = _template_font_scheme(folder / "template.pptx")
+    semantic_styles = (
+        {"accent": "#2563EB", "surface": "#E2E8F0", "outline": "#2563EB", "text": "#0F2A4D", "muted": "#64748B", "white": "#FFFFFF"}
+        if template_id == "waves_blue" else
+        {"accent": "accent1", "surface": "lt2", "outline": "accent1", "text": "dk1", "muted": "dk2", "white": "lt1"}
+    )
     return {
         "template_id": template_id,
         "name": REGISTERED_TEMPLATES[template_id],
@@ -323,6 +446,23 @@ def _template_info(template_id: str) -> dict[str, Any]:
         },
         "palette": palette,
         "standard_card_outline": outline,
+        "layouts": layouts,
+        "title_layout": next((layout for layout in layouts
+                               if any(item["type"] in {1, 3} for item in layout["placeholders"])
+                               and any(item["type"] in {2, 7} for item in layout["placeholders"])), None),
+        "master": {"shape_count": len(master_shapes), "shapes": master_shapes},
+        "fonts": font_scheme,
+        "text_box_defaults": _template_body_text_style(folder / "template.pptx"),
+        "theme_palette": {item["name"]: item["hex"] for item in palette},
+        "semantic_styles": semantic_styles,
+        "element_contract": {
+            "fence": "```slide-elements\n- id: item-1\n  type: shape | text | image | line | arrow\n  x: 1\n  y: 2\n  w: 5\n  h: 2\n```",
+            "unit": "cm", "origin": "top-left", "order": "array order is back to front",
+            "line_endpoints": "line/arrow accept x1,y1,x2,y2 or x,y,w,h; signed w/h are endpoint deltas",
+            "line_width": "width_pt or line_width must be a positive finite point value",
+            "style_tokens": ["accent", "surface", "outline", "text", "muted", "white"],
+            "image_directory": "images/ (PNG)",
+        },
         "materials": {
             "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
             "variants": ["cards", "text", "sep"],
@@ -342,9 +482,13 @@ def _template_info(template_id: str) -> dict[str, Any]:
     }
 
 
-def _write_qmd(path: Path, title: str, subtitle: str, body: str) -> None:
+def _write_qmd(path: Path, title: str, subtitle: str, body: str, generation_mode: str = "legacy") -> None:
     front = "---\n" + f"title: {json.dumps(title, ensure_ascii=False)}\n"
     front += f"subtitle: {json.dumps(subtitle, ensure_ascii=False)}\n"
+    if generation_mode == "freeform":
+        front += "md-slide-tool-format: freeform-v1\n"
+    elif generation_mode != "legacy":
+        raise DeckError(f"Unknown generation_mode: {generation_mode}")
     front += "reference-doc: template.pptx\nformat:\n  pptx:\n    slide-level: 2\n---\n\n"
     path.write_text(front + body.rstrip() + "\n", encoding="utf-8", newline="\n")
 
@@ -903,8 +1047,8 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str) -> list[TextContent | ImageContent]:
-    """Create a deck from QMD body text, render it, and return slide images."""
+def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy") -> list[TextContent | ImageContent]:
+    """Create a deck from QMD body text. Use generation_mode='freeform' for direct python-pptx generation."""
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
     deck_dir = _new_deck_dir(name, deck_id)
@@ -912,7 +1056,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     shutil.copy2(template / "template.pptx", deck_dir / "template.pptx")
     shutil.copy2(template / "style.css", deck_dir / "style.css")
     qmd = deck_dir / "deck.qmd"
-    _write_qmd(qmd, title, subtitle, qmd_body)
+    _write_qmd(qmd, title, subtitle, qmd_body, generation_mode)
     now = _now()
     metadata = {"deck_id": deck_id, "name": name, "title": title, "subtitle": subtitle, "template_id": template_id, "created_at": now, "updated_at": now}
     (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -920,16 +1064,18 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 
 @mcp.tool()
-def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None) -> list[TextContent | ImageContent]:
-    """Replace the QMD body and regenerate the deck; this removes images filled into PPTX slots and embeds QMD src/img files from images/."""
+def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None) -> list[TextContent | ImageContent]:
+    """Replace the QMD body and regenerate; this removes images filled into PPTX slots. Existing generation mode is preserved unless explicitly changed."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
         old_title, old_subtitle, _old_body = _parse_qmd(qmd.read_text(encoding="utf-8"))
+        current_mode = _qmd_generation_mode(qmd)
+        new_mode = generation_mode or current_mode
         new_title = title if title is not None else old_title
         new_subtitle = subtitle if subtitle is not None else old_subtitle
-        _write_qmd(qmd, new_title, new_subtitle, qmd_body)
+        _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode)
         metadata["title"] = new_title
         metadata["subtitle"] = new_subtitle
         metadata["updated_at"] = _now()
@@ -956,6 +1102,14 @@ def _parse_qmd(text: str) -> tuple[str, str, str]:
     if body.startswith("\n"):
         body = body[1:]
     return values.get("title", ""), values.get("subtitle", ""), body
+
+
+def _qmd_generation_mode(qmd_path: Path) -> str:
+    text = qmd_path.read_text(encoding="utf-8")
+    front = re.match(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.DOTALL)
+    if front and re.search(r"(?m)^md-slide-tool-format:\s*['\"]?freeform-v1['\"]?\s*(?:#.*)?$", front.group(1)):
+        return "freeform"
+    return "legacy"
 
 
 @mcp.tool()
