@@ -1,11 +1,13 @@
 import json
 import importlib.util
 import ctypes
+import hashlib
 import tempfile
 import unittest
 import subprocess
 import sys
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -191,7 +193,7 @@ class McpServerUnitTests(unittest.TestCase):
                 response = server.deck_render("company_blue", "Test", "Test title", "Test subtitle", "## One\n\n::: {.flowv}\n- A | B\n:::")
 
             summary = json.loads(response[0].text)
-            deck_dir = Path(directory) / "decks" / summary["deck_id"]
+            deck_dir = Path(directory) / "decks" / f"mcp-Test--{summary['deck_id']}"
             assets_files = list(deck_dir.glob("*.assets.json"))
             self.assertEqual(len(assets_files), 1)
             assets = json.loads(assets_files[0].read_text(encoding="utf-8"))
@@ -205,6 +207,405 @@ class McpServerUnitTests(unittest.TestCase):
             updated_assets = json.loads(assets_files[0].read_text(encoding="utf-8"))
             self.assertEqual(updated_assets.get("documentId") or updated_assets.get("document-id"), document_id)
             self.assertEqual(json.loads(update[0].text)["deck_id"], summary["deck_id"])
+
+
+class McpServerProjectsAndImageTests(unittest.TestCase):
+    def _deck(self, root: Path, deck_id: str = "a" * 32, slots: bool = True):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.util import Inches, Pt
+
+        folder = root / f"mcp-Example--{deck_id}"
+        folder.mkdir(parents=True)
+        (folder / "deck.json").write_text(json.dumps({
+            "deck_id": deck_id, "name": "Example", "title": "Title", "updated_at": "now",
+        }), encoding="utf-8")
+        qmd = folder / "deck.qmd"
+        qmd.write_text("---\ntitle: Title\n---\n\n## Slide\n", encoding="utf-8")
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        if slots:
+            coordinate_bg = slide.shapes.add_shape(
+                MSO_SHAPE.ROUNDED_RECTANGLE, Inches(1), Inches(1), Inches(2), Inches(1),
+            )
+            coordinate_bg.fill.background()
+            coordinate_bg.line.width = Pt(2.25)
+            coordinate_label = slide.shapes.add_textbox(Inches(1.1), Inches(1.1), Inches(1.8), Inches(.8))
+            coordinate_label.text = "画像スロット：hero\nメイン画像"
+
+            card_bg = slide.shapes.add_shape(
+                MSO_SHAPE.ROUNDED_RECTANGLE, Inches(4), Inches(1), Inches(1.5), Inches(1),
+            )
+            card_bg.fill.background()
+            card_bg.line.width = Pt(1.5)
+            card_label = slide.shapes.add_textbox(Inches(4.1), Inches(1.1), Inches(1.3), Inches(.8))
+            card_label.text = "portrait.png\n人物写真"
+        pptx = folder / "deck.pptx"
+        presentation.save(pptx)
+        return folder, qmd, pptx
+
+    def _patch_deck_roots(self, root: Path):
+        return (
+            patch.object(server, "PROJECTS_ROOT", root / "projects"),
+            patch.object(server, "DECKS_ROOT", root / "projects"),
+            patch.object(server, "LEGACY_DECKS_ROOT", root / "decks"),
+            patch.object(server, "ROOT", root),
+        )
+
+    def _png(self, directory: Path, name: str, size=(200, 100)) -> Path:
+        from PIL import Image
+        path = directory / name
+        Image.new("RGB", size, (30, 120, 210)).save(path)
+        return path
+
+    def _report(self, result):
+        return json.loads(result[0].text)
+
+    def test_worktree_common_git_directory_resolves_main_checkout(self):
+        root = Path(tempfile.gettempdir()) / "main checkout"
+        result = types.SimpleNamespace(returncode=0, stdout=str(root / ".git") + "\n", stderr="")
+        with patch.object(server, "ROOT", root / ".worktrees" / "mcp"), patch.object(server.subprocess, "run", return_value=result):
+            self.assertEqual(server._main_repository_root(), root)
+
+    def test_project_folder_name_sanitizes_windows_characters_and_keeps_japanese(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(server, "DECKS_ROOT", Path(directory)):
+                self.assertEqual(server._new_deck_dir(" 報告/資料:*?. ", "b" * 32).name, f"mcp- 報告資料--{'b' * 32}")
+                self.assertEqual(server._new_deck_dir(" \t/:?* ", "c" * 32).name, f"mcp-deck--{'c' * 32}")
+
+    def test_projects_mount_and_qmd_container_path_are_fixed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            # Keep the path construction explicit so a Japanese / space path is exercised.
+            qmd = projects / "mcp-日本語 deck--" / "deck.qmd"
+            qmd.parent.mkdir()
+            qmd.write_text("", encoding="utf-8")
+            with patch.object(server, "PROJECTS_ROOT", projects), patch.object(server, "_DECKS_OVERRIDE", None):
+                self.assertEqual(server._projects_mount_args(), ["--mount", f"type=bind,source={projects.resolve()},target=/work/projects"])
+                self.assertEqual(server._container_qmd_path(qmd), "/work/projects/mcp-日本語 deck--/deck.qmd")
+
+    def test_external_decks_override_gets_mount_and_path_mapping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp_root = Path(directory)
+            root = temp_root / "repo"
+            root.mkdir()
+            projects = root / "projects"
+            override = temp_root / "external-decks"
+            override.mkdir()
+            qmd = override / "mcp-Deck--" / "deck.qmd"
+            qmd.parent.mkdir()
+            with patch.object(server, "PROJECTS_ROOT", projects), patch.object(server, "DECKS_ROOT", override), patch.object(server, "_DECKS_OVERRIDE", str(override)):
+                self.assertEqual(server._projects_mount_args()[-1], f"type=bind,source={override.resolve()},target=/mcp-decks")
+                self.assertEqual(server._container_qmd_path(qmd), "/mcp-decks/mcp-Deck--/deck.qmd")
+
+    def test_external_override_mount_is_required_in_addition_to_projects_mount(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp_root = Path(directory)
+            root = temp_root / "repo"
+            root.mkdir()
+            projects = root / "projects"
+            projects.mkdir()
+            override = temp_root / "external-decks"
+            override.mkdir()
+            projects_only = types.SimpleNamespace(returncode=0, stdout=json.dumps([
+                {"Type": "bind", "Source": str(projects), "Destination": "/work/projects"},
+            ]), stderr="")
+            both_mounts = types.SimpleNamespace(returncode=0, stdout=json.dumps([
+                {"Type": "bind", "Source": str(projects), "Destination": "/work/projects"},
+                {"Type": "bind", "Source": str(override), "Destination": "/mcp-decks"},
+            ]), stderr="")
+            with patch.object(server, "ROOT", root), patch.object(server, "PROJECTS_ROOT", projects), \
+                 patch.object(server, "DECKS_ROOT", override), patch.object(server, "_DECKS_OVERRIDE", str(override)), \
+                 patch.object(server.subprocess, "run", side_effect=[projects_only, both_mounts]):
+                self.assertFalse(server._container_has_projects_mount("docker", "id"))
+                self.assertTrue(server._container_has_projects_mount("docker", "id"))
+
+    def test_project_symlink_deck_is_ignored_for_lookup_and_listing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            external_folder, _qmd, _pptx = self._deck(outside, "d" * 32, slots=False)
+            link = projects / f"mcp-Escaped--{'d' * 32}"
+            try:
+                link.symlink_to(external_folder, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"directory symlinks are unavailable on this platform: {exc}")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3]:
+                with self.assertRaisesRegex(server.DeckError, "Deck not found"):
+                    server._deck_dir("d" * 32)
+                self.assertEqual(server.decks_list()["decks"], [])
+
+    def test_metadata_deck_lookup_supports_projects_and_legacy_and_rejects_duplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            legacy = root / "decks"
+            projects.mkdir()
+            legacy.mkdir()
+            new_folder, _qmd, _pptx = self._deck(projects, "a" * 32, slots=False)
+            old_folder = legacy / ("b" * 32)
+            old_folder.mkdir()
+            (old_folder / "deck.json").write_text(json.dumps({"deck_id": "b" * 32, "name": "Old"}), encoding="utf-8")
+            (old_folder / "deck.qmd").write_text("old", encoding="utf-8")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3]:
+                self.assertEqual(server._deck_dir("a" * 32), new_folder.resolve())
+                self.assertEqual(server._deck_dir("b" * 32), old_folder.resolve())
+                duplicate = legacy / f"mcp-Duplicate--{'a' * 32}"
+                duplicate.mkdir()
+                (duplicate / "deck.json").write_text(json.dumps({"deck_id": "a" * 32}), encoding="utf-8")
+                with self.assertRaisesRegex(server.DeckError, "Ambiguous deck_id"):
+                    server._deck_dir("a" * 32)
+
+    def test_decks_list_uses_metadata_deck_ids_and_includes_legacy(self):
+        from pptx import Presentation
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            new_folder, _qmd, _pptx = self._deck(projects, "a" * 32, slots=False)
+            old_folder = root / "decks" / ("b" * 32)
+            old_folder.mkdir(parents=True)
+            (old_folder / "deck.json").write_text(json.dumps({"deck_id": "b" * 32, "name": "Old", "title": "Old", "updated_at": "then"}), encoding="utf-8")
+            (old_folder / "deck.qmd").write_text("old", encoding="utf-8")
+            Presentation().save(old_folder / "deck.pptx")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3]:
+                listed = server.decks_list()["decks"]
+            self.assertEqual({item["deck_id"] for item in listed}, {"a" * 32, "b" * 32})
+            self.assertEqual({item["name"] for item in listed}, {"Example", "Old"})
+
+    def test_docker_engine_wait_retries_then_succeeds(self):
+        self.assertEqual(server.DOCKER_ENGINE_TIMEOUT_SECONDS, 300)
+        results = [types.SimpleNamespace(returncode=1, stderr="starting", stdout=""), types.SimpleNamespace(returncode=0, stderr="", stdout="ok")]
+        with patch.object(server.subprocess, "run", side_effect=results) as run, patch.object(server.time, "sleep") as sleep:
+            server._wait_for_docker_engine("docker")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0], ["docker", "info"])
+        sleep.assert_called_once()
+
+    def test_docker_engine_wait_fails_with_container_start_stage_after_deadline(self):
+        now = [0.0]
+
+        def advance(seconds):
+            now[0] += seconds
+
+        failure = types.SimpleNamespace(returncode=1, stderr="engine unavailable", stdout="")
+        with patch.object(server, "DOCKER_ENGINE_TIMEOUT_SECONDS", 10), patch.object(server, "DOCKER_ENGINE_RETRY_SECONDS", 5), \
+             patch.object(server.time, "monotonic", side_effect=lambda: now[0]), patch.object(server.time, "sleep", side_effect=advance), \
+             patch.object(server.subprocess, "run", return_value=failure) as run:
+            with self.assertRaises(server.StageError) as caught:
+                server._wait_for_docker_engine("docker")
+        self.assertEqual(caught.exception.stage, "container_start")
+        self.assertIn("Docker Engine is not running", str(caught.exception))
+        self.assertIn("engine unavailable", str(caught.exception))
+        self.assertEqual(run.call_count, 2)
+
+    def test_existing_saved_container_still_inspects_and_starts_without_devcontainer_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".mcp-container-id").write_text("container-id", encoding="ascii")
+            result = types.SimpleNamespace(returncode=0, stdout="running\n", stderr="")
+            with patch.object(server, "ROOT", root), patch.object(server.shutil, "which", return_value=sys.executable), \
+                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server.subprocess, "run", return_value=result) as run, \
+                 patch.object(server, "_container_has_projects_mount", return_value=True), \
+                 patch.object(server, "_devcontainer_command") as devcontainer:
+                self.assertEqual(server._ensure_container(), [sys.executable, "exec", "container-id"])
+            wait.assert_called_once_with(sys.executable)
+            self.assertEqual(run.call_args.args[0][1:3], ["inspect", "--format"])
+            devcontainer.assert_not_called()
+
+    def test_stale_saved_container_missing_projects_mount_runs_up_and_verifies_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".mcp-container-id").write_text("old-container", encoding="ascii")
+            inspect = types.SimpleNamespace(returncode=0, stdout="running\n", stderr="")
+            up = types.SimpleNamespace(returncode=0, stdout='{"containerId":"new-container"}\n', stderr="")
+            with patch.object(server, "ROOT", root), patch.object(server.shutil, "which", return_value=sys.executable), \
+                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_devcontainer_command", return_value=["devcontainer"]), \
+                 patch.object(server, "_projects_mount_args", return_value=["--mount", "type=bind,source=/repo/projects,target=/work/projects"]), \
+                 patch.object(server, "_container_has_projects_mount", side_effect=[False, True]) as has_mount, \
+                 patch.object(server.subprocess, "run", side_effect=[inspect, up]) as run:
+                self.assertEqual(server._ensure_container(), [sys.executable, "exec", "new-container"])
+            wait.assert_called_once_with(sys.executable)
+            self.assertEqual(has_mount.call_count, 2)
+            self.assertEqual(run.call_count, 2)
+            up_args = run.call_args_list[1].args[0]
+            self.assertIn("up", up_args)
+            self.assertIn("--mount", up_args)
+            self.assertEqual((root / ".mcp-container-id").read_text(encoding="ascii"), "new-container")
+
+    def test_new_container_up_keeps_projects_mount(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = types.SimpleNamespace(returncode=0, stdout='{"containerId":"new-container"}\n', stderr="")
+            with patch.object(server, "ROOT", root), patch.object(server.shutil, "which", return_value=sys.executable), \
+                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_devcontainer_command", return_value=["devcontainer"]), \
+                 patch.object(server, "_projects_mount_args", return_value=["--mount", "type=bind,source=/repo/projects,target=/work/projects"]), \
+                 patch.object(server, "_container_has_projects_mount", return_value=True), \
+                 patch.object(server.subprocess, "run", return_value=result) as run:
+                self.assertEqual(server._ensure_container(), [sys.executable, "exec", "new-container"])
+            wait.assert_called_once_with(sys.executable)
+            args = run.call_args.args[0]
+            self.assertIn("--mount", args)
+            self.assertIn("type=bind,source=/repo/projects,target=/work/projects", args)
+
+    def test_deck_slots_lists_coordinate_and_card_placeholders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            folder, _qmd, _pptx = self._deck(projects, slots=True)
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3]:
+                result = server.deck_slots("a" * 32)
+            self.assertEqual(result["deck_id"], "a" * 32)
+            self.assertEqual(result["slots"], [
+                {"name": "hero", "description": "メイン画像", "slide_number": 1},
+                {"name": "portrait.png", "description": "人物写真", "slide_number": 1},
+            ])
+
+    def test_deck_fill_images_replaces_both_slot_types_preserves_geometry_and_records_metadata(self):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            folder, _qmd, pptx_path = self._deck(projects, slots=True)
+            hero = self._png(root, "hero.png", (300, 100))
+            portrait = self._png(root, "portrait.png", (100, 300))
+            exported = folder / "images" / "slide-0001.png"
+            exported.parent.mkdir()
+            exported.write_bytes(b"updated slide image")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3], patch.object(server, "_powerpoint_export", return_value=[exported]) as export:
+                result = server.deck_fill_images("a" * 32, [
+                    {"slot": "hero", "path": str(hero)}, {"slot": "portrait.png", "path": str(portrait)},
+                ])
+                after = Presentation(str(pptx_path))
+                slots_after = server.deck_slots("a" * 32)["slots"]
+            report = self._report(result)
+            self.assertEqual(report["status"], "success")
+            self.assertFalse(report["not_found"])
+            self.assertEqual(len(report["filled"]), 2)
+            self.assertEqual(report["images"], ["slide-0001.png"])
+            self.assertTrue(any(getattr(item, "mimeType", None) == "image/png" for item in result[1:]))
+            export.assert_called_once_with(folder, pptx_path)
+            self.assertEqual(slots_after, [])
+            pictures = [shape for shape in after.slides[0].shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            self.assertEqual(len(pictures), 2)
+            self.assertEqual([(round(shape.width / 914400, 2), round(shape.height / 914400, 2)) for shape in pictures], [(2, 1), (1.5, 1)])
+            self.assertEqual([(round(shape.left / 914400, 2), round(shape.top / 914400, 2)) for shape in pictures], [(1, 1), (4, 1)])
+            self.assertTrue(all(shape.crop_left > 0 and shape.crop_right > 0 or shape.crop_top > 0 and shape.crop_bottom > 0 for shape in pictures))
+            metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(metadata["image_fills"]), {"hero", "portrait.png"})
+            self.assertEqual(Path(metadata["image_fills"]["hero"]["path"]), hero.resolve())
+            self.assertTrue(metadata["image_fills"]["hero"]["filled_at"])
+
+    def test_missing_file_and_unknown_slot_do_not_modify_presentation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            folder, _qmd, pptx_path = self._deck(projects, slots=True)
+            before = hashlib.sha256(pptx_path.read_bytes()).hexdigest()
+            roots = self._patch_deck_roots(root)
+            missing = root / "absent.png"
+            with roots[0], roots[1], roots[2], roots[3], patch.object(server, "_powerpoint_export") as export:
+                report = self._report(server.deck_fill_images("a" * 32, [
+                    {"slot": "hero", "path": str(missing)}, {"slot": "does-not-exist", "path": str(missing)},
+                ]))
+            self.assertEqual(report["status"], "error")
+            self.assertEqual(report["missing_files"][0]["slot"], "hero")
+            self.assertEqual(report["not_found"], ["does-not-exist"])
+            self.assertEqual(hashlib.sha256(pptx_path.read_bytes()).hexdigest(), before)
+            export.assert_not_called()
+            self.assertFalse((folder / "deck.json").read_text(encoding="utf-8").find("image_fills") >= 0)
+
+    def test_partial_fill_saves_valid_slot_and_reports_missing_peer(self):
+        from pptx import Presentation
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            folder, _qmd, pptx_path = self._deck(projects, slots=True)
+            hero = self._png(root, "hero.png")
+            export_image = folder / "images" / "slide-0001.png"
+            export_image.parent.mkdir()
+            export_image.write_bytes(b"png")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3], patch.object(server, "_powerpoint_export", return_value=[export_image]):
+                result = server.deck_fill_images("a" * 32, [
+                    {"slot": "hero", "path": str(hero)},
+                    {"slot": "portrait.png", "path": str(root / "missing-portrait.png")},
+                    {"slot": "missing-slot", "path": str(hero)},
+                ])
+            report = self._report(result)
+            self.assertEqual(report["status"], "partial_success")
+            self.assertTrue(report["partial_success"])
+            self.assertEqual([item["slot"] for item in report["filled"]], ["hero"])
+            self.assertEqual(report["missing_files"][0]["slot"], "portrait.png")
+            self.assertEqual(report["not_found"], ["missing-slot"])
+            self.assertTrue(Presentation(str(pptx_path)).slides[0].shapes)
+
+    def test_duplicate_slot_name_is_reported_as_ambiguous_without_edit(self):
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.util import Inches, Pt
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            folder, _qmd, pptx_path = self._deck(projects, slots=False)
+            presentation = Presentation(str(pptx_path))
+            for _ in range(2):
+                slide = presentation.slides[0]
+                bg = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(1), Inches(1), Inches(2), Inches(1))
+                bg.fill.background()
+                label = slide.shapes.add_textbox(Inches(1.1), Inches(1.1), Inches(1.8), Inches(.8))
+                label.text = "画像スロット：same\nDescription"
+            presentation.save(pptx_path)
+            before = hashlib.sha256(pptx_path.read_bytes()).hexdigest()
+            hero = self._png(root, "hero.png")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3]:
+                report = self._report(server.deck_fill_images("a" * 32, [{"slot": "same", "path": str(hero)}]))
+            self.assertEqual(report["ambiguous_slots"], [{"slot": "same", "slide_numbers": [1, 1]}])
+            self.assertEqual(hashlib.sha256(pptx_path.read_bytes()).hexdigest(), before)
+
+    def test_template_and_tool_descriptions_warn_that_update_removes_fills(self):
+        info = server._template_info("company_blue")
+        self.assertIn("deck_update", info["materials"]["image_fill_note"])
+        self.assertTrue(any("deck_update" in item for item in info["notes"]))
+        self.assertIn("deck_update", server.deck_fill_images.__doc__)
+        self.assertIn("removes images filled into PPTX slots", server.deck_update.__doc__)
+
+    def test_image_fill_and_update_respect_shared_render_lock(self):
+        class Locked:
+            @staticmethod
+            def acquire(timeout=None):
+                return False
+
+            @staticmethod
+            def release():
+                raise AssertionError("release must not be called when acquisition fails")
+
+        with patch.object(server, "_render_lock", Locked):
+            fill = self._report(server.deck_fill_images("a" * 32, []))
+            update = self._report(server.deck_update("a" * 32, "new body"))
+        self.assertEqual(fill["status"], "error")
+        self.assertTrue(any("lock timed out" in message for message in fill["errors"]))
+        self.assertTrue(update["timed_out"])
 
 
 if __name__ == "__main__":
