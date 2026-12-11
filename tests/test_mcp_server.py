@@ -174,13 +174,16 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertEqual(server._parse_qmd(qmd.read_text(encoding="utf-8")), ("New", "S", "new body\n"))
 
     def test_deck_render_creates_first_m3_assets_with_document_uuid(self):
+        m3_entry = Path("/work/scripts/m3_entry.py")
+        if not m3_entry.is_file():
+            self.skipTest("MCP deck render integration requires the Dev Container /work mount")
         with tempfile.TemporaryDirectory(prefix=".mcp-test-decks-", dir=server.ROOT) as directory:
             fake_png = Path(directory) / "mock.png"
             fake_png.write_bytes(b"png")
 
             def run_m3(qmd):
                 result = subprocess.run(
-                    [sys.executable, "/work/scripts/m3_entry.py", "render", str(qmd)],
+                    [sys.executable, str(m3_entry), "render", str(qmd)],
                     capture_output=True, text=True, timeout=180,
                 )
                 if result.returncode:
