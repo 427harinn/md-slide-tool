@@ -1,0 +1,378 @@
+frame {
+  margin-left: 0.53cm;
+  margin-right: 0.88cm;
+  margin-top: 1.85cm;
+  margin-bottom: 1.19cm;
+}
+
+cover.title {
+  x: 4.23cm;
+  y: 3.12cm;
+  w: 25.40cm;
+  h: 6.63cm;
+  fill: none;
+}
+
+cover.subtitle {
+  x: 0.00cm;
+  y: 5.03cm;
+  w: 33.87cm;
+  h: 4.36cm;
+  fill: none;
+  font-name: "メイリオ";
+  font-size: 96pt;
+  font-bold: true;
+  font-color: theme:bg1;
+  align: center;
+}
+
+cover.body {
+  x: 0.01cm;
+  y: 8.74cm;
+  w: 33.87cm;
+  h: 1.88cm;
+  fill: none;
+  font-name: "メイリオ";
+  font-size: 32pt;
+  font-bold: true;
+  font-color: #FFFF00;
+  align: center;
+}
+
+toc.title {
+  x: 1.17cm;
+  y: 2.99cm;
+  w: 31.53cm;
+  h: 1.68cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 36pt;
+  font-bold: true;
+  align: center;
+}
+
+cols3v {
+  gap-x: 0.87cm;
+}
+
+cols3v.card {
+  x: 1.61cm;
+  y: 1.86cm;
+  w: 9.64cm;
+  h: 15.27cm;
+  border-color: #0066FF;
+  border-width: 4.5pt;
+  fill: none;
+  radius: 0.167;
+}
+
+cols3v.title {
+  x: 3.51cm;
+  y: 2.72cm;
+  w: 5.83cm;
+  h: 1.97cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 40pt;
+  font-bold: true;
+  font-color: #0066FF;
+  align: center;
+}
+
+cols3v.image {
+  x: 2.45cm;
+  y: 5.36cm;
+  w: 7.89cm;
+  h: 6.88cm;
+}
+
+cols3v.body {
+  x: 0.54cm;
+  y: 13.36cm;
+  w: 11.78cm;
+  h: 1.28cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 24pt;
+  align: center;
+}
+
+cols3h {
+  gap-y: 0.74cm;
+}
+
+cols3h.bar {
+  x: 1.61cm;
+  y: 1.86cm;
+  w: 31.05cm;
+  h: 4.79cm;
+  border-color: #0066FF;
+  border-width: 4.5pt;
+  fill: none;
+  radius: 0.167;
+}
+
+cols3h.image {
+  x: 2.45cm;
+  y: 2.76cm;
+  w: 3.68cm;
+  h: 3.01cm;
+  fill: none;
+}
+
+cols3h.title {
+  x: 6.13cm;
+  y: 3.26cm;
+  w: 5.83cm;
+  h: 1.97cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 40pt;
+  font-bold: true;
+  font-color: #0066FF;
+  align: center;
+}
+
+cols3h.body {
+  x: 13.76cm;
+  y: 2.57cm;
+  w: 11.78cm;
+  h: 3.33cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 24pt;
+}
+
+flowv {
+  gap-y: 0.85cm;
+}
+
+flowv.bar {
+  x: 1.61cm;
+  y: 2.08cm;
+  w: 30.51cm;
+  h: 2.40cm;
+  border-color: #0066FF;
+  border-width: 4.5pt;
+  fill: none;
+  radius: 0.167;
+}
+
+flowv.title {
+  x: 12.12cm;
+  y: 2.40cm;
+  w: 10.17cm;
+  h: 1.62cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 32pt;
+  font-bold: true;
+  align: center;
+}
+
+flowv.arrow {
+  x: 16.58cm;
+  y: 4.56cm;
+  w: 1.25cm;
+  h: 0.82cm;
+  border-color: #0066FF;
+  border-width: 0.0pt;
+  fill: #0066FF;
+}
+
+triangle {
+  gap-x: 4.84cm;
+}
+
+triangle.card {
+  x: 11.05cm;
+  y: 1.89cm;
+  w: 11.77cm;
+  h: 7.66cm;
+  border-color: #0066FF;
+  border-width: 4.5pt;
+  fill: none;
+  radius: 0.167;
+}
+
+triangle.title {
+  x: 11.64cm;
+  y: 2.11cm;
+  w: 11.07cm;
+  h: 1.97cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 40pt;
+  font-bold: true;
+  font-color: #0066FF;
+  align: center;
+}
+
+triangle.body {
+  x: 11.09cm;
+  y: 3.98cm;
+  w: 11.69cm;
+  h: 1.03cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  align: center;
+}
+
+triangle.arrow {
+  x: 8.08cm;
+  y: 7.03cm;
+  w: 2.19cm;
+  h: 2.45cm;
+  border-color: #0066FF;
+  border-width: 0.0pt;
+  fill: #0066FF;
+}
+
+flowh {
+  gap-x: 2.21cm;
+}
+
+flowh.card {
+  x: 0.53cm;
+  y: 1.85cm;
+  w: 9.35cm;
+  h: 15.34cm;
+  border-color: #0066FF;
+  border-width: 3.0pt;
+  fill: theme:bg1;
+  radius: 0.167;
+}
+
+flowh.title {
+  x: 2.70cm;
+  y: 7.05cm;
+  w: 4.78cm;
+  h: 1.45cm;
+  fill: none;
+  font-name: "メイリオ";
+  font-size: 28pt;
+  font-bold: true;
+  align: center;
+}
+
+flowh.body {
+  x: 1.46cm;
+  y: 9.49cm;
+  w: 7.26cm;
+  h: 1.03cm;
+  fill: none;
+  font-name: "メイリオ";
+  align: center;
+}
+
+flowh.arrow {
+  x: 21.37cm;
+  y: 8.01cm;
+  w: 2.44cm;
+  h: 2.12cm;
+  fill: #0066FF;
+}
+
+compare.heading {
+  x: 0.94cm;
+  y: 2.45cm;
+  w: 12.55cm;
+  h: 1.62cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 32pt;
+  font-bold: true;
+  font-color: #0066FF;
+  align: center;
+}
+
+compare.body {
+  x: 2.29cm;
+  y: 4.38cm;
+  w: 9.86cm;
+  h: 1.45cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 28pt;
+  align: center;
+}
+
+compare.image {
+  x: 4.39cm;
+  y: 10.30cm;
+  w: 5.64cm;
+  h: 6.30cm;
+}
+
+compare.divider {
+  x: 16.39cm;
+  y: 2.59cm;
+  w: 0.19cm;
+  h: 14.69cm;
+  border-color: #0066FF;
+  border-width: 0.0pt;
+  fill: #0066FF;
+}
+
+band.band {
+  x: 4.72cm;
+  y: 12.85cm;
+  w: 24.43cm;
+  h: 4.12cm;
+  fill: theme:accent3@0.60;
+}
+
+band.text {
+  x: 10.93cm;
+  y: 14.36cm;
+  w: 14.50cm;
+  h: 1.11cm;
+  fill: none;
+  font-name: "メイリオ";
+  font-size: 20pt;
+  font-color: #0066FF;
+}
+
+grid {
+  gap-x: 0.79cm;
+  gap-y: 0.71cm;
+}
+
+grid.card {
+  x: 0.62cm;
+  y: 2.62cm;
+  w: 15.79cm;
+  h: 6.54cm;
+  border-color: #0066FF;
+  border-width: 4.5pt;
+  fill: theme:bg1;
+  radius: 0.167;
+}
+
+grid.icon {
+  x: 1.39cm;
+  y: 4.24cm;
+  w: 3.35cm;
+  h: 2.92cm;
+}
+
+grid.title {
+  x: 5.67cm;
+  y: 3.51cm;
+  w: 5.69cm;
+  h: 1.45cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 28pt;
+  font-bold: true;
+}
+
+grid.body {
+  x: 5.85cm;
+  y: 5.15cm;
+  w: 8.03cm;
+  h: 1.11cm;
+  fill: none;
+  font-name: "Noto Sans JP";
+  font-size: 20pt;
+}

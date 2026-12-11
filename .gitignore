@@ -149,3 +149,7 @@ extensions/vscode/*.vsix
 # Python cache
 __pycache__/
 *.py[cod]
+
+# Local MCP deck projects
+/decks/
+/.mcp-container-id
