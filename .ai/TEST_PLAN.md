@@ -464,3 +464,9 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - 回帰テストで、通常本文1行＋gridのカード先頭が3.8cm以上であること、通常本文3行で指定の警告が出ること、block-only / notes-only は2.4cm開始であることを確認する。
 - パーサーが front matter、slide heading、div 内（特に .notes）を通常本文行数に含めず、fenced code を含む div 外の箇条書き・段落・表の非空行を数えることを確認する。
 - slot の明示座標は通常本文の有無にかかわらず変更しない。全自動テストを Dev Container で実行し、paperless-test を実レンダリングしてスライド3の注記と他スライドの差分を目視確認する。
+
+## PR #56 regression: subprocess timeout tree cleanup
+
+- Run a test command that starts a parent which spawns a sleeping child inheriting stdout/stderr, then times out. Verify the runner returns within the cleanup budget and the child cannot write a delayed marker.
+- Cover the shared captured-process runner used by Docker info/inspect/start, Dev Containers startup, container render, and repository-root discovery.
+- Run focused MCP server tests, Python compile, and git diff --check.

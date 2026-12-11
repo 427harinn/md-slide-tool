@@ -48,3 +48,9 @@ if __name__ == "__main__":
 - **AC-56-IMG-01:** `deck_fill_images` identifies a coordinate slot from the coordinate placeholder associated with its label, even when the slot overlaps a flowh card. Filling `main.png` places the image at x=20, y=10, w=12, h=6 cm, removes the slot label and placeholder, and preserves the overlapping card rectangle and its text.
 - **AC-56-IMG-02:** Coordinate-slot-only, card-image-slot-only, and combined fills all place pictures in their respective placeholder geometry, remove the intended placeholder shapes, and leave `deck_slots` empty after a successful fill.
 - **Verification:** Automated regression tests in `tests/test_mcp_server.py` exercise all three cases and inspect the saved PPTX geometry, remaining rounded rectangles/text, and `deck_slots` output.
+
+## PR #56 regression: bounded subprocess timeout cleanup
+
+- **AC-56-TIMEOUT-01:** Every MCP subprocess that captures stdout/stderr and has a timeout returns within its timeout plus a bounded cleanup interval, even when a descendant inherits the output pipes.
+- **AC-56-TIMEOUT-02:** Windows timeout cleanup terminates the full process tree; POSIX cleanup terminates the isolated process group. Existing caller timeout errors remain intact.
+- **Verification:** A parent process spawns a sleeping child that inherits both output pipes; the regression asserts prompt timeout return and that the child cannot write a delayed marker.

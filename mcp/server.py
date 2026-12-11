@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import importlib.util
 import json
 import os
 import re
+import signal
 import shutil
 import subprocess
 import tempfile
@@ -27,12 +29,103 @@ from pptx import Presentation
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    """Stop a timed-out command and descendants that may hold its output pipes."""
+    if os.name == "nt":
+        job = getattr(process, "_md_slide_job_handle", None)
+        terminated = bool(job and _kernel32().TerminateJobObject(job, 1))
+        if job:
+            _close_process_job(process)
+        if not terminated:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+
+    if process.poll() is None:
+        process.kill()
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            pipe.close()
+
+
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+    kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    kernel32.TerminateJobObject.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return kernel32
+
+
+def _attach_windows_job(process: subprocess.Popen[str]) -> None:
+    """Assign the command to a Job Object so descendants can be killed together."""
+    if os.name != "nt":
+        return
+    try:
+        kernel32 = _kernel32()
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return
+        if not kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(process._handle)):
+            kernel32.CloseHandle(job)
+            return
+        process._md_slide_job_handle = job
+    except (OSError, AttributeError):
+        return
+
+
+def _close_process_job(process: subprocess.Popen[str]) -> None:
+    job = getattr(process, "_md_slide_job_handle", None)
+    if job:
+        _kernel32().CloseHandle(job)
+        process._md_slide_job_handle = None
+
+
+def _run_capture(command: list[str], *, timeout: float, text: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run a captured command with a bounded timeout for the entire process tree."""
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=text,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        start_new_session=os.name != "nt",
+    )
+    _attach_windows_job(process)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(process)
+        raise
+    finally:
+        _close_process_job(process)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def _main_repository_root() -> Path:
     """Resolve the main checkout root even when this server runs in a worktree."""
     try:
-        result = subprocess.run(
+        result = _run_capture(
             ["git", "-C", os.fspath(ROOT), "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, timeout=5,
+            timeout=5,
         )
         if result.returncode == 0 and result.stdout.strip():
             common_dir = Path(result.stdout.strip())
@@ -268,8 +361,8 @@ def _wait_for_docker_engine(docker: str) -> None:
                 f"Docker Engine is not running or did not respond within {DOCKER_ENGINE_TIMEOUT_SECONDS} seconds{detail}",
             )
         try:
-            result = subprocess.run(
-                [docker, "info"], capture_output=True, text=True,
+            result = _run_capture(
+                [docker, "info"],
                 timeout=min(15.0, remaining),
             )
             if result.returncode == 0:
@@ -323,9 +416,9 @@ def _container_qmd_path(qmd: Path) -> str:
 
 def _container_has_projects_mount(docker: str, container_id: str) -> bool:
     try:
-        result = subprocess.run(
+        result = _run_capture(
             [docker, "inspect", "--format", "{{json .Mounts}}", container_id],
-            capture_output=True, text=True, timeout=_remaining_timeout(15),
+            timeout=_remaining_timeout(15),
         )
         if result.returncode:
             return False
@@ -359,10 +452,10 @@ def _ensure_container() -> list[str]:
     missing_projects_mount = False
     try:
         if container_id:
-            inspect = subprocess.run([docker, "inspect", "--format", "{{.State.Status}}", container_id], capture_output=True, text=True, timeout=_remaining_timeout(15))
+            inspect = _run_capture([docker, "inspect", "--format", "{{.State.Status}}", container_id], timeout=_remaining_timeout(15))
             if inspect.returncode == 0:
                 if inspect.stdout.strip() != "running":
-                    started = subprocess.run([docker, "start", container_id], capture_output=True, text=True, timeout=_remaining_timeout(60))
+                    started = _run_capture([docker, "start", container_id], timeout=_remaining_timeout(60))
                     if started.returncode:
                         raise StageError("container_start", "Could not start the existing dev container", started.returncode, (started.stderr or started.stdout)[-4000:])
                 if _container_has_projects_mount(docker, container_id):
@@ -370,7 +463,7 @@ def _ensure_container() -> list[str]:
                 missing_projects_mount = True
         executable = _devcontainer_command()
         command = executable + ["up", "--workspace-folder", str(ROOT), "--id-label", "md-slide-tool.mcp=server"] + _projects_mount_args()
-        result = subprocess.run(command, capture_output=True, text=True, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
+        result = _run_capture(command, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
     except TimeoutError:
         raise
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -398,7 +491,7 @@ def _render_in_container(qmd: Path) -> tuple[str, int]:
     container_qmd = _container_qmd_path(qmd)
     command = executable + ["python3", "/work/scripts/m3_entry.py", "render", container_qmd]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
+        result = _run_capture(command, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"render timed out after {RENDER_TIMEOUT_SECONDS} seconds") from exc
     output = (result.stdout or "") + "\n" + (result.stderr or "")
@@ -422,17 +515,17 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
                 [sys.executable, os.fspath(helper), os.fspath(pptx_path), os.fspath(image_dir), os.fspath(pid_file)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
+            _attach_windows_job(process)
             try:
                 stdout, stderr = process.communicate(timeout=_remaining_timeout(COM_TIMEOUT_SECONDS))
             except subprocess.TimeoutExpired:
                 if pid_file.exists():
                     try:
                         pid = int(pid_file.read_text(encoding="ascii"))
-                        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10)
+                        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
                     except (ValueError, OSError, subprocess.TimeoutExpired):
                         pass
-                process.kill()
-                process.communicate()
+                _terminate_process_tree(process)
                 raise TimeoutError(f"PowerPoint export timed out after {COM_TIMEOUT_SECONDS} seconds")
             if process.returncode:
                 raise StageError("powerpoint_export", "PowerPoint export failed", process.returncode, (stderr or stdout)[-4000:])

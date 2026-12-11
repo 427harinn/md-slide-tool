@@ -3,6 +3,7 @@ import importlib.util
 import ctypes
 import hashlib
 import tempfile
+import time
 import unittest
 import subprocess
 import sys
@@ -146,7 +147,7 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(server.WARNING_RE.findall(output), ["M7-WARNING: overflow on slide 2", "M7-WARNING: missing image"])
 
     def test_render_command_uses_m3_entry_render_cli(self):
-        with patch.object(server, "_ensure_container", return_value=["docker", "exec", "container-id"]), patch.object(server.subprocess, "run", return_value=type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()) as run:
+        with patch.object(server, "_ensure_container", return_value=["docker", "exec", "container-id"]), patch.object(server, "_run_capture", return_value=type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()) as run:
             qmd = server.ROOT / "deck-under-test.qmd"
             try:
                 qmd.write_text("---\ntitle: test\n---\n", encoding="utf-8")
@@ -391,7 +392,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
     def test_worktree_common_git_directory_resolves_main_checkout(self):
         root = Path(tempfile.gettempdir()) / "main checkout"
         result = types.SimpleNamespace(returncode=0, stdout=str(root / ".git") + "\n", stderr="")
-        with patch.object(server, "ROOT", root / ".worktrees" / "mcp"), patch.object(server.subprocess, "run", return_value=result):
+        with patch.object(server, "ROOT", root / ".worktrees" / "mcp"), patch.object(server, "_run_capture", return_value=result):
             self.assertEqual(server._main_repository_root(), root)
 
     def test_project_folder_name_sanitizes_windows_characters_and_keeps_japanese(self):
@@ -445,7 +446,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             ]), stderr="")
             with patch.object(server, "ROOT", root), patch.object(server, "PROJECTS_ROOT", projects), \
                  patch.object(server, "DECKS_ROOT", override), patch.object(server, "_DECKS_OVERRIDE", str(override)), \
-                 patch.object(server.subprocess, "run", side_effect=[projects_only, both_mounts]):
+                 patch.object(server, "_run_capture", side_effect=[projects_only, both_mounts]):
                 self.assertFalse(server._container_has_projects_mount("docker", "id"))
                 self.assertTrue(server._container_has_projects_mount("docker", "id"))
 
@@ -512,7 +513,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
     def test_docker_engine_wait_retries_then_succeeds(self):
         self.assertEqual(server.DOCKER_ENGINE_TIMEOUT_SECONDS, 300)
         results = [types.SimpleNamespace(returncode=1, stderr="starting", stdout=""), types.SimpleNamespace(returncode=0, stderr="", stdout="ok")]
-        with patch.object(server.subprocess, "run", side_effect=results) as run, patch.object(server.time, "sleep") as sleep:
+        with patch.object(server, "_run_capture", side_effect=results) as run, patch.object(server.time, "sleep") as sleep:
             server._wait_for_docker_engine("docker")
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args_list[0].args[0], ["docker", "info"])
@@ -527,7 +528,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
         failure = types.SimpleNamespace(returncode=1, stderr="engine unavailable", stdout="")
         with patch.object(server, "DOCKER_ENGINE_TIMEOUT_SECONDS", 10), patch.object(server, "DOCKER_ENGINE_RETRY_SECONDS", 5), \
              patch.object(server.time, "monotonic", side_effect=lambda: now[0]), patch.object(server.time, "sleep", side_effect=advance), \
-             patch.object(server.subprocess, "run", return_value=failure) as run:
+             patch.object(server, "_run_capture", return_value=failure) as run:
             with self.assertRaises(server.StageError) as caught:
                 server._wait_for_docker_engine("docker")
         self.assertEqual(caught.exception.stage, "container_start")
@@ -541,7 +542,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             (root / ".mcp-container-id").write_text("container-id", encoding="ascii")
             result = types.SimpleNamespace(returncode=0, stdout="running\n", stderr="")
             with patch.object(server, "ROOT", root), patch.object(server.shutil, "which", return_value=sys.executable), \
-                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server.subprocess, "run", return_value=result) as run, \
+                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_run_capture", return_value=result) as run, \
                  patch.object(server, "_container_has_projects_mount", return_value=True), \
                  patch.object(server, "_devcontainer_command") as devcontainer:
                 self.assertEqual(server._ensure_container(), [sys.executable, "exec", "container-id"])
@@ -559,7 +560,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
                  patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_devcontainer_command", return_value=["devcontainer"]), \
                  patch.object(server, "_projects_mount_args", return_value=["--mount", "type=bind,source=/repo/projects,target=/work/projects"]), \
                  patch.object(server, "_container_has_projects_mount", side_effect=[False, True]) as has_mount, \
-                 patch.object(server.subprocess, "run", side_effect=[inspect, up]) as run:
+                 patch.object(server, "_run_capture", side_effect=[inspect, up]) as run:
                 self.assertEqual(server._ensure_container(), [sys.executable, "exec", "new-container"])
             wait.assert_called_once_with(sys.executable)
             self.assertEqual(has_mount.call_count, 2)
@@ -577,7 +578,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
                  patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_devcontainer_command", return_value=["devcontainer"]), \
                  patch.object(server, "_projects_mount_args", return_value=["--mount", "type=bind,source=/repo/projects,target=/work/projects"]), \
                  patch.object(server, "_container_has_projects_mount", return_value=True), \
-                 patch.object(server.subprocess, "run", return_value=result) as run:
+                 patch.object(server, "_run_capture", return_value=result) as run:
                 self.assertEqual(server._ensure_container(), [sys.executable, "exec", "new-container"])
             wait.assert_called_once_with(sys.executable)
             args = run.call_args.args[0]
@@ -637,6 +638,25 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             self.assertEqual(set(metadata["image_fills"]), {"hero", "portrait.png"})
             self.assertEqual(Path(metadata["image_fills"]["hero"]["path"]), hero.resolve())
             self.assertTrue(metadata["image_fills"]["hero"]["filled_at"])
+
+    def test_capture_timeout_kills_grandchild_holding_output_pipes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "grandchild-survived.txt"
+            grandchild = "import pathlib,sys,time; time.sleep(0.8); pathlib.Path(sys.argv[1]).write_text('survived')"
+            parent = (
+                "import subprocess,sys,time; "
+                f"subprocess.Popen([sys.executable, '-c', {grandchild!r}, sys.argv[1]]); "
+                "time.sleep(30)"
+            )
+
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                server._run_capture([sys.executable, "-c", parent, str(marker)], timeout=0.2)
+            elapsed = time.monotonic() - started
+
+            self.assertLess(elapsed, 1.5, "timeout waited for the grandchild to close inherited output pipes")
+            time.sleep(0.9)
+            self.assertFalse(marker.exists(), "grandchild survived process-tree termination")
 
     def test_missing_file_and_unknown_slot_do_not_modify_presentation(self):
         with tempfile.TemporaryDirectory() as directory:
