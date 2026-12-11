@@ -4,6 +4,7 @@
         "dockerfile": "../Dockerfile"
     },
     "workspaceFolder": "/work",
+    "postStartCommand": "bash /work/scripts/ensure-freeform-deps.sh",
     "remoteEnv": {
         "MD_SLIDE_TOOL_HOST_WORKSPACE": "${localWorkspaceFolder}"
     },

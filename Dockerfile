@@ -44,4 +44,4 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
 
 RUN quarto install chrome-headless-shell --no-prompt
 
-RUN python3 -m pip install --no-cache-dir python-pptx Pillow
+RUN python3 -m pip install --no-cache-dir mcp==1.30.0 python-pptx==1.0.2 Pillow PyYAML

@@ -34,12 +34,18 @@ python3 "$REPO_ROOT/scripts/prepare-qmd-for-pptx.py" \
   --input "$FILE" \
   --output "$RENDER_QMD"
 
+FREEFORM_FORMAT=0
+if python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from freeform_pptx import is_freeform_qmd; raise SystemExit(0 if is_freeform_qmd(Path(sys.argv[2])) else 1)' \
+  "$REPO_ROOT/scripts" "$FILE"; then
+  FREEFORM_FORMAT=1
+fi
+
 # prepare-qmd-for-pptx may append stable IDs outside FileTransaction. Use its
 # resulting source as the render baseline, then reject edits made while Quarto
 # and postprocessing build the candidate.
 QMD_SHA256="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$FILE")"
 
-if grep -q "pptx" "$RENDER_QMD"; then
+if [ "$FREEFORM_FORMAT" -eq 0 ] && grep -q "pptx" "$RENDER_QMD"; then
   TEMPLATE=$(grep -E "reference-doc:" "$RENDER_QMD" | head -1 | sed 's/.*reference-doc:[[:space:]]*//')
   if [ -n "$TEMPLATE" ]; then
     TEMPLATE_PATH="$DIR/$TEMPLATE"
@@ -50,16 +56,22 @@ if grep -q "pptx" "$RENDER_QMD"; then
   fi
 fi
 
-cd "$DIR"
-quarto render "$RENDER_BASENAME"
-
-if [ -f "$RENDER_PPTX" ]; then
-  cp "$RENDER_PPTX" "$CANDIDATE_PPTX"
+if [ "$FREEFORM_FORMAT" -eq 1 ]; then
+  echo "Freeform deck: preparing template for M7 direct generation"
+  TEMPLATE_PATH="$(python3 "$REPO_ROOT/scripts/freeform_pptx.py" --qmd "$FILE" --print-template)"
+  cp "$TEMPLATE_PATH" "$CANDIDATE_PPTX"
 else
-  echo "PPTXが見つかりません: $RENDER_PPTX"
-  exit 1
-fi
+  cd "$DIR"
+  quarto render "$RENDER_BASENAME"
 
+  if [ -f "$RENDER_PPTX" ]; then
+    cp "$RENDER_PPTX" "$CANDIDATE_PPTX"
+  else
+    echo "PPTXが見つかりません: $RENDER_PPTX"
+    exit 1
+  fi
+
+fi
 echo "画像後処理: $FINAL_PPTX"
 python3 "$REPO_ROOT/scripts/m3_render_seed.py" \
   --qmd "$FILE" --output "$CANDIDATE_ASSETS" --document-id "$DOCUMENT_ID"

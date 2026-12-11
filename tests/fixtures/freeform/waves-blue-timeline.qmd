@@ -1,0 +1,47 @@
+---
+title: Waves Blue timeline example
+md-slide-tool-format: freeform-v1
+template-id: waves_blue
+reference-doc: ../../../mcp/templates/waves_blue/template.pptx
+format:
+  pptx:
+    slide-level: 2
+---
+
+## AIの変遷 {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}
+
+::: {.notes}
+発表者ノート: ここでは生成AIの変遷を説明します。
+:::
+
+```slide-elements
+- id: timeline-card
+  type: shape
+  shape: round_rect
+  x: 2
+  y: 4
+  width: 27
+  height: 8
+  fill: surface
+  line_color: outline
+  line_width: 2
+- id: year-2022
+  type: text
+  x: 3
+  y: 5
+  width: 6
+  height: 2
+  text: "2022"
+  font_size: 42
+  bold: true
+  color: accent
+- id: explanation-2022
+  type: text
+  x: 10
+  y: 5
+  width: 17
+  height: 4
+  text: "対話型生成AIが一般に広がる"
+  font_size: 24
+  color: text
+```

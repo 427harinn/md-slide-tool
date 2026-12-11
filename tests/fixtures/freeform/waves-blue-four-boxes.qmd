@@ -1,0 +1,64 @@
+---
+title: Four freeform boxes
+md-slide-tool-format: freeform-v1
+template-id: waves_blue
+reference-doc: ../../../mcp/templates/waves_blue/template.pptx
+format:
+  pptx:
+    slide-level: 2
+---
+
+## Four examples {slide-id="slide-223e4567-e89b-42d3-a456-426614174000"}
+
+```slide-elements
+- id: box-one
+  type: shape
+  shape: round_rect
+  x: 2
+  y: 3.5
+  width: 13
+  height: 5
+  fill: surface
+  text: "1. Observe"
+  font_size: 24
+  bold: true
+- id: box-two
+  type: shape
+  shape: round_rect
+  x: 18
+  y: 3.5
+  width: 13
+  height: 5
+  fill: surface
+  text: "2. Explain"
+  font_size: 24
+  bold: true
+- id: box-three
+  type: shape
+  shape: round_rect
+  x: 2
+  y: 10
+  width: 13
+  height: 5
+  fill: surface
+  text: "3. Connect"
+  font_size: 24
+  bold: true
+- id: box-four
+  type: shape
+  shape: round_rect
+  x: 18
+  y: 10
+  width: 13
+  height: 5
+  fill: surface
+  text: "4. Decide"
+  font_size: 24
+  bold: true
+- id: connector-one
+  type: arrow
+  x: 15
+  y: 6
+  width: 3
+  height: 0
+```

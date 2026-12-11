@@ -1025,6 +1025,12 @@ def generate(
     pptx_path = Path(pptx_path)
     qmd_path = Path(qmd_path)
     style_path = Path(style_path)
+    qmd_text = qmd_path.read_text(encoding="utf-8").removeprefix("\ufeff")
+    front_match = re.match(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", qmd_text, re.DOTALL)
+    if front_match and re.search(r"(?m)^md-slide-tool-format\s*:\s*['\"]?freeform-v1['\"]?\s*(?:#.*)?$", front_match.group(1)):
+        from freeform_pptx import generate as generate_freeform
+        return generate_freeform(pptx_path, qmd_path)
+
     # Keep the existing three-argument boundary for postprocess callers. M7
     # uses the existing M6 style usability parser only to mirror which divs
     # prepare removed; all shape generation remains here.
