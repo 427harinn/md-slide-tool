@@ -185,10 +185,21 @@ class FreeformGenerationTests(unittest.TestCase):
         freeform_pptx.generate(self.output, self.qmd)
         shapes = Presentation(str(self.output)).slides[0].shapes
         transforms = {shape.name: shape._element.spPr.xfrm for shape in shapes if shape.name.startswith("mdst-freeform-")}
+        by_name = {shape.name: shape for shape in shapes if shape.name.startswith("mdst-freeform-")}
         self.assertEqual(transforms["mdst-freeform-northwest"].get("flipH"), "1")
         self.assertEqual(transforms["mdst-freeform-northwest"].get("flipV"), "1")
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].left / freeform_pptx.EMU_PER_CM, 3)
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].top / freeform_pptx.EMU_PER_CM, 2)
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].width / freeform_pptx.EMU_PER_CM, 7)
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].height / freeform_pptx.EMU_PER_CM, 8)
         self.assertEqual(transforms["mdst-freeform-southwest"].get("flipH"), "1")
         self.assertIsNone(transforms["mdst-freeform-southwest"].get("flipV"))
+        self.assertEqual(by_name["mdst-freeform-southwest"]._element.spPr.ln.find(f"{{{freeform_pptx.NS_A}}}tailEnd").get("type"), "triangle")
+        self.assertIsNone(by_name["mdst-freeform-southwest"]._element.spPr.ln.find(f"{{{freeform_pptx.NS_A}}}headEnd"))
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].left / freeform_pptx.EMU_PER_CM, 1)
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].top / freeform_pptx.EMU_PER_CM, 2)
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].width / freeform_pptx.EMU_PER_CM, 2)
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].height / freeform_pptx.EMU_PER_CM, 5)
         self.assertIsNone(transforms["mdst-freeform-northeast"].get("flipH"))
         self.assertEqual(transforms["mdst-freeform-northeast"].get("flipV"), "1")
 

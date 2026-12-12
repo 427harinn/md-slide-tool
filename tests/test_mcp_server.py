@@ -391,7 +391,7 @@ class McpServerUnitTests(unittest.TestCase):
             presentation = Presentation(str(qmd.with_suffix(".pptx")))
             shape = next(item for item in presentation.slides[0].shapes if item.name == "mdst-freeform-label")
             shape.left += 360000
-            shape.text_frame.text = "Edited"
+            shape.text_frame.paragraphs[0].runs[0].text = "Edited"
             presentation.save(str(qmd.with_suffix(".pptx")))
             (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
 

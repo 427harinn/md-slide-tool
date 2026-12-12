@@ -557,7 +557,7 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
         start_x, start_y, end_x, end_y = x, y, x + w, y + h
         connector = slide.shapes.add_connector(
             MSO_CONNECTOR.STRAIGHT,
-            min(start_x, end_x), min(start_y, end_y), abs(end_x - start_x), abs(end_y - start_y),
+            min(start_x, end_x), min(start_y, end_y), max(start_x, end_x), max(start_y, end_y),
         )
         xfrm = connector._element.spPr.xfrm
         if (end_x - start_x) < 0:

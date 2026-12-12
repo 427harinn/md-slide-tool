@@ -146,7 +146,8 @@ def _uniform_font_size(shape) -> tuple[float | None, str | None]:
 
 
 def _yaml_value(value: Any) -> str:
-    return yaml.safe_dump(value, allow_unicode=True, default_flow_style=True, sort_keys=False).strip()
+    dumped = yaml.safe_dump(value, allow_unicode=True, default_flow_style=True, sort_keys=False).strip()
+    return dumped.removesuffix("\n...").strip()
 
 
 def _image_content_changed(shape, baseline) -> bool:
@@ -228,10 +229,16 @@ def _element_unsupported_edits(shape, item: dict[str, Any], baseline) -> list[st
         current_line = shape._element.spPr.ln
         baseline_line = baseline._element.spPr.ln
         ignored = {drawing + "solidFill", drawing + "noFill", drawing + "gradFill"}
-        current_style = (dict(current_line.attrib), [(child.tag, _xml(child)) for child in current_line if child.tag not in ignored])
-        baseline_style = (dict(baseline_line.attrib), [(child.tag, _xml(child)) for child in baseline_line if child.tag not in ignored])
-        current_style[0].pop("w", None)
-        baseline_style[0].pop("w", None)
+        current_style_node = deepcopy(current_line)
+        baseline_style_node = deepcopy(baseline_line)
+        current_style_node.attrib.pop("w", None)
+        baseline_style_node.attrib.pop("w", None)
+        for style_node in (current_style_node, baseline_style_node):
+            for child in list(style_node):
+                if child.tag in ignored:
+                    style_node.remove(child)
+        current_style = etree.tostring(current_style_node, method="c14n", exclusive=True)
+        baseline_style = etree.tostring(baseline_style_node, method="c14n", exclusive=True)
         if current_style != baseline_style:
             issues.append("line style")
     except (AttributeError, TypeError):
@@ -281,6 +288,10 @@ def _normalized_style_xml(shape) -> bytes:
             child.attrib.pop("sz", None)
         elif local_name == "cNvPr":
             child.attrib.pop("id", None)
+        elif local_name == "picLocks":
+            # PowerPoint changes this editing preference when an image is resized
+            # with aspect-ratio locking disabled; QMD already stores independent w/h.
+            child.attrib.pop("noChangeAspect", None)
     return etree.tostring(node, method="c14n", exclusive=True)
 
 
@@ -299,6 +310,7 @@ def _normalized_style_node(node) -> bytes:
         local_name = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
         if local_name in {"rPr", "defRPr", "endParaRPr"}:
             child.attrib.pop("sz", None)
+            child.attrib.pop("lang", None)
         elif local_name == "srgbClr":
             child.attrib.pop("val", None)
     return etree.tostring(normalized, method="c14n", exclusive=True)
@@ -328,7 +340,14 @@ def _normalized_text_style_signatures(shape) -> tuple[tuple[bytes, ...], ...]:
                 if signature not in paragraph_run_styles and not _is_default_break_style(rpr):
                     break_styles.append(signature)
             end_rpr = paragraph._p.find(f"{{{freeform_pptx.NS_A}}}endParaRPr")
-            end_styles.append(_normalized_style_node(end_rpr) if end_rpr is not None else b"")
+            if end_rpr is not None:
+                signature = _normalized_style_node(end_rpr)
+                if end_rpr.attrib or len(end_rpr):
+                    equivalent_end = deepcopy(end_rpr)
+                    equivalent_end.tag = f"{{{freeform_pptx.NS_A}}}rPr"
+                    run_equivalent_signature = _normalized_style_node(equivalent_end)
+                    if not paragraph_run_styles or run_equivalent_signature != paragraph_run_styles[-1]:
+                        end_styles.append(signature)
     except (AttributeError, TypeError):
         return ((b"unreadable",), (), (), ())
     return (
@@ -610,10 +629,10 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
                 xfrm = shape._element.spPr.xfrm if shape._element.spPr is not None else None
                 flip_h = xfrm is not None and xfrm.get("flipH") == "1"
                 flip_v = xfrm is not None and xfrm.get("flipV") == "1"
-                start_x = values["x"] + (values["w"] if flip_h else 0)
-                start_y = values["y"] + (values["h"] if flip_v else 0)
-                end_x = values["x"] + (0 if flip_h else values["w"])
-                end_y = values["y"] + (0 if flip_v else values["h"])
+                start_x = round(values["x"] + (values["w"] if flip_h else 0), 3)
+                start_y = round(values["y"] + (values["h"] if flip_v else 0), 3)
+                end_x = round(values["x"] + (0 if flip_h else values["w"]), 3)
+                end_y = round(values["y"] + (0 if flip_v else values["h"]), 3)
                 baseline_xfrm = baseline._element.spPr.xfrm if baseline._element.spPr is not None else None
                 baseline_flip_h = baseline_xfrm is not None and baseline_xfrm.get("flipH") == "1"
                 baseline_flip_v = baseline_xfrm is not None and baseline_xfrm.get("flipV") == "1"

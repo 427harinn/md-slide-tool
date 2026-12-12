@@ -4,8 +4,10 @@ import sys
 import tempfile
 import types
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
+from PIL import Image
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.util import Pt
@@ -67,6 +69,9 @@ class FreeformImportTests(unittest.TestCase):
         updated = self.qmd.read_bytes()
         self.assertEqual(result["updated_elements"], 1)
         self.assertEqual(result["warnings"], [])
+        self.assertNotIn(b"\n...\n", updated)
+        block = re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", updated.decode("utf-8"))
+        self.assertEqual(freeform_import._records(block.group(1))[0]["text"], "Edited text")
         self.assertEqual(before.split(b"```slide-elements", 1)[0], updated.split(b"```slide-elements", 1)[0])
         self.assertIn(b"Outside text stays.", updated)
         self.assertIn(b"Speaker note stays.", updated)
@@ -78,6 +83,46 @@ class FreeformImportTests(unittest.TestCase):
         self.assertIn(b"text: Edited text", updated)
         self.assertIn(b"color: '#123456'", updated)
         self.assertIn(b"font_size: 26.0", updated)
+
+    def test_powerpoint_default_save_metadata_does_not_block_supported_edits(self):
+        images = self.root / "images"
+        images.mkdir()
+        Image.new("RGB", (8, 8), (40, 90, 160)).save(images / "photo.png")
+        self._write(
+            "- id: card\n  type: shape\n  x: 1\n  y: 1\n  w: 4\n  h: 2\n"
+            "- id: label\n  type: text\n  text: Original\n  x: 1\n  y: 4\n  w: 5\n  h: 1\n"
+            "- id: photo\n  type: image\n  src: photo.png\n  x: 7\n  y: 1\n  w: 2\n  h: 2"
+        )
+        freeform_pptx.generate(self.pptx, self.qmd)
+        prs = Presentation(str(self.pptx))
+        shapes = {item.name: item for item in prs.slides[0].shapes if item.name.startswith("mdst-freeform-")}
+        card = shapes["mdst-freeform-card"]
+        card.left += 360000
+        card.text_frame.paragraphs[0]._p.append(parse_xml(
+            f'<a:endParaRPr xmlns:a="{freeform_pptx.NS_A}"/>'
+        ))
+        label = shapes["mdst-freeform-label"]
+        label.left += 360000
+        label.text_frame.paragraphs[0].runs[0].text = "PowerPoint edited"
+        rpr = label.text_frame.paragraphs[0].runs[0]._r.rPr
+        rpr.set("lang", "en-US")
+        end_rpr = deepcopy(rpr)
+        end_rpr.tag = f"{{{freeform_pptx.NS_A}}}endParaRPr"
+        end_rpr.attrib.pop("lang", None)
+        label.text_frame.paragraphs[0]._p.append(end_rpr)
+        photo = shapes["mdst-freeform-photo"]
+        photo.left += 360000
+        photo._element.xpath(".//a:picLocks")[0].attrib.pop("noChangeAspect", None)
+        prs.save(str(self.pptx))
+
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        self.assertEqual(result["updated_elements"], 3, result["warnings"])
+        self.assertEqual(result["warnings"], [])
+        updated = self.qmd.read_bytes()
+        self.assertNotIn(b"\n...\n", updated)
+        block = re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", updated.decode("utf-8"))
+        records = freeform_import._records(block.group(1))
+        self.assertEqual({item["id"]: item for item in records}["label"]["text"], "PowerPoint edited")
 
     def test_warns_for_added_deleted_and_unrepresentable_changes_without_removing_qmd_elements(self):
         self._write(
