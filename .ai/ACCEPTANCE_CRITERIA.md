@@ -1,5 +1,13 @@
 # ACCEPTANCE_CRITERIA
 
+## Distribution Setup (2026-12-12)
+
+- **DS-01:** A Windows user can intentionally click one launcher file to start Docker Desktop when needed, wait for Docker Engine, start the repository's MCP server once, and see clear progress, already-running, success, and failure states. The launcher does not auto-run at login or repository open.
+- **DS-02:** MCP is reachable only on the local machine at the documented Streamable HTTP endpoint. No unauthenticated public tunnel is created. A tunnel is out of scope until its provider, endpoint, and access control are specified.
+- **DS-03:** `slidegen template new <id>` validates a safe template id, refuses to overwrite an existing template, copies the waves_blue `template.pptx` and `style.css` into `mcp/templates/<id>/`, and the new template is discoverable by MCP without editing server source.
+- **DS-04:** The README gives a first-run path for local AI users, including dependencies, clicking the launcher, configuring the documented endpoint, refreshing the AI client's MCP tool list after setup/restart, and resolving common Docker/Python/network issues. It includes no secrets.
+- **DS-05:** Existing `slidegen render`, DOCX, and current MCP template behavior remain intact. Actual launcher startup and creation/inspection/removal of a test-only template are verified on the target Windows machine.
+
 ## Issue #124 correction round (2026-12-09)
 
 - **AC-124R-01:** A saved image layout with `width < 36000` EMU, `height < 36000` EMU, `left >= slide width`, or `top >= slide height` is treated as missing geometry and receives the existing default body-area placement, preserving aspect ratio. Valid saved geometry remains unchanged.

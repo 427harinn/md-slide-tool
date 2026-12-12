@@ -1,5 +1,14 @@
 # TEST_PLAN
 
+## Distribution Setup
+
+- CLI: `slidegen template --help`, `slidegen template new --help`; create a template with a safe test id; assert copied files, valid four-slide PPTX, and MCP discovery; repeat the same id and assert a nonzero exit without modifying files; reject traversal / invalid ids.
+- MCP discovery: test that valid template directories containing `template.pptx` and `style.css` are listed and that missing/invalid directories are ignored; preserve built-in display names and company_blue special behavior.
+- Launcher: run `powershell -NoProfile -File tests/test_launcher.ps1` to parse the launcher and verify matching/non-matching MCP initialize responses. Also use the actual loopback endpoint to verify Docker Desktop is only started when absent, Engine readiness is awaited, an existing md-slide-tool server is reused, unrelated listeners are rejected, and errors/timeouts are visible. Do not add GUI automation dependencies.
+- Docs: verify command names, local MCP URL/transport, dependencies, manual launch steps, AI-client tool refresh, and troubleshooting match implementation; ensure no credential values are included.
+- Run focused tests, CLI checks, `npm test`, Python compile, and `git diff --check`. On Windows, click/run the actual launcher, observe all required services and state, create and inspect a test-only template through the command/MCP catalog, then remove that test folder. Capture safe evidence without credentials.
+- A public or authenticated tunnel is not covered: repository setup has no tunnel provider or credentials. Confirm the service remains bound to loopback.
+
 ## PR #56 regression: overlapping coordinate and card image slots
 
 - Build a PPTX fixture with a coordinate slot whose bounds overlap a 2.25pt flowh card, and a card image slot using the normal 1.5pt outline.
