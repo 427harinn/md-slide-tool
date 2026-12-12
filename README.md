@@ -322,6 +322,8 @@ templates/pptx/my_template/
 
 それぞれ `.qmd` と出力済みファイルの例が含まれています。
 
+Waves Blue の [見本デッキ](mcp/templates/waves_blue/sample_template.pptx) は編集できる図形・文字・色の見本集です。複製して図形の色を差し替えると、新しいテンプレートとして使えます。
+
 ## 既知の注意点
 
 - `html/template/template.qmd` は `style.css` を参照していますが、現時点でテンプレート内に `style.css` は含まれていません。

@@ -437,6 +437,32 @@ def _template_info(template_id: str) -> dict[str, Any]:
         if template_id == "waves_blue" else
         {"accent": "accent1", "surface": "lt2", "outline": "accent1", "text": "dk1", "muted": "dk2", "white": "lt1"}
     )
+    sample_deck_path = (
+        "mcp/templates/waves_blue/sample_template.pptx"
+        if template_id == "waves_blue" else None
+    )
+    materials = {
+        "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
+        "variants": ["cards", "text", "sep"],
+        "slots": {"fields": ["name", "x", "y", "w", "h"], "unit": "cm"},
+        "sizes": ["fill", "auto"],
+        "card_image": "Specify an image filename in the third field of a card item.",
+        "image_fill_note": "QMD slot src and card img files under images/ are embedded on every render. Images added separately with deck_fill_images must be filled after the final deck_update, which removes those PPTX-only fills.",
+        "ordinary_qmd": ["headings", "bullet lists", "tables", "bold", "other standard QMD"],
+    }
+    if template_id == "waves_blue":
+        materials["shape_and_color_samples"] = {
+            "card": {
+                "shape": "rounded_rectangle",
+                "fill_color_hex": "#FFFFFF",
+                "line_color_hex": outline["color_hex"],
+                "line_width_pt": outline["width_pt"],
+            },
+            "arrow": {"shape": "block_arrow", "fill_color_hex": "#2563EB"},
+            "main_color_hex": "#2563EB",
+            "accent_color_hex": "#0E2954",
+        }
+        materials["sample_deck_path"] = sample_deck_path
     return {
         "template_id": template_id,
         "name": REGISTERED_TEMPLATES[template_id],
@@ -455,6 +481,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
         "text_box_defaults": _template_body_text_style(folder / "template.pptx"),
         "theme_palette": {item["name"]: item["hex"] for item in palette},
         "semantic_styles": semantic_styles,
+        "sample_deck_path": sample_deck_path,
         "element_contract": {
             "fence": "```slide-elements\n- id: item-1\n  type: shape | text | image | line | arrow\n  x: 1\n  y: 2\n  w: 5\n  h: 2\n```",
             "unit": "cm", "origin": "top-left", "order": "array order is back to front",
@@ -463,15 +490,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "style_tokens": ["accent", "surface", "outline", "text", "muted", "white"],
             "image_directory": "images/ (PNG)",
         },
-        "materials": {
-            "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
-            "variants": ["cards", "text", "sep"],
-            "slots": {"fields": ["name", "x", "y", "w", "h"], "unit": "cm"},
-            "sizes": ["fill", "auto"],
-            "card_image": "Specify an image filename in the third field of a card item.",
-            "image_fill_note": "QMD slot src and card img files under images/ are embedded on every render. Images added separately with deck_fill_images must be filled after the final deck_update, which removes those PPTX-only fills.",
-            "ordinary_qmd": ["headings", "bullet lists", "tables", "bold", "other standard QMD"],
-        },
+        "materials": materials,
         "density": "Keep the number of elements low and text large; use illustrations to fill remaining space.",
         "notes": [
             "For slot images, use a deck-relative src path; for card images, use a filename found under images/.",
