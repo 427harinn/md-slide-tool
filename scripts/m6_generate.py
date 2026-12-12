@@ -99,7 +99,8 @@ def parse_qmd(text: str) -> list[Slide]:
                 block.append(lines[j])
                 j += 1
             if j < len(lines):
-                current.patterns.append(Pattern(part, attrs(dm.group("attrs")), block))
+                if part != "notes":
+                    current.patterns.append(Pattern(part, attrs(dm.group("attrs")), block))
                 i = j + 1
                 continue
         i += 1
@@ -669,6 +670,14 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
                         draw_text(slide, source.attrs.get("band-text", ""), "band", role, mapped, style, "ms6:band:text", slide_no)
             else:
                 warn(slide_no, "band", "automatic highlight band has no usable style geometry")
+    slide_width, slide_height = int(ppt.slide_width), int(ppt.slide_height)
+    for slide_index, (slide, original_count) in enumerate(zip(ppt.slides, original_shape_counts), start=1):
+        for shape in list(slide.shapes)[original_count:]:
+            if (shape.left < 0 or shape.top < 0
+                    or shape.left + shape.width > slide_width
+                    or shape.top + shape.height > slide_height):
+                warn(slide_index, "geometry",
+                     f"{shape.name} extends beyond {slide_width / EMU_PER_CM:.2f} × {slide_height / EMU_PER_CM:.2f} cm slide bounds")
     if any(len(slide.shapes) != count for slide, count in zip(ppt.slides, original_shape_counts)):
         ppt.save(str(pptx_path))
 

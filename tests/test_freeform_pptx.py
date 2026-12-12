@@ -101,6 +101,27 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn(f'<a:buFont typeface="{body_style["bullet_font"]}"', body.text_frame.paragraphs[0]._p.xml)
         self.assertTrue(any(rel.reltype.endswith("/slideLayout") for rel in slide.part.rels.values()))
 
+    def test_freeform_body_cards_and_default_arrow_reach_pptx_with_template_colors(self):
+        self._write(
+            "## Slide\n\nA paragraph that must remain visible.\n\n"
+            "```slide-elements\n"
+            "- id: card\n  type: shape\n  shape: round_rect\n  x: 2\n  y: 5\n"
+            "  w: 10\n  h: 4\n  fill: white\n  line_color: outline\n  line_width: 4.5\n"
+            "- id: next\n  type: arrow\n  x: 12\n  y: 7\n  w: 4\n  h: 0\n  color: accent\n"
+            "```\n"
+        )
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        slide = Presentation(str(self.output)).slides[0]
+        body = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-body")
+        card = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-card")
+        arrow = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-next")
+
+        self.assertIn("A paragraph that must remain visible.", body.text)
+        self.assertEqual(card.line.color.rgb, RGBColor(0x25, 0x63, 0xEB))
+        self.assertEqual(arrow.auto_shape_type, freeform_pptx.MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW)
+        self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x25, 0x63, 0xEB))
+        self.assertEqual(warnings, [])
+
     def test_m7_dispatches_explicit_freeform_marker_to_direct_generator(self):
         import m7_generate
 
@@ -147,7 +168,7 @@ class FreeformGenerationTests(unittest.TestCase):
         self._write(
             "## Slide\n\n```slide-elements\n"
             "- id: northwest\n  type: line\n  x1: 10\n  y1: 10\n  x2: 3\n  y2: 2\n  color: accent\n  width_pt: 2\n"
-            "- id: southwest\n  type: arrow\n  x: 3\n  y: 2\n  w: -2\n  h: 5\n  color: accent\n  line_width: 2\n"
+            "- id: southwest\n  type: arrow\n  arrow_style: line\n  x: 3\n  y: 2\n  w: -2\n  h: 5\n  color: accent\n  line_width: 2\n"
             "- id: northeast\n  type: line\n  x1: 2\n  y1: 9\n  x2: 8\n  y2: 3\n  color: accent\n  width_pt: 2\n```\n"
         )
         freeform_pptx.generate(self.output, self.qmd)
@@ -269,6 +290,15 @@ class FreeformGenerationTests(unittest.TestCase):
         warnings = freeform_pptx.generate(self.output, self.qmd)
         self.assertTrue(any("extends beyond" in warning for warning in warnings))
         self.assertTrue(any("endpoint-overflow" in warning for warning in warnings))
+
+    def test_default_block_arrow_validates_rotated_right_and_bottom_bounds(self):
+        self._write(
+            "## Slide\n\n```slide-elements\n"
+            "- id: edge-arrow\n  type: arrow\n  x: 32\n  y: 18.9\n  w: 1\n  h: 0\n"
+            "```\n"
+        )
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        self.assertTrue(any("edge-arrow" in warning and "slide bounds" in warning for warning in warnings))
 
 
 if __name__ == "__main__":

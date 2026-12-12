@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import math
 import re
 from pathlib import Path
@@ -1031,18 +1033,59 @@ def generate(
         from freeform_pptx import generate as generate_freeform
         return generate_freeform(pptx_path, qmd_path)
 
-    # Keep the existing three-argument boundary for postprocess callers. M7
-    # uses the existing M6 style usability parser only to mirror which divs
-    # prepare removed; all shape generation remains here.
+    # Pattern divs are removed from the temporary Quarto input. Rebuild them
+    # with the existing style-driven M6 renderer so plain `label | body` rows
+    # retain their card/text/arrow roles and template colors.
+    m6_parts: set[str] = set()
+    m6_warnings: List[str] = []
+    try:
+        import m6_generate
+        from m6_style import PARTS, ROLES, parse_style, part_is_usable
+
+        style = parse_style(style_path.read_text(encoding="utf-8")) if style_path.is_file() else {}
+        parsed_slides = m6_generate.parse_qmd(qmd_text)
+        usable_parts = {
+            pattern.part
+            for source in parsed_slides
+            for pattern in source.patterns
+            if pattern.part in PARTS and part_is_usable(style, pattern.part)
+        }
+        complete_layout = bool(style.get("frame")) and all(
+            all(key in style.get(f"{part}.{role}", {}) for key in ("x", "y", "w", "h"))
+            for part in usable_parts
+            for role in ROLES[part]
+            if role not in {"image", "icon", "underline"}
+        )
+        if not complete_layout:
+            usable_parts.clear()
+        for source in parsed_slides:
+            for pattern in source.patterns:
+                if pattern.part in usable_parts:
+                    m6_parts.add(pattern.part)
+        uses_auto_band = any("band-text" in source.attrs for source in parsed_slides)
+        if m6_parts or (uses_auto_band and complete_layout and "band" in PARTS
+                        and part_is_usable(style, "band")):
+            captured = io.StringIO()
+            with contextlib.redirect_stdout(captured):
+                m6_generate.generate(pptx_path, qmd_path, style_path)
+            m6_warnings = [
+                line.removeprefix("[WARN] ")
+                for line in captured.getvalue().splitlines()
+                if line.startswith("[WARN] ")
+            ]
+    except (ImportError, OSError, ValueError) as exc:
+        raise RuntimeError(f"Could not render M6 pattern content: {exc}") from exc
 
     presentation = Presentation(str(pptx_path))
     front = _front_matter(qmd_path)
-    warnings = ensure_cover_title(
+    warnings = list(m6_warnings)
+    warnings.extend(ensure_cover_title(
         presentation,
         _yaml_scalar(front, "title"),
         _yaml_scalar(front, "subtitle"),
-    )
-    blocks = _parse_qmd_blocks(qmd_path, style_path)
+    ))
+    blocks = [block for block in _parse_qmd_blocks(qmd_path, style_path)
+              if block["kind"] not in m6_parts]
     ordinary_lines = _ordinary_body_line_counts(qmd_path)
     if blocks:
         accent = _accent_color(presentation)
@@ -1102,6 +1145,14 @@ def generate(
                     if left < oright and right > oleft and top < obottom and bottom > otop:
                         _warn(warnings, slide_index + 1, "band", f"band が {other['kind']} の描画と重なります")
             drawn_shapes = list(slide.shapes)[start_shape:]
+            slide_width = int(presentation.slide_width)
+            slide_height = int(presentation.slide_height)
+            for shape in drawn_shapes:
+                if (shape.left < 0 or shape.top < 0
+                        or shape.left + shape.width > slide_width
+                        or shape.top + shape.height > slide_height):
+                    _warn(warnings, slide_index + 1, "図形",
+                          f"{shape.name} がスライド範囲（{slide_width / 360000:.2f} × {slide_height / 360000:.2f}cm）を超過しています")
             tops = [shape.top for shape in drawn_shapes if shape.height > 0]
             bottom = max((shape.top + shape.height for shape in drawn_shapes if shape.height > 0), default=0)
             top = min(tops, default=0)

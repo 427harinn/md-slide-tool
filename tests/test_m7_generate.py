@@ -121,6 +121,40 @@ class M7CoverTests(unittest.TestCase):
         self.assertTrue(any("表紙タイトルプレースホルダーがありません" in warning for warning in warnings))
 
 
+class M7NormalPatternDispatchTests(unittest.TestCase):
+    def test_plain_pipe_flowh_uses_style_driven_cards_text_and_block_arrows(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            template = ROOT / "mcp" / "templates" / "waves_blue" / "template.pptx"
+            style = ROOT / "mcp" / "templates" / "waves_blue" / "style.css"
+            pptx_path = root / "deck.pptx"
+            qmd_path = root / "deck.qmd"
+            import shutil
+            shutil.copy2(template, pptx_path)
+            qmd_path.write_text(
+                "---\ntitle: Test\n---\n\n## Steps\n\n"
+                "::: {.flowh}\n知る | 生成AIが得意な作業\n"
+                "試す | 条件を添えて頼む\n確かめる | 内容を確認する\n:::\n",
+                encoding="utf-8",
+            )
+
+            warnings = m7_generate.generate(pptx_path, qmd_path, style)
+            slide = Presentation(str(pptx_path)).slides[1]
+            generated = [shape for shape in slide.shapes if shape.name.startswith("ms6:flowh:")]
+            cards = [shape for shape in generated if shape.name.endswith(":card")]
+            arrows = [shape for shape in generated if shape.name.endswith(":arrow")]
+            body_text = " ".join(shape.text for shape in generated if shape.has_text_frame)
+
+        self.assertEqual(len(cards), 3)
+        self.assertEqual(len(arrows), 2)
+        self.assertTrue(all(shape.auto_shape_type == MSO_SHAPE.RIGHT_ARROW for shape in arrows))
+        self.assertTrue(all(shape.fill.fore_color.rgb == RGBColor(0x25, 0x63, 0xEB) for shape in arrows))
+        self.assertTrue(all(shape.line.color.rgb == RGBColor(0x25, 0x63, 0xEB) for shape in cards))
+        self.assertIn("知る", body_text)
+        self.assertIn("確かめる", body_text)
+        self.assertFalse(any("フォールバック" in warning for warning in warnings))
+
+
 class M7BlockRenderingTests(unittest.TestCase):
     def setUp(self):
         self.presentation = Presentation()

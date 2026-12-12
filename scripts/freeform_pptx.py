@@ -295,12 +295,19 @@ def _validate_records(
         if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in coords):
             raise FreeformError(f"slide {slide_number}: {element_id} x/y/w/h must be numbers in cm")
         x, y, w, h = map(float, coords)
+        arrow_style = item.get("arrow_style", "block") if kind == "arrow" else None
+        if kind == "arrow" and arrow_style not in {"block", "line"}:
+            raise FreeformError(f"slide {slide_number}: {element_id} arrow_style must be block or line")
         if kind in {"line", "arrow"}:
             if w == 0 and h == 0:
                 raise FreeformError(f"slide {slide_number}: {element_id} line endpoints must not be identical")
             line_width = item.get("width_pt", item.get("line_width", 2))
             if isinstance(line_width, bool) or not isinstance(line_width, (int, float)) or not math.isfinite(line_width) or line_width <= 0:
                 raise FreeformError(f"slide {slide_number}: {element_id} line width must be a positive number")
+            if kind == "arrow" and arrow_style == "block":
+                thickness = item.get("thickness_cm", 0.55)
+                if isinstance(thickness, bool) or not isinstance(thickness, (int, float)) or not math.isfinite(thickness) or thickness <= 0:
+                    raise FreeformError(f"slide {slide_number}: {element_id} thickness_cm must be a positive number")
         elif kind == "shape":
             if w <= 0 or h <= 0:
                 raise FreeformError(f"slide {slide_number}: {element_id} w/h must be positive")
@@ -311,7 +318,16 @@ def _validate_records(
             raise FreeformError(f"slide {slide_number}: {element_id} w/h must be positive")
         end_x, end_y = (x + w, y + h) if kind in {"line", "arrow"} else (x, y)
         right, bottom = (end_x, end_y) if kind in {"line", "arrow"} else (x + w, y + h)
-        if min(x, end_x) < 0 or min(y, end_y) < 0 or max(x, right) > width or max(y, bottom) > height:
+        bounds = (min(x, end_x), min(y, end_y), max(x, right), max(y, bottom))
+        if kind == "arrow" and arrow_style == "block":
+            length = math.hypot(w, h)
+            thickness = float(item.get("thickness_cm", 0.55))
+            angle = math.atan2(h, w)
+            half_x = (abs(math.cos(angle)) * length + abs(math.sin(angle)) * thickness) / 2
+            half_y = (abs(math.sin(angle)) * length + abs(math.cos(angle)) * thickness) / 2
+            center_x, center_y = x + w / 2, y + h / 2
+            bounds = (center_x - half_x, center_y - half_y, center_x + half_x, center_y + half_y)
+        if bounds[0] < 0 or bounds[1] < 0 or bounds[2] > width or bounds[3] > height:
             warnings.append(f"slide {slide_number}: element {element_id} extends beyond {width:.2f} × {height:.2f} cm slide bounds")
         color_keys = {
             "shape": ("fill", "line_color", "color"), "text": ("color",),
@@ -440,6 +456,19 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
             warnings.append(f"image could not be embedded: {source} ({exc})")
             return warnings
         shape.name = f"mdst-freeform-{element_id}"
+    elif kind == "arrow" and item.get("arrow_style", "block") == "block":
+        dx, dy = float(item["w"]), float(item["h"])
+        length = math.hypot(dx, dy)
+        thickness = float(item.get("thickness_cm", 0.55))
+        center_x, center_y = float(item["x"]) + dx / 2, float(item["y"]) + dy / 2
+        shape = slide.shapes.add_shape(
+            MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW,
+            Cm(center_x - length / 2), Cm(center_y - thickness / 2), Cm(length), Cm(thickness),
+        )
+        shape.rotation = math.degrees(math.atan2(dy, dx))
+        shape.name = f"mdst-freeform-{element_id}"
+        _fill(shape, item.get("color"), styles, palette, "accent")
+        shape.line.fill.background()
     else:
         start_x, start_y, end_x, end_y = x, y, x + w, y + h
         connector = slide.shapes.add_connector(
