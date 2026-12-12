@@ -101,6 +101,14 @@ class M6GenerateTests(unittest.TestCase):
                 self.assertEqual(len(x_positions), expected_cols)
                 self.assertEqual(len(y_positions), expected_rows)
 
+    def test_generated_shape_coordinates_warn_when_outside_slide_bounds(self):
+        overflowing_style = STYLE.replace("margin-left: 2cm;", "margin-left: -1cm;")
+        output, _slide = self.render(
+            self.qmd_text("::: {.grid}\n- Title | Body\n:::\n"),
+            style_text=overflowing_style,
+        )
+        self.assertIn("extends beyond 33.87 × 19.05 cm slide bounds", output)
+
     def test_all_grid_default_column_counts(self):
         for count, expected_cols in ((2, 2), (3, 3), (5, 3), (7, 4), (9, 3), (10, 4)):
             with self.subTest(count=count):
@@ -475,7 +483,7 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
         generate(self.pptx, self.qmd, self.style)
         self.assertEqual(self.pptx.read_bytes(), before)
 
-    def test_postprocess_pipeline_does_not_invoke_m6_pattern_generation(self):
+    def test_postprocess_pipeline_reconnects_m6_pattern_generation(self):
         slide_id = "slide-00000000-0000-4000-8000-000000000001"
         document_id = "document-00000000-0000-4000-8000-000000000001"
         self.root.joinpath("deck.qmd").write_text(
@@ -488,7 +496,9 @@ grid.body { x: 0cm; y: 1cm; w: 7cm; h: 4cm; }
                         "--assets", str(assets), "--qmd", str(self.root / "deck.qmd")],
                        check=True, capture_output=True)
         processed = Presentation(str(self.pptx)).slides[0]
-        self.assertNotIn("ms6:grid:1:card", self.named(processed))
+        named = self.named(processed)
+        self.assertIn("ms6:grid:1:card", named)
+        self.assertIn("A", " ".join(shape.text for shape in processed.shapes if shape.has_text_frame))
 
     def test_slidegen_new_copies_template_siblings(self):
         templates = Path("templates/pptx").resolve()
