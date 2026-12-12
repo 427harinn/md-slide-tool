@@ -144,10 +144,11 @@ _DECKS_OVERRIDE = os.environ.get("MD_SLIDE_TOOL_DECKS")
 DECKS_ROOT = Path(_DECKS_OVERRIDE).resolve() if _DECKS_OVERRIDE else PROJECTS_ROOT
 LEGACY_DECKS_ROOT = (MAIN_REPOSITORY_ROOT / "decks").resolve()
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
-REGISTERED_TEMPLATES = {
+BUILTIN_TEMPLATES = {
     "company_blue": "Company Blue",
     "waves_blue": "Waves Blue",
 }
+TEMPLATE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 WAVES_BLUE_PALETTE = [
     {"name": "blue", "hex": "#2563EB"},
     {"name": "deep_navy", "hex": "#0E2954"},
@@ -190,12 +191,28 @@ def _now() -> str:
 
 
 def _template_dir(template_id: str) -> Path:
-    if template_id not in REGISTERED_TEMPLATES:
+    if template_id not in _template_registry():
         raise DeckError(f"Unknown template_id: {template_id}")
     path = TEMPLATE_ROOT / template_id
     if not (path / "template.pptx").is_file() or not (path / "style.css").is_file():
         raise DeckError(f"Template files are missing for {template_id}")
     return path
+
+
+def _template_registry() -> dict[str, str]:
+    """Return built-in names and valid user-created template folders."""
+    templates = dict(BUILTIN_TEMPLATES)
+    try:
+        folders = sorted(TEMPLATE_ROOT.iterdir(), key=lambda item: item.name)
+    except OSError:
+        return templates
+    for folder in folders:
+        if (not TEMPLATE_ID_RE.fullmatch(folder.name) or folder.is_symlink()
+                or not folder.is_dir() or folder.name in templates):
+            continue
+        if (folder / "template.pptx").is_file() and (folder / "style.css").is_file():
+            templates[folder.name] = folder.name.replace("_", " ").replace("-", " ").title()
+    return templates
 
 
 def _deck_dir(deck_id: str) -> Path:
@@ -465,7 +482,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
         materials["sample_deck_path"] = sample_deck_path
     return {
         "template_id": template_id,
-        "name": REGISTERED_TEMPLATES[template_id],
+        "name": _template_registry()[template_id],
         "slide_size_cm": {
             "width": round(presentation.slide_width / 360000, 2),
             "height": round(presentation.slide_height / 360000, 2),
@@ -1049,12 +1066,13 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
 @mcp.tool()
 def templates_list() -> dict[str, Any]:
     """List the available deck templates."""
-    for template_id in REGISTERED_TEMPLATES:
+    registered_templates = _template_registry()
+    for template_id in registered_templates:
         _template_dir(template_id)
     return {
         "templates": [
             {"id": template_id, "name": name}
-            for template_id, name in REGISTERED_TEMPLATES.items()
+            for template_id, name in registered_templates.items()
         ]
     }
 

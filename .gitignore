@@ -154,3 +154,4 @@ __pycache__/
 /decks/
 /projects/mcp-*/
 /.mcp-container-id
+/.venv-mcp/

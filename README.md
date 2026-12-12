@@ -1,5 +1,48 @@
 # md-slide-tool
 
+## First run on Windows with a local AI
+
+md-slide-tool's MCP server runs on this computer and asks Docker Desktop to render slides. Nothing starts when Windows or VS Code opens. Start it when you need it:
+
+1. Install **Git**, **Node.js 20**, **Python 3**, **Docker Desktop**, **VS Code with the Dev Containers extension**, and your local AI client (for example, Codex). Clone the repository and install CLI dependencies:
+
+   ```bash
+   git clone https://github.com/427harinn/md-slide-tool.git
+   cd md-slide-tool
+   npm install
+   ```
+
+   The launcher creates `.venv-mcp/` and installs the MCP Python packages on first use; allow network access for that one-time package download.
+2. Double-click `launch-md-slide-tool.cmd` in the repository. The PowerShell window shows whether Docker Desktop was already open, when Docker Engine is ready, and when the MCP server is listening. Keep the window open to read its status. Clicking again reuses the existing MCP server instead of starting a second one.
+3. Add this local MCP endpoint to your AI client:
+
+   ```toml
+   [mcp_servers.md_slide_tool]
+   url = "http://127.0.0.1:8765/mcp"
+   ```
+
+   For Codex CLI, the equivalent command is `codex mcp add md-slide-tool --url http://127.0.0.1:8765/mcp` ([Codex MCP setup](https://developers.openai.com/codex/mcp)). Restart Codex or refresh its MCP connections, then ask it to list tools again. The server uses Streamable HTTP and listens only on `127.0.0.1`; no public tunnel or API key is needed for local use.
+4. Ask the AI to call `templates_list` and `template_info` before creating a deck. If you create or add a template while the AI is open, refresh/reconnect MCP and ask it to list tools/templates again so its available context is current.
+
+Common first-run issues:
+
+- **Docker Engine timeout:** open Docker Desktop and wait until it reports that the engine is running, then click the launcher again. If the message mentions access denied, run Docker Desktop under the same Windows account and check that the account can use Docker.
+- **Python or dependency error:** install Python 3 from python.org with the Python launcher enabled. If pip cannot download packages, restore network access and click the launcher again. Logs are under `%LOCALAPPDATA%\md-slide-tool\launcher\`.
+- **Port 8765 is already in use:** the launcher reuses a listener only when the MCP endpoint responds. If another app owns that port, close it and retry.
+- **MCP tools do not appear:** confirm the launcher says the server is ready, check the URL ends with `/mcp`, and restart or refresh the AI client's MCP connection.
+
+The launcher only runs when clicked. It does not register a startup task or expose the MCP endpoint to the internet. Remote access through a tunnel is not configured by this repository. The Dev Container used for rendering starts when the AI first calls a render tool; the first image build can take several minutes.
+
+### Create a starter MCP template
+
+After `npm install`, create a safe lowercase template ID from the four-slide Waves Blue example:
+
+```bash
+npm run start -- template new product_blue
+```
+
+This creates `mcp/templates/product_blue/template.pptx` and `mcp/templates/product_blue/style.css`. Edit the sample slides and their colors as the starting point for a new design. Complete folders appear automatically in the MCP `templates_list` tool; refresh the AI client's MCP connection and ask it to list templates again.
+
 Quarto ベースの Markdown / スライド / ドキュメントプロジェクトを、テンプレートから生成するためのツールです。
 
 主な入口は `slidegen` CLI です。現在の実装では、テンプレートから `projects/` 配下に Quarto プロジェクトを作成し、PPTX 向け QMD をレンダリングするための補助コマンドを提供しています。

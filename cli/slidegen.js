@@ -10,6 +10,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
 const pythonCommand = process.platform === "win32" ? "python" : "python3";
+const mcpTemplatesRoot = path.join(rootDir, "mcp", "templates");
 
 const program = new Command();
 
@@ -215,9 +216,11 @@ program
         });
     });
 
-program
+const templateCommand = program
     .command("template")
-    .description("PPTX見本デッキからスタイルを抽出する")
+    .description("MCP の PowerPoint テンプレートを管理する");
+
+templateCommand
     .command("extract")
     .description("見本デッキとスライド対応表からスタイルファイルを生成する")
     .argument("<deck.pptx>", "見本デッキの PPTX ファイル")
@@ -236,6 +239,48 @@ program
             });
             child.once("close", (code, signal) => resolve(signal ? 1 : (code ?? 1)));
         });
+    });
+
+templateCommand
+    .command("new")
+    .description("waves_blue の4枚見本から MCP テンプレートを作成する")
+    .argument("<id>", "英小文字で始まるテンプレート ID (例: product_blue)")
+    .action((templateId) => {
+        if (!/^[a-z][a-z0-9_-]{0,62}$/.test(templateId) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(templateId)) {
+            console.error("Error: template id must start with a lowercase letter and contain only lowercase letters, digits, _ or - (max 63 characters)");
+            process.exitCode = 1;
+            return;
+        }
+
+        const sourceDir = path.join(mcpTemplatesRoot, "waves_blue");
+        const sampleDeck = path.join(sourceDir, "sample_template.pptx");
+        const styleFile = path.join(sourceDir, "style.css");
+        const destinationDir = path.join(mcpTemplatesRoot, templateId);
+        if (!fs.existsSync(sampleDeck) || !fs.existsSync(styleFile)) {
+            console.error(`Error: waves_blue sample files are missing: ${sourceDir}`);
+            process.exitCode = 1;
+            return;
+        }
+        if (fs.existsSync(destinationDir)) {
+            console.error(`Error: template already exists: ${destinationDir}`);
+            process.exitCode = 1;
+            return;
+        }
+
+        fs.mkdirSync(destinationDir, { recursive: false });
+        try {
+            fs.copyFileSync(sampleDeck, path.join(destinationDir, "template.pptx"), fs.constants.COPYFILE_EXCL);
+            fs.copyFileSync(styleFile, path.join(destinationDir, "style.css"), fs.constants.COPYFILE_EXCL);
+        } catch (error) {
+            fs.rmSync(destinationDir, { recursive: true, force: true });
+            console.error(`Error: failed to create template: ${error.message}`);
+            process.exitCode = 1;
+            return;
+        }
+
+        console.log(`Created MCP template: ${destinationDir}`);
+        console.log("Edit template.pptx (the 4-slide visual reference) and style.css to customize it.");
+        console.log("The MCP template catalog discovers this folder automatically.");
     });
 
 program

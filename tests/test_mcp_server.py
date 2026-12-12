@@ -155,6 +155,35 @@ class McpServerUnitTests(unittest.TestCase):
             ]},
         )
 
+    def test_templates_list_discovers_complete_user_template_folders(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            template_root = Path(temporary)
+            for template_id in ("company_blue", "waves_blue", "product_green"):
+                folder = template_root / template_id
+                folder.mkdir()
+                (folder / "template.pptx").write_bytes(b"fixture")
+                (folder / "style.css").write_text("/* fixture */", encoding="utf-8")
+            incomplete = template_root / "incomplete_template"
+            incomplete.mkdir()
+            (incomplete / "style.css").write_text("/* fixture */", encoding="utf-8")
+            invalid = template_root / "Bad ID"
+            invalid.mkdir()
+            (invalid / "template.pptx").write_bytes(b"fixture")
+            (invalid / "style.css").write_text("/* fixture */", encoding="utf-8")
+
+            with patch.object(server, "TEMPLATE_ROOT", template_root):
+                self.assertEqual(
+                    server.templates_list(),
+                    {"templates": [
+                        {"id": "company_blue", "name": "Company Blue"},
+                        {"id": "waves_blue", "name": "Waves Blue"},
+                        {"id": "product_green", "name": "Product Green"},
+                    ]},
+                )
+                self.assertEqual(server._template_dir("product_green"), template_root / "product_green")
+                with self.assertRaises(server.DeckError):
+                    server._template_dir("incomplete_template")
+
     def test_unknown_template_id_is_rejected(self):
         with self.assertRaises(server.DeckError):
             server._template_dir("unknown")
