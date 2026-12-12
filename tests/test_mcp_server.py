@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 from pptx.dml.color import RGBColor
+from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
 
 SERVER_PATH = Path(__file__).parents[1] / "mcp" / "server.py"
@@ -363,6 +364,45 @@ class McpServerUnitTests(unittest.TestCase):
                 server.deck_update(deck_id, "## Updated\n")
                 self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
                 self.assertIn("## Updated", qmd.read_text(encoding="utf-8"))
+
+    def test_freeform_import_tool_updates_paired_qmd_and_rejects_legacy_deck(self):
+        import sys
+        scripts = str(Path(__file__).parents[1] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import freeform_pptx
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deck_id = "b" * 32
+            deck = root / f"mcp-Test--{deck_id}"
+            deck.mkdir()
+            qmd = deck / "deck.qmd"
+            qmd.write_text(
+                "---\ntitle: Test\nmd-slide-tool-format: freeform-v1\ntemplate-id: waves_blue\n"
+                "reference-doc: template.pptx\n---\n\n## Slide {slide-id=\"slide-123e4567-e89b-42d3-a456-426614174000\"}\n\n"
+                "Keep this body.\n\n```slide-elements\n- id: label\n  type: text\n  text: Original\n  x: 1\n  y: 1\n  w: 4\n  h: 1\n```\n",
+                encoding="utf-8",
+            )
+            import shutil
+            template = Path(__file__).parents[1] / "mcp" / "templates" / "waves_blue" / "template.pptx"
+            shutil.copy2(template, deck / "template.pptx")
+            freeform_pptx.generate(qmd.with_suffix(".pptx"), qmd)
+            presentation = Presentation(str(qmd.with_suffix(".pptx")))
+            shape = next(item for item in presentation.slides[0].shapes if item.name == "mdst-freeform-label")
+            shape.left += 360000
+            shape.text_frame.text = "Edited"
+            presentation.save(str(qmd.with_suffix(".pptx")))
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+
+            with patch.object(server, "DECKS_ROOT", root):
+                result = server.deck_import_freeform_edits(deck_id)
+                self.assertEqual(result["updated_elements"], 1)
+                self.assertTrue(result["qmd_updated"])
+                self.assertIn("text: Edited", qmd.read_text(encoding="utf-8"))
+                qmd.write_text("---\ntitle: legacy\n---\n", encoding="utf-8")
+                with self.assertRaisesRegex(server.DeckError, "only supports"):
+                    server.deck_import_freeform_edits(deck_id)
 
     def test_deck_render_creates_first_m3_assets_with_document_uuid(self):
         m3_entry = Path("/work/scripts/m3_entry.py")

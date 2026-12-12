@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -100,6 +101,37 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn('<a:buChar char="•"', body.text_frame.paragraphs[0]._p.xml)
         self.assertIn(f'<a:buFont typeface="{body_style["bullet_font"]}"', body.text_frame.paragraphs[0]._p.xml)
         self.assertTrue(any(rel.reltype.endswith("/slideLayout") for rel in slide.part.rels.values()))
+
+    def test_render_persists_missing_slide_ids_once_without_changing_notes_or_code(self):
+        self._write("## First\n\n::: {.notes}\nkeep note\n:::\n\n```text\n## Not a slide\n```\n\n## Second {custom=\"keep\"}\n")
+        freeform_pptx.generate(self.output, self.qmd)
+        after_first = self.qmd.read_text(encoding="utf-8")
+        ids = re.findall(r'slide-id="(slide-[0-9a-f-]{36})"', after_first)
+        self.assertEqual(len(ids), 2)
+        self.assertIn("::: {.notes}\nkeep note\n:::", after_first)
+        self.assertIn("```text\n## Not a slide\n```", after_first)
+        self.assertIn('Second {custom="keep" slide-id=', after_first)
+        freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(self.qmd.read_text(encoding="utf-8"), after_first)
+        prs = Presentation(str(self.output))
+        self.assertEqual([slide.name for slide in prs.slides], ids)
+
+    def test_same_element_id_is_valid_on_distinct_slides_and_updates_keep_matching_slide_ids(self):
+        old = (
+            '## First {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n'
+            '```slide-elements\n- id: item\n  type: text\n  text: A\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n\n'
+            '## Second {slide-id="slide-223e4567-e89b-42d3-a456-426614174000"}\n'
+            '```slide-elements\n- id: item\n  type: text\n  text: B\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n'
+        )
+        new = '## First\n\nUpdated\n'
+        preserved = freeform_pptx.preserve_matching_slide_ids(new, old)
+        self.assertIn('slide-id="slide-123e4567-e89b-42d3-a456-426614174000"', preserved)
+        self._write(old)
+        freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual([slide.name for slide in Presentation(str(self.output)).slides], [
+            "slide-123e4567-e89b-42d3-a456-426614174000",
+            "slide-223e4567-e89b-42d3-a456-426614174000",
+        ])
 
     def test_m7_dispatches_explicit_freeform_marker_to_direct_generator(self):
         import m7_generate

@@ -1089,11 +1089,22 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
-        old_title, old_subtitle, _old_body = _parse_qmd(qmd.read_text(encoding="utf-8"))
+        old_title, old_subtitle, old_body = _parse_qmd(qmd.read_text(encoding="utf-8"))
         current_mode = _qmd_generation_mode(qmd)
         new_mode = generation_mode or current_mode
         new_title = title if title is not None else old_title
         new_subtitle = subtitle if subtitle is not None else old_subtitle
+        if new_mode == "freeform":
+            scripts_path = str(ROOT / "scripts")
+            if scripts_path not in sys.path:
+                sys.path.insert(0, scripts_path)
+            from freeform_pptx import _front_matter, preserve_matching_slide_ids
+
+            current_metadata, _current_body = _front_matter(qmd.read_text(encoding="utf-8"))
+            fmt = current_metadata.get("format")
+            pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
+            slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
+            qmd_body = preserve_matching_slide_ids(qmd_body, old_body, slide_level)
         _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode)
         metadata["title"] = new_title
         metadata["subtitle"] = new_subtitle
@@ -1129,6 +1140,31 @@ def _qmd_generation_mode(qmd_path: Path) -> str:
     if front and re.search(r"(?m)^md-slide-tool-format:\s*['\"]?freeform-v1['\"]?\s*(?:#.*)?$", front.group(1)):
         return "freeform"
     return "legacy"
+
+
+@mcp.tool()
+def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
+    """Import supported manual edits from the deck's saved freeform PPTX into QMD."""
+    if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
+        raise DeckError(f"deck lock timed out after {RENDER_TIMEOUT_SECONDS} seconds")
+    try:
+        _deck_dir_path, _metadata, qmd = _read_deck(deck_id)
+        if _qmd_generation_mode(qmd) != "freeform":
+            raise DeckError("deck_import_freeform_edits only supports generation_mode='freeform'")
+        pptx = qmd.with_suffix(".pptx")
+        if not pptx.is_file():
+            raise DeckError(f"Saved PowerPoint is missing: {pptx.name}")
+        scripts_path = str(ROOT / "scripts")
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        from freeform_import import import_edits
+
+        result = import_edits(pptx, qmd)
+        result["deck_id"] = deck_id
+        result["qmd_updated"] = result["updated_elements"] > 0
+        return result
+    finally:
+        _render_lock.release()
 
 
 @mcp.tool()
