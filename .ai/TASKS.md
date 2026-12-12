@@ -2,7 +2,7 @@
 
 ## Distribution setup slice (2026-12-12)
 
-- **State:** Implementation and focused checks complete on `codex/distribution-launcher`, based on `60e72d5`; full `npm test` is blocked by the unchanged base test-file NUL bytes described below.
+- **State:** Draft PR #63 is open from `codex/distribution-launcher`; full `npm test` is blocked by unchanged base test-file NUL bytes described below.
 - **Scope:** Add a manually clicked Windows launcher that waits for Docker Desktop / Docker Engine and starts the local MCP server once. Add `slidegen template new <id>` to copy the waves_blue PPTX and style assets into `mcp/templates/<id>/`. Update first-run README instructions for local AI, dependencies, tool-list refresh, status, and common failures.
 - **Boundary:** Do not add automatic startup. This repository has no tunnel provider, authentication, or endpoint configuration, so do not guess at a public tunnel; keep local MCP on loopback. Do not store secrets. Preserve `slidegen render`, DOCX, and existing MCP templates. Treat the PR #60 sample PPTX as read-only source material.
 - **Acceptance:** DS-01 through DS-05 in `.ai/ACCEPTANCE_CRITERIA.md`.
@@ -10,7 +10,7 @@
 
 - **Verified:** 52 focused tests (50 pass / 2 skipped); skips are Windows directory symlink privilege and Dev Container `/work` mount requirements. `tests/test_launcher.ps1` (4 identity/parser cases), PowerShell parser, Python compile, CLI help, `npm pack --dry-run` (sample deck included / Python cache excluded), and `git diff --check` pass. Windows launcher reused existing MCP PID 15880 without a second start. A separate-port launcher copy started a new MCP server and `initialize` / `tools/list` passed. A temporary four-slide template was created, appeared in `templates_list`, and was removed.
 - **Unmet:** Full `npm test` stops before the suite because unchanged `tests/test_m7_generate.py` in base `60e72d5` contains two NUL bytes (`SyntaxError: source code string cannot contain null bytes`); the extension test stage was not reached. No tunnel provider/auth/endpoint is configured, so only local loopback is implemented.
-- **Next:** Open a Draft PR with the focused evidence. Resolve the pre-existing NUL test file in a separate task before claiming a full-suite pass. Specify a tunnel provider and access control if remote AI access is required.
+- **Next:** Review PR #63. Resolve the pre-existing NUL test file in a separate task before claiming a full-suite pass. Specify a tunnel provider and access control if remote AI access is required.
 ## M6b: パターン生成器
 
 - **状態**：実装・ローカル検証済み（Issue #122、`codex/m6b-generator`）。
