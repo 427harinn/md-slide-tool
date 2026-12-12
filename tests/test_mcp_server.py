@@ -14,7 +14,8 @@ import types
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
 
 SERVER_PATH = Path(__file__).parents[1] / "mcp" / "server.py"
 EXPORT_PATH = Path(__file__).parents[1] / "mcp" / "export_powerpoint.py"
@@ -169,6 +170,83 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(info["standard_card_outline"]["width_pt"], 4.5)
         self.assertIn("flowv", info["materials"]["blocks"])
         self.assertIn("auto", info["materials"]["sizes"])
+
+    def test_waves_blue_template_info_exposes_sample_materials_and_deck(self):
+        info = server._template_info("waves_blue")
+        self.assertEqual(info["sample_deck_path"], "mcp/templates/waves_blue/sample_template.pptx")
+        self.assertEqual(info["materials"]["sample_deck_path"], info["sample_deck_path"])
+        self.assertEqual(
+            info["materials"]["shape_and_color_samples"],
+            {
+                "card": {
+                    "shape": "rounded_rectangle",
+                    "fill_color_hex": "#FFFFFF",
+                    "line_color_hex": "#2563EB",
+                    "line_width_pt": 4.5,
+                },
+                "arrow": {"shape": "block_arrow", "fill_color_hex": "#2563EB"},
+                "main_color_hex": "#2563EB",
+                "accent_color_hex": "#0E2954",
+            },
+        )
+
+    def test_waves_blue_sample_deck_contains_editable_materials_and_typography(self):
+        sample_path = server.TEMPLATE_ROOT / "waves_blue" / "sample_template.pptx"
+        source = server.Presentation(str(server.TEMPLATE_ROOT / "waves_blue" / "template.pptx"))
+        presentation = server.Presentation(str(sample_path))
+        self.assertEqual(len(presentation.slides), 4)
+        self.assertEqual(len(presentation.slide_layouts), len(source.slide_layouts))
+
+        def structure(shapes):
+            return [
+                (shape.name, shape.shape_type, shape.left, shape.top, shape.width, shape.height)
+                for shape in shapes
+            ]
+
+        master = presentation.slide_masters[0]
+        source_master = source.slide_masters[0]
+        self.assertEqual(structure(master.shapes), structure(source_master.shapes))
+        waves = [shape for shape in master.shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        source_waves = [shape for shape in source_master.shapes if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        self.assertEqual(len(waves), 1)
+        self.assertEqual(waves[0].image.blob, source_waves[0].image.blob)
+        self.assertEqual(round(waves[0].top / 360000, 2), 14.82)
+        self.assertTrue(any(rel.reltype.endswith("/image") for rel in master.part.rels.values()))
+        for sample_layout, source_layout in zip(presentation.slide_layouts, source.slide_layouts):
+            self.assertEqual(sample_layout.name, source_layout.name)
+            self.assertEqual(structure(sample_layout.shapes), structure(source_layout.shapes))
+
+        def named(slide, name):
+            return next(shape for shape in slide.shapes if shape.name == name)
+
+        cover_title = named(presentation.slides[0], "Sample Cover Title")
+        cover_subtitle = named(presentation.slides[0], "Sample Cover Subtitle")
+        self.assertEqual(cover_title.text_frame.paragraphs[0].runs[0].font.size.pt, 48)
+        self.assertEqual(cover_subtitle.text_frame.paragraphs[0].runs[0].font.size.pt, 28)
+        self.assertEqual((round(cover_title.left / 360000, 2), round(cover_title.top / 360000, 2)), (4.23, 3.12))
+        self.assertEqual((round(cover_subtitle.left / 360000, 2), round(cover_subtitle.top / 360000, 2)), (4.23, 5.18))
+        body_title = named(presentation.slides[1], "Body Sample Title")
+        self.assertEqual(body_title.text_frame.paragraphs[0].runs[0].font.size.pt, 32)
+        self.assertEqual((round(body_title.left / 360000, 2), round(body_title.top / 360000, 2)), (1.17, 1.1))
+        body = named(presentation.slides[1], "Body Typography Sample")
+        self.assertEqual(body.text_frame.paragraphs[0].runs[0].font.size.pt, 24)
+        self.assertEqual(body.text_frame.paragraphs[0].line_spacing, 1.25)
+
+        card = named(presentation.slides[2], "Material Card")
+        self.assertEqual(card.shape_type, MSO_SHAPE_TYPE.AUTO_SHAPE)
+        self.assertEqual(card.auto_shape_type, MSO_SHAPE.ROUNDED_RECTANGLE)
+        self.assertEqual(card.fill.fore_color.rgb, RGBColor(0xFF, 0xFF, 0xFF))
+        self.assertEqual(card.line.color.rgb, RGBColor(0x25, 0x63, 0xEB))
+        self.assertAlmostEqual(card.line.width.pt, 4.5)
+        arrow = named(presentation.slides[2], "Material Block Arrow")
+        self.assertEqual(arrow.auto_shape_type, MSO_SHAPE.RIGHT_ARROW)
+        self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x25, 0x63, 0xEB))
+        self.assertEqual(named(presentation.slides[2], "Main Color #2563EB").fill.fore_color.rgb, RGBColor(0x25, 0x63, 0xEB))
+        self.assertEqual(named(presentation.slides[2], "Accent Color #0E2954").fill.fore_color.rgb, RGBColor(0x0E, 0x29, 0x54))
+        rules = " ".join(shape.text for shape in presentation.slides[3].shapes if shape.has_text_frame)
+        self.assertIn("名詞句", rules)
+        self.assertIn("表は原則", rules)
+        self.assertIn("出典", rules)
 
     def test_waves_blue_wave_is_on_master_and_all_layouts_inherit_it(self):
         presentation = server.Presentation(str(server.TEMPLATE_ROOT / "waves_blue" / "template.pptx"))
