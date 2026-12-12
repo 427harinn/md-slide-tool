@@ -7,6 +7,7 @@ import json
 import math
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -222,6 +223,118 @@ def _split_slides(body: str, slide_level: int = 2) -> list[dict[str, Any]]:
     if not slides:
         slides.append({"level": 0, "title": "", "lines": pending, "notes": ""})
     return slides
+
+
+def _persist_missing_slide_ids(qmd_path: Path, text: str, slide_level: int) -> str:
+    """Assign UUID slide IDs once, changing only eligible Markdown headings."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    in_fence: tuple[str, int] | None = None
+    in_notes = False
+    output: list[str] = []
+    seen: set[str] = set()
+    changed = False
+    for line in lines:
+        bare = line.rstrip("\r\n")
+        fence = re.match(r"^\s*(`{3,}|~{3,})", bare)
+        if in_fence is not None:
+            output.append(line)
+            if fence and fence.group(1)[0] == in_fence[0] and len(fence.group(1)) >= in_fence[1]:
+                in_fence = None
+            continue
+        if fence:
+            in_fence = (fence.group(1)[0], len(fence.group(1)))
+            output.append(line)
+            continue
+        if NOTES_OPEN_RE.match(bare):
+            in_notes = True
+        elif in_notes and NOTES_CLOSE_RE.match(bare):
+            in_notes = False
+        heading = HEADING_RE.match(bare)
+        if not in_notes and heading and len(heading.group(1)) == slide_level:
+            raw_title = heading.group(2)
+            attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_title)
+            attrs = attrs_match.group(1) if attrs_match else ""
+            ids = re.findall(r'(?:^|\s)slide-id\s*=\s*["\']([^"\']+)["\'](?:\s|$)', attrs)
+            if len(ids) > 1:
+                raise FreeformError("slide heading has duplicate slide-id attributes")
+            slide_id = ids[0] if ids else f"slide-{uuid.uuid4()}"
+            if slide_id in seen:
+                raise FreeformError(f"duplicate slide-id {slide_id!r}")
+            seen.add(slide_id)
+            if not ids:
+                content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
+                attrs = f'{attrs} slide-id="{slide_id}"'.strip()
+                bare = f"{heading.group(1)} {content} {{{attrs}}}"
+                ending = line[len(line.rstrip("\r\n")):]
+                line = bare + (ending or newline)
+                changed = True
+        output.append(line)
+    result = "".join(output)
+    if changed:
+        original = qmd_path.read_bytes()
+        bom = b"\xef\xbb\xbf" if original.startswith(b"\xef\xbb\xbf") else b""
+        qmd_path.write_bytes(bom + result.encode("utf-8"))
+    return result
+
+
+def preserve_matching_slide_ids(body: str, previous_body: str, slide_level: int = 2) -> str:
+    """Carry existing IDs to ID-less headings with the same title during MCP updates."""
+    previous = _split_slides(previous_body, slide_level)
+    ids_by_title: dict[str, list[str]] = {}
+    new_slides = _split_slides(body, slide_level)
+    new_title_counts: dict[str, int] = {}
+    for slide in new_slides:
+        new_title_counts[slide.get("title", "")] = new_title_counts.get(slide.get("title", ""), 0) + 1
+    for slide in previous:
+        title, slide_id = slide.get("title", ""), slide.get("slide_id")
+        if isinstance(slide_id, str) and slide_id:
+            ids_by_title.setdefault(title, []).append(slide_id)
+    lines = body.splitlines(keepends=True)
+    output: list[str] = []
+    in_fence: tuple[str, int] | None = None
+    in_notes = False
+    seen: set[str] = set()
+    newline = "\r\n" if "\r\n" in body else "\n"
+    for line in lines:
+        bare = line.rstrip("\r\n")
+        fence = re.match(r"^\s*(`{3,}|~{3,})", bare)
+        if in_fence is not None:
+            output.append(line)
+            if fence and fence.group(1)[0] == in_fence[0] and len(fence.group(1)) >= in_fence[1]:
+                in_fence = None
+            continue
+        if fence:
+            in_fence = (fence.group(1)[0], len(fence.group(1)))
+            output.append(line)
+            continue
+        if NOTES_OPEN_RE.match(bare):
+            in_notes = True
+        elif in_notes and NOTES_CLOSE_RE.match(bare):
+            in_notes = False
+        heading = HEADING_RE.match(bare)
+        if not in_notes and heading and len(heading.group(1)) == slide_level:
+            raw_title = heading.group(2)
+            attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_title)
+            attrs = attrs_match.group(1) if attrs_match else ""
+            values = re.findall(r'(?:^|\s)slide-id\s*=\s*["\']([^"\']+)["\'](?:\s|$)', attrs)
+            title = raw_title[:attrs_match.start()].strip() if attrs_match else raw_title.strip()
+            slide_id = values[0] if len(values) == 1 else None
+            if slide_id:
+                if slide_id in seen:
+                    raise FreeformError(f"duplicate slide-id {slide_id!r}")
+                seen.add(slide_id)
+            elif len(ids_by_title.get(title, [])) == 1 and new_title_counts.get(title) == 1:
+                slide_id = ids_by_title[title].pop(0)
+                if slide_id in seen:
+                    raise FreeformError(f"duplicate slide-id {slide_id!r}")
+                seen.add(slide_id)
+                content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
+                attrs = f'{attrs} slide-id="{slide_id}"'.strip()
+                bare = f"{heading.group(1)} {content} {{{attrs}}}"
+                line = bare + (line[len(line.rstrip("\r\n")):] or newline)
+        output.append(line)
+    return "".join(output)
 
 
 def _extract_notes(slide: dict[str, Any]) -> str:
@@ -444,7 +557,7 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
         start_x, start_y, end_x, end_y = x, y, x + w, y + h
         connector = slide.shapes.add_connector(
             MSO_CONNECTOR.STRAIGHT,
-            min(start_x, end_x), min(start_y, end_y), abs(end_x - start_x), abs(end_y - start_y),
+            min(start_x, end_x), min(start_y, end_y), max(start_x, end_x), max(start_y, end_y),
         )
         xfrm = connector._element.spPr.xfrm
         if (end_x - start_x) < 0:
@@ -518,7 +631,9 @@ def _text_body(slide, lines: list[str], font_name: str, styles: dict[str, str], 
 
 def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
     qmd_path, pptx_path = Path(qmd_path).resolve(), Path(pptx_path).resolve()
-    metadata, body = _front_matter(qmd_path.read_text(encoding="utf-8"))
+    original_qmd = qmd_path.read_bytes()
+    source = original_qmd.decode("utf-8")
+    metadata, body = _front_matter(source)
     if metadata.get(FORMAT_MARKER) != FORMAT_VERSION:
         raise FreeformError(f"QMD must explicitly set {FORMAT_MARKER}: {FORMAT_VERSION}")
     template_path = _template_path(metadata, qmd_path)
@@ -546,13 +661,14 @@ def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
     slide_level = pptx_meta.get("slide-level", 2) if isinstance(pptx_meta, dict) else 2
     if isinstance(slide_level, bool) or not isinstance(slide_level, int) or not 1 <= slide_level <= 6:
         raise FreeformError("format.pptx.slide-level must be an integer from 1 to 6")
+    source = _persist_missing_slide_ids(qmd_path, source, slide_level)
+    metadata, body = _front_matter(source)
     slides = _split_slides(body, slide_level)
     warnings: list[str] = []
-    seen_ids: set[str] = set()
     for index, spec in enumerate(slides, start=1):
         notes = _extract_notes(spec)
         lines, records = _extract_elements(spec["lines"], index)
-        warnings.extend(_validate_records(records, index, seen_ids, slide_width, slide_height, styles, palette))
+        warnings.extend(_validate_records(records, index, set(), slide_width, slide_height, styles, palette))
         slide = prs.slides.add_slide(layout)
         title = next((shape for shape in slide.shapes if getattr(shape, "is_placeholder", False) and int(shape.placeholder_format.type) in (1, 3)), None)
         title_text = spec["title"] or (str(metadata.get("title", "")) if index == 1 else "")
@@ -564,7 +680,9 @@ def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
         warnings.extend(_text_body(slide, lines, font_name, styles, palette, body_style, slide_width, slide_height))
         for item in records:
             warnings.extend(_draw_element(slide, item, styles, palette, font_name, qmd_path.parent))
-        slide_id = spec.get("slide_id") or f"slide-freeform-{index:04d}"
+        slide_id = spec.get("slide_id")
+        if not slide_id:
+            raise FreeformError(f"slide {index}: failed to persist stable slide-id")
         slide.name = slide_id
         if notes:
             try:

@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -101,6 +102,37 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn(f'<a:buFont typeface="{body_style["bullet_font"]}"', body.text_frame.paragraphs[0]._p.xml)
         self.assertTrue(any(rel.reltype.endswith("/slideLayout") for rel in slide.part.rels.values()))
 
+    def test_render_persists_missing_slide_ids_once_without_changing_notes_or_code(self):
+        self._write("## First\n\n::: {.notes}\nkeep note\n:::\n\n```text\n## Not a slide\n```\n\n## Second {custom=\"keep\"}\n")
+        freeform_pptx.generate(self.output, self.qmd)
+        after_first = self.qmd.read_text(encoding="utf-8")
+        ids = re.findall(r'slide-id="(slide-[0-9a-f-]{36})"', after_first)
+        self.assertEqual(len(ids), 2)
+        self.assertIn("::: {.notes}\nkeep note\n:::", after_first)
+        self.assertIn("```text\n## Not a slide\n```", after_first)
+        self.assertIn('Second {custom="keep" slide-id=', after_first)
+        freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(self.qmd.read_text(encoding="utf-8"), after_first)
+        prs = Presentation(str(self.output))
+        self.assertEqual([slide.name for slide in prs.slides], ids)
+
+    def test_same_element_id_is_valid_on_distinct_slides_and_updates_keep_matching_slide_ids(self):
+        old = (
+            '## First {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n'
+            '```slide-elements\n- id: item\n  type: text\n  text: A\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n\n'
+            '## Second {slide-id="slide-223e4567-e89b-42d3-a456-426614174000"}\n'
+            '```slide-elements\n- id: item\n  type: text\n  text: B\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n'
+        )
+        new = '## First\n\nUpdated\n'
+        preserved = freeform_pptx.preserve_matching_slide_ids(new, old)
+        self.assertIn('slide-id="slide-123e4567-e89b-42d3-a456-426614174000"', preserved)
+        self._write(old)
+        freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual([slide.name for slide in Presentation(str(self.output)).slides], [
+            "slide-123e4567-e89b-42d3-a456-426614174000",
+            "slide-223e4567-e89b-42d3-a456-426614174000",
+        ])
+
     def test_m7_dispatches_explicit_freeform_marker_to_direct_generator(self):
         import m7_generate
 
@@ -153,10 +185,21 @@ class FreeformGenerationTests(unittest.TestCase):
         freeform_pptx.generate(self.output, self.qmd)
         shapes = Presentation(str(self.output)).slides[0].shapes
         transforms = {shape.name: shape._element.spPr.xfrm for shape in shapes if shape.name.startswith("mdst-freeform-")}
+        by_name = {shape.name: shape for shape in shapes if shape.name.startswith("mdst-freeform-")}
         self.assertEqual(transforms["mdst-freeform-northwest"].get("flipH"), "1")
         self.assertEqual(transforms["mdst-freeform-northwest"].get("flipV"), "1")
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].left / freeform_pptx.EMU_PER_CM, 3)
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].top / freeform_pptx.EMU_PER_CM, 2)
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].width / freeform_pptx.EMU_PER_CM, 7)
+        self.assertAlmostEqual(by_name["mdst-freeform-northwest"].height / freeform_pptx.EMU_PER_CM, 8)
         self.assertEqual(transforms["mdst-freeform-southwest"].get("flipH"), "1")
         self.assertIsNone(transforms["mdst-freeform-southwest"].get("flipV"))
+        self.assertEqual(by_name["mdst-freeform-southwest"]._element.spPr.ln.find(f"{{{freeform_pptx.NS_A}}}tailEnd").get("type"), "triangle")
+        self.assertIsNone(by_name["mdst-freeform-southwest"]._element.spPr.ln.find(f"{{{freeform_pptx.NS_A}}}headEnd"))
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].left / freeform_pptx.EMU_PER_CM, 1)
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].top / freeform_pptx.EMU_PER_CM, 2)
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].width / freeform_pptx.EMU_PER_CM, 2)
+        self.assertAlmostEqual(by_name["mdst-freeform-southwest"].height / freeform_pptx.EMU_PER_CM, 5)
         self.assertIsNone(transforms["mdst-freeform-northeast"].get("flipH"))
         self.assertEqual(transforms["mdst-freeform-northeast"].get("flipV"), "1")
 
