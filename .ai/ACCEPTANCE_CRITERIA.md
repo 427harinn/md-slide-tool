@@ -7,7 +7,7 @@
 - **DS-03:** `slidegen template new <id>` validates a safe template id, refuses to overwrite an existing template, copies the waves_blue `template.pptx` and `style.css` into `mcp/templates/<id>/`, and the new template is discoverable by MCP without editing server source.
 - **DS-04:** The README gives a first-run path for local AI users, including dependencies, clicking the launcher, configuring the documented endpoint, refreshing the AI client's MCP tool list after setup/restart, and resolving common Docker/Python/network issues. It includes no secrets.
 - **DS-05:** Existing `slidegen render`, DOCX, and current MCP template behavior remain intact. Actual launcher startup and creation/inspection/removal of a test-only template are verified on the target Windows machine.
-- **DS-06:** The VS Code task `Slidegen Template New` creates the requested template and, only after successful creation, opens its `template.pptx` through the host PowerPoint. Direct `slidegen template new <id>` remains create-only for compatibility.
+- **DS-06:** `Slidegen Template New` is a built-in VS Code `shell` task and appears in Run Task without installing this repository's VS Code extension when the repository is opened as a local Windows workspace. It creates the requested template and opens its `template.pptx` in PowerPoint only after successful creation. Direct `slidegen template new <id>` remains create-only for compatibility. Existing template folders are never overwritten. Running this host-specific task from a Dev Container is out of scope.
 
 ## Issue #124 correction round (2026-12-09)
 
