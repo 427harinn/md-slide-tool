@@ -1,5 +1,16 @@
 # TASKS
 
+## MCP deck content completion guard (2026-12-14)
+
+- **State:** Implemented and locally verified in `codex/mcp-deck-workflow`.
+- **Scope:** Make MCP descriptions and new-deck responses direct AI to save complete slide content through QMD tools, render it, and verify the saved QMD before completion. Document this workflow for repository-reading AI in README and AGENTS.md.
+- **Boundary:** Preserve existing MCP tool names and arguments, templates, direct render behavior, and DOCX. Do not create or commit generated PPTX decks or secrets.
+- **Acceptance:** MCP descriptions and the successful `deck_render` response provide the workflow; docs prohibit placeholder-only completion and explain tool-list refresh after description changes. See `.ai/ACCEPTANCE_CRITERIA.md`.
+- **Verification:** Focused `tests.test_mcp_server` checks for instructions in MCP descriptions and response; Python compile and `git diff --check`.
+- **Verified:** `tests.test_mcp_server` 52/52 passed with 2 existing environment-dependent skips; `py_compile`, `git diff --check`, independent Test / Review / Architecture gates PASS.
+- **Unmet:** None for this task.
+- **Next:** Review the pull request and retrieve the MCP tool list after deploying the updated server.
+
 ## Distribution setup slice (2026-12-12)
 
 - **State:** Draft PR #63 is open from `codex/distribution-launcher`; full `npm test` is blocked by unchanged base test-file NUL bytes described below.

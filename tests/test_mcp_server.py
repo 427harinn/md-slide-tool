@@ -26,6 +26,33 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
+        for tool in (server.deck_render, server.deck_update):
+            with self.subTest(tool=tool.__name__):
+                self.assertIn("deck_get_qmd", tool.__doc__)
+                self.assertIn("placeholder", tool.__doc__)
+                self.assertIn("separate PPTX", tool.__doc__)
+        self.assertIn("deck_update", server.deck_render.__doc__)
+
+    def test_new_deck_response_requires_content_update_and_qmd_check(self):
+        template = Path(__file__).parents[1] / "mcp" / "templates" / "company_blue"
+        summary = server.TextContent(
+            type="text",
+            text=json.dumps({"deck_id": "a" * 32, "slide_count": 1}),
+        )
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(server, "DECKS_ROOT", Path(temporary)), \
+             patch.object(server, "_template_dir", return_value=template), \
+             patch.object(server, "_run_render", return_value=[summary]):
+            response = server.deck_render("company_blue", "Starter", "Title", "Subtitle", "## Placeholder")
+
+        self.assertEqual(json.loads(response[0].text)["slide_count"], 1)
+        guidance = response[-1].text
+        self.assertIn("deck_update", guidance)
+        self.assertIn("deck_get_qmd", guidance)
+        self.assertIn("placeholder", guidance)
+        self.assertIn("separate PPTX", guidance)
+
     def _load_exporter(self):
         pythoncom = types.ModuleType("pythoncom")
         pythoncom.CoInitialize = lambda: None

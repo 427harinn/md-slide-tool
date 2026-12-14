@@ -1085,7 +1085,14 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy") -> list[TextContent | ImageContent]:
-    """Create a deck from QMD body text. Use generation_mode='freeform' for direct python-pptx generation."""
+    """Create and render a deck from QMD body text; this creates the deck, not a license to build a separate PPTX.
+
+    Put the complete slide content in qmd_body. If this call only creates a starter or placeholder deck, continue
+    with deck_update to write the complete slides into its QMD (deck_update also renders the updated QMD). Before
+    reporting completion, call deck_get_qmd or another read tool and verify the full slide content is saved. Never
+    report completion while the QMD still contains only a placeholder slide. Do not create or attach a separate PPTX.
+    Use generation_mode='freeform' only when the QMD explicitly opts into freeform format.
+    """
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
     deck_dir = _new_deck_dir(name, deck_id)
@@ -1097,12 +1104,34 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     now = _now()
     metadata = {"deck_id": deck_id, "name": name, "title": title, "subtitle": subtitle, "template_id": template_id, "created_at": now, "updated_at": now}
     (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return _run_render(deck_id)
+    result = _run_render(deck_id)
+    if result and result[0].type == "text":
+        try:
+            summary = json.loads(result[0].text)
+        except (TypeError, json.JSONDecodeError):
+            summary = {}
+        if "error" not in summary and "deck_id" in summary:
+            result.append(TextContent(
+                type="text",
+                text=(
+                    "Before reporting completion, call deck_get_qmd and verify the intended slide content is saved. "
+                    "If the QMD contains only starter, placeholder, or incomplete slides, call deck_update with the "
+                    "complete slide content; it saves the QMD and renders the updated deck. Do not report completion "
+                    "while placeholder content remains, and do not create or attach a separate PPTX."
+                ),
+            ))
+    return result
 
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None) -> list[TextContent | ImageContent]:
-    """Replace the QMD body and regenerate; this removes images filled into PPTX slots. Existing generation mode is preserved unless explicitly changed."""
+    """Save the complete slide content to QMD and regenerate the deck; never create a separate PPTX.
+
+    Use this after deck_render when the QMD has only a starter or placeholder slide. Before reporting completion,
+    call deck_get_qmd or another read tool and verify the intended slide content is saved. Do not report completion
+    while only placeholder content remains. This replaces the QMD body and removes images filled into PPTX slots;
+    the existing generation mode is preserved unless explicitly changed.
+    """
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:

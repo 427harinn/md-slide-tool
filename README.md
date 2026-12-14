@@ -24,6 +24,13 @@ md-slide-tool's MCP server runs on this computer and asks Docker Desktop to rend
    For Codex CLI, the equivalent command is `codex mcp add md-slide-tool --url http://127.0.0.1:8765/mcp` ([Codex MCP setup](https://developers.openai.com/codex/mcp)). Restart Codex or refresh its MCP connections, then ask it to list tools again. The server uses Streamable HTTP and listens only on `127.0.0.1`; no public tunnel or API key is needed for local use.
 4. Ask the AI to call `templates_list` and `template_info` before creating a deck. If you create or add a template while the AI is open, refresh/reconnect MCP and ask it to list tools/templates again so its available context is current.
 
+#### AI deck creation workflow
+
+- Create and render decks from QMD with `deck_render`; do not generate a separate PPTX directly.
+- If the first call creates only a starter deck or placeholder slide, write the complete slide content with `deck_update`. This saves the QMD and renders the updated deck.
+- Before reporting completion, read the saved QMD with `deck_get_qmd` (or an equivalent read tool) and confirm that the intended slides are present. Do not report completion while only a placeholder slide remains.
+- After changing MCP tool descriptions, refresh or reconnect the MCP connection and retrieve the tool list again so the AI reads the updated descriptions.
+
 Common first-run issues:
 
 - **Docker Engine timeout:** open Docker Desktop and wait until it reports that the engine is running, then click the launcher again. If the message mentions access denied, run Docker Desktop under the same Windows account and check that the account can use Docker.
