@@ -10,6 +10,23 @@
 - **Verified:** `tests.test_mcp_server` 52/52 passed with 2 existing environment-dependent skips; `py_compile`, `git diff --check`, independent Test / Review / Architecture gates PASS.
 - **Unmet:** None for this task.
 - **Next:** Review the pull request and retrieve the MCP tool list after deploying the updated server.
+## Local Windows VS Code workflow (2026-12-14)
+
+- **State:** Implementation and focused checks complete; Windows task-list and template-launch gates remain HUMAN_REQUIRED.
+- **Scope:** Run manual project/template creation and QMD-to-PowerPoint build from a locally opened Windows VS Code workspace. Keep QMD editing and PowerPoint on Windows; run render and MCP generation in Docker without requiring Dev Containers.
+- **Boundary:** Preserve `slidegen render` behavior, current templates, DOCX, and the existing MCP launcher endpoint. Do not add save-triggered builds or a VS Code preview implementation. PR #68 remains separate.
+- **Acceptance / test plan:** `.ai/LOCAL_WINDOWS_WORKFLOW.md`.
+- **Verification:** Built-in Run Task visibility; template creation and PowerPoint opening; QMD Docker render and PowerPoint opening; focused MCP tests; README / task consistency; full available checks and `git diff --check`. Mark unavailable host GUI or Docker checks HUMAN_REQUIRED.
+- **Verified:** Template/task tests 6/6 PASS; MCP server tests in Docker 48/48 PASS; PowerShell 5.1 parser, Python compile, task JSON parse, and `git diff --check` PASS. A temporary QMD under a Japanese/space-containing path rendered in Docker and opened as a PowerPoint window. A failed HTML-only fixture did not open PowerPoint.
+- **Unmet:** VS Code was not running, so Run Task list visibility and the template task's real PowerPoint launch are unverified. The generated test deck remains open in PowerPoint and its locked temporary folder could not be removed. Full `npm test` is blocked by the unchanged base `tests/test_m7_generate.py` NUL bytes before it reaches the extension suite; the extension suite was run separately and passed.
+- **Next:** Close the temporary PowerPoint deck and remove `projects/local workflow検証/`; verify Run Task visibility and the template task on Windows. Draft PR #69 is open against PR #67's branch. Keep PR #68 separate and preserve its README instructions during eventual rebase/merge conflict resolution.
+
+## Slidegen Template New task distribution fix (2026-12-14)
+
+- **Scope:** Replace the extension-contributed `mdSlideToolTemplate` task with a built-in VS Code shell task that runs the existing `slidegen template new <id>` command and opens the created `template.pptx` in Windows PowerPoint after successful creation.
+- **Acceptance:** DS-06 in `.ai/ACCEPTANCE_CRITERIA.md`.
+- **Verification:** Distribution Setup task checks in `.ai/TEST_PLAN.md`, including task discoverability, successful creation/open, and duplicate-ID failure without overwrite or open. Preserve existing templates and direct CLI behavior.
+- **Status:** Implementation and focused automated checks pass: Python template tests 5/5, VS Code extension tests 22/22, PowerShell parser, CLI help, duplicate-ID rejection with unchanged PPTX hash, and `git diff --check`. Full `npm test` remains blocked by a NUL byte in the unchanged base file `tests/test_m7_generate.py`. Actual Run Task picker visibility and PowerPoint opening remain HUMAN_REQUIRED because computer-use denied VS Code control and the shell process has no interactive desktop session. This helper is for a local Windows workspace; it does not run in the Dev Container.
 
 ## Distribution setup slice (2026-12-12)
 

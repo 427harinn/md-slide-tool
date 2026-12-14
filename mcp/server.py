@@ -529,18 +529,6 @@ def _write_qmd(path: Path, title: str, subtitle: str, body: str, generation_mode
     path.write_text(front + body.rstrip() + "\n", encoding="utf-8", newline="\n")
 
 
-def _devcontainer_command() -> list[str]:
-    # `devcontainer up` is idempotent and starts the existing container when stopped.
-    executable = shutil.which("devcontainer")
-    if executable:
-        return [executable]
-    user_profile = Path(os.environ.get("USERPROFILE", Path.home()))
-    candidates = sorted(user_profile.glob(".vscode/extensions/ms-vscode-remote.remote-containers-*/dev-containers-user-cli/dist/spec-node/devContainersSpecCLI.js"))
-    if candidates and shutil.which("node"):
-        return [shutil.which("node"), os.fspath(candidates[-1])]
-    raise StageError("container_start", "Dev Containers CLI is unavailable (install @devcontainers/cli or the VS Code Dev Containers extension)")
-
-
 def _remaining_timeout(default: int) -> float:
     deadline = getattr(_render_context, "deadline", None)
     if deadline is None:
@@ -578,7 +566,7 @@ def _wait_for_docker_engine(docker: str) -> None:
 
 
 def _required_container_mounts() -> list[tuple[Path, str]]:
-    mounts = [(PROJECTS_ROOT, PROJECTS_CONTAINER_ROOT)]
+    mounts = [(ROOT, "/work"), (PROJECTS_ROOT, PROJECTS_CONTAINER_ROOT)]
     if _DECKS_OVERRIDE:
         try:
             DECKS_ROOT.relative_to(PROJECTS_ROOT)
@@ -590,7 +578,7 @@ def _required_container_mounts() -> list[tuple[Path, str]]:
     return mounts
 
 
-def _projects_mount_args() -> list[str]:
+def _container_mount_args() -> list[str]:
     return [argument for source, target in _required_container_mounts()
             for argument in ("--mount", f"type=bind,source={source},target={target}")]
 
@@ -616,76 +604,17 @@ def _container_qmd_path(qmd: Path) -> str:
     raise StageError("render", f"Deck QMD is outside mounted repository and deck roots: {resolved}")
 
 
-def _container_has_projects_mount(docker: str, container_id: str) -> bool:
-    try:
-        result = _run_capture(
-            [docker, "inspect", "--format", "{{json .Mounts}}", container_id],
-            timeout=_remaining_timeout(15),
-        )
-        if result.returncode:
-            return False
-        mounts = json.loads(result.stdout)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, TimeoutError):
-        return False
-    if not isinstance(mounts, list):
-        return False
-    normalized_mounts = set()
-    for mount in mounts:
-        if not isinstance(mount, dict) or mount.get("Type") != "bind":
-            continue
-        try:
-            source = os.path.normcase(os.path.normpath(os.fspath(Path(mount.get("Source", "")).resolve())))
-        except (OSError, ValueError):
-            continue
-        normalized_mounts.add((source, mount.get("Destination")))
-    return all(
-        (os.path.normcase(os.path.normpath(os.fspath(source.resolve()))), target) in normalized_mounts
-        for source, target in _required_container_mounts()
-    )
-
-
 def _ensure_container() -> list[str]:
     docker = shutil.which("docker") or r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"
     if not Path(docker).is_file():
         raise StageError("container_start", "Docker CLI is unavailable")
     _wait_for_docker_engine(docker)
-    id_file = ROOT / ".mcp-container-id"
-    container_id = id_file.read_text(encoding="ascii").strip() if id_file.is_file() else ""
-    missing_projects_mount = False
-    try:
-        if container_id:
-            inspect = _run_capture([docker, "inspect", "--format", "{{.State.Status}}", container_id], timeout=_remaining_timeout(15))
-            if inspect.returncode == 0:
-                if inspect.stdout.strip() != "running":
-                    started = _run_capture([docker, "start", container_id], timeout=_remaining_timeout(60))
-                    if started.returncode:
-                        raise StageError("container_start", "Could not start the existing dev container", started.returncode, (started.stderr or started.stdout)[-4000:])
-                if _container_has_projects_mount(docker, container_id):
-                    return [docker, "exec", container_id]
-                missing_projects_mount = True
-        executable = _devcontainer_command()
-        command = executable + ["up", "--workspace-folder", str(ROOT), "--id-label", "md-slide-tool.mcp=server"] + _projects_mount_args()
-        result = _run_capture(command, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
-    except TimeoutError:
-        raise
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise StageError("container_start", f"Could not start the dev container: {exc}") from exc
+    image = "md-slide-tool:local"
+    build = [docker, "build", "--tag", image, "--file", os.fspath(ROOT / "Dockerfile"), os.fspath(ROOT)]
+    result = _run_capture(build, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
     if result.returncode:
-        tail = (result.stderr or result.stdout)[-4000:]
-        rebuild_note = " Rebuild the dev container to provision the required projects bind mount." if missing_projects_mount else ""
-        raise StageError("container_start", f"Could not start the dev container (exit {result.returncode}).{rebuild_note}", result.returncode, tail)
-    payload = next((line for line in reversed(result.stdout.splitlines()) if line.startswith("{")), "{}")
-    try:
-        container_id = json.loads(payload)["containerId"]
-    except (json.JSONDecodeError, KeyError) as exc:
-        raise StageError("container_start", "Dev Containers CLI did not return a container ID", result.returncode, result.stdout[-4000:]) from exc
-    if not _container_has_projects_mount(docker, container_id):
-        raise StageError(
-            "container_start",
-            "The dev container does not have the required projects bind mount. Rebuild the dev container so `devcontainer up --mount` can provision it.",
-        )
-    id_file.write_text(container_id, encoding="ascii")
-    return [docker, "exec", container_id]
+        raise StageError("container_start", "Could not build the md-slide-tool Docker image", result.returncode, (result.stderr or result.stdout)[-4000:])
+    return [docker, "run", "--rm"] + _container_mount_args() + ["--workdir", "/work", image]
 
 
 def _render_in_container(qmd: Path) -> tuple[str, int]:
