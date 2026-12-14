@@ -158,7 +158,7 @@ class McpServerUnitTests(unittest.TestCase):
     def test_templates_list_discovers_complete_user_template_folders(self):
         with tempfile.TemporaryDirectory() as temporary:
             template_root = Path(temporary)
-            for template_id in ("company_blue", "waves_blue", "product_green"):
+            for template_id in ("company_blue", "waves_blue", "product_green", "_sample"):
                 folder = template_root / template_id
                 folder.mkdir()
                 (folder / "template.pptx").write_bytes(b"fixture")
