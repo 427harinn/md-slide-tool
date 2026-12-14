@@ -243,7 +243,7 @@ templateCommand
 
 templateCommand
     .command("new")
-    .description("waves_blue の4枚見本から MCP テンプレートを作成する")
+    .description("見本専用の4枚スライドから MCP テンプレートを作成する")
     .argument("<id>", "英小文字で始まるテンプレート ID (例: product_blue)")
     .action((templateId) => {
         if (!/^[a-z][a-z0-9_-]{0,62}$/.test(templateId) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(templateId)) {
@@ -252,12 +252,12 @@ templateCommand
             return;
         }
 
-        const sourceDir = path.join(mcpTemplatesRoot, "waves_blue");
-        const sampleDeck = path.join(sourceDir, "sample_template.pptx");
+        const sourceDir = path.join(mcpTemplatesRoot, "_sample");
+        const sampleDeck = path.join(sourceDir, "template.pptx");
         const styleFile = path.join(sourceDir, "style.css");
         const destinationDir = path.join(mcpTemplatesRoot, templateId);
         if (!fs.existsSync(sampleDeck) || !fs.existsSync(styleFile)) {
-            console.error(`Error: waves_blue sample files are missing: ${sourceDir}`);
+            console.error(`Error: sample template files are missing: ${sourceDir}`);
             process.exitCode = 1;
             return;
         }
@@ -279,7 +279,7 @@ templateCommand
         }
 
         console.log(`Created MCP template: ${destinationDir}`);
-        console.log("Edit template.pptx (the 4-slide visual reference) and style.css to customize it.");
+        console.log("Edit template.pptx (the 4-slide sample) and style.css to customize it.");
         console.log("The MCP template catalog discovers this folder automatically.");
     });
 
