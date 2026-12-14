@@ -1,4 +1,18 @@
 const BUILD_COMMAND = 'mdSlideTool.buildRemotePptx';
+const MAP_FILE_COMMAND = 'mdSlideTool.mapWorkspaceFileToHostPath';
+
+export async function openPptxLocally({ workspaceFileUri, executeCommand, fileUri, openExternal }) {
+  try {
+    const result = await executeCommand(MAP_FILE_COMMAND, workspaceFileUri);
+    if (typeof result?.hostPath !== 'string' || !result.hostPath) throw new Error('The workspace extension returned no host path.');
+    const uri = fileUri(result.hostPath);
+    if (uri.scheme !== 'file') throw new Error('The host extension did not create a local file URI.');
+    if (!await openExternal(uri)) throw new Error('VS Code could not open the host file with its default application.');
+    return { status: 'opened', hostPath: result.hostPath };
+  } catch (error) {
+    return { status: 'open-failed', error: error?.message ?? String(error) };
+  }
+}
 
 export async function buildAndOpenLocally({ qmdUri, executeCommand, fileUri, openExternal }) {
   let result;

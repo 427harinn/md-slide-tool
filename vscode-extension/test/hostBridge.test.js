@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPptxForHost, mapContainerPathToHostPath } from '../extensions/workspace/src/hostBridge.js';
-import { buildAndOpenLocally } from '../extensions/ui/src/hostBridge.js';
+import { buildAndOpenLocally, openPptxLocally } from '../extensions/ui/src/hostBridge.js';
 
 test('maps container paths to Windows host paths with Japanese and spaces', () => {
   assert.equal(mapContainerPathToHostPath(
@@ -94,4 +94,28 @@ test('UI rejects non-local URIs from its opener abstraction', async () => {
   });
   assert.equal(result.status, 'built-host-bridge-unavailable');
   assert.match(result.error, /local file URI/);
+});
+
+test('template opener maps the created workspace PPTX and opens its host file URI', async () => {
+  const calls = [];
+  const result = await openPptxLocally({
+    workspaceFileUri: 'vscode-remote://dev-container/work/mcp/templates/new_blue/template.pptx',
+    executeCommand: async (command, uri) => { calls.push([command, uri]); return { hostPath: 'C:\\Project\\mcp\\templates\\new_blue\\template.pptx' }; },
+    fileUri: (hostPath) => ({ scheme: 'file', fsPath: hostPath }),
+    openExternal: async (uri) => { calls.push(uri); return true; },
+  });
+  assert.equal(result.status, 'opened');
+  assert.equal(calls[0][0], 'mdSlideTool.mapWorkspaceFileToHostPath');
+  assert.equal(calls[1].scheme, 'file');
+});
+
+test('template opener reports mapping/open errors without claiming success', async () => {
+  const result = await openPptxLocally({
+    workspaceFileUri: 'vscode-remote://dev-container/work/mcp/templates/new_blue/template.pptx',
+    executeCommand: async () => { throw new Error('mapping unavailable'); },
+    fileUri: (hostPath) => ({ scheme: 'file', fsPath: hostPath }),
+    openExternal: async () => true,
+  });
+  assert.equal(result.status, 'open-failed');
+  assert.match(result.error, /mapping unavailable/);
 });

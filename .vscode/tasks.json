@@ -9,8 +9,8 @@
         },
         {
             "label": "Slidegen Template New",
-            "type": "shell",
-            "command": "slidegen template new ${input:templateId}",
+            "type": "mdSlideToolTemplate",
+            "templateId": "${input:templateId}",
             "problemMatcher": []
         },
         {

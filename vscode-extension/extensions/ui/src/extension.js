@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { buildAndOpenLocally } from './hostBridge.js';
+import { buildAndOpenLocally, openPptxLocally } from './hostBridge.js';
 
 export function activate(context) {
   const output = vscode.window.createOutputChannel('md-slide-tool PowerPoint');
@@ -29,6 +29,19 @@ export function activate(context) {
     } catch (error) {
       output.appendLine(error?.stack ?? String(error));
       vscode.window.showErrorMessage(error.message);
+    }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('mdSlideTool.openTemplateInPowerPoint', async (workspaceFileUri) => {
+    const result = await openPptxLocally({
+      workspaceFileUri,
+      executeCommand: (command, ...args) => vscode.commands.executeCommand(command, ...args),
+      fileUri: (hostPath) => vscode.Uri.file(hostPath),
+      openExternal: (uri) => vscode.env.openExternal(uri),
+    });
+    if (result.status === 'opened') vscode.window.showInformationMessage(`Template opened in PowerPoint: ${result.hostPath}`);
+    else {
+      output.appendLine(`Template could not be opened: ${result.error}`);
+      vscode.window.showWarningMessage(`Template was created, but could not be opened in PowerPoint: ${result.error}`);
     }
   }));
 }
