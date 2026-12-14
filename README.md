@@ -4,7 +4,7 @@
 
 md-slide-tool's MCP server runs on this computer and asks Docker Desktop to render slides. Nothing starts when Windows or VS Code opens. Start it when you need it:
 
-1. Install **Git**, **Node.js 20**, **Python 3**, **Docker Desktop**, **VS Code with the Dev Containers extension**, and your local AI client (for example, Codex). Clone the repository and install CLI dependencies:
+1. Install **Git**, **Node.js 20**, **Python 3**, **Docker Desktop**, **VS Code**, and your local AI client (for example, Codex). Clone the repository and install CLI dependencies:
 
    ```bash
    git clone https://github.com/427harinn/md-slide-tool.git
@@ -22,7 +22,8 @@ md-slide-tool's MCP server runs on this computer and asks Docker Desktop to rend
    ```
 
    For Codex CLI, the equivalent command is `codex mcp add md-slide-tool --url http://127.0.0.1:8765/mcp` ([Codex MCP setup](https://developers.openai.com/codex/mcp)). Restart Codex or refresh its MCP connections, then ask it to list tools again. The server uses Streamable HTTP and listens only on `127.0.0.1`; no public tunnel or API key is needed for local use.
-4. Ask the AI to call `templates_list` and `template_info` before creating a deck. If you create or add a template while the AI is open, refresh/reconnect MCP and ask it to list tools/templates again so its available context is current.
+4. Open the cloned repository as a **local folder** in VS Code (`File → Open Folder`). Do not use **Reopen in Container**. The QMD editor, VS Code tasks, and generated files stay on Windows; Docker runs the rendering tools in the background.
+5. Ask the AI to call `templates_list` and `template_info` before creating a deck. If you create or add a template while the AI is open, refresh/reconnect MCP and ask it to list tools/templates again so its available context is current.
 
 Common first-run issues:
 
@@ -31,7 +32,7 @@ Common first-run issues:
 - **Port 8765 is already in use:** the launcher reuses a listener only when the MCP endpoint responds. If another app owns that port, close it and retry.
 - **MCP tools do not appear:** confirm the launcher says the server is ready, check the URL ends with `/mcp`, and restart or refresh the AI client's MCP connection.
 
-The launcher only runs when clicked. It does not register a startup task or expose the MCP endpoint to the internet. Remote access through a tunnel is not configured by this repository. The Dev Container used for rendering starts when the AI first calls a render tool; the first image build can take several minutes.
+The launcher only runs when clicked. It starts Docker Desktop when needed and does not register a startup task or expose the MCP endpoint to the internet. Remote access through a tunnel is not configured by this repository. The first Docker image build can take several minutes.
 
 ### Create a starter MCP template
 
@@ -43,7 +44,7 @@ npm run start -- template new product_blue
 
 This creates `mcp/templates/product_blue/template.pptx` and `mcp/templates/product_blue/style.css`. Edit the sample slides and their colors as the starting point for a new design. Complete folders appear automatically in the MCP `templates_list` tool; refresh the AI client's MCP connection and ask it to list templates again.
 
-In VS Code, run **Tasks: Run Task → Slidegen Template New** to create a template and open its `template.pptx` in the host PowerPoint. The direct `slidegen template new <id>` CLI command keeps its existing create-only behavior.
+In VS Code, open the repository locally and run **Tasks: Run Task → Slidegen Template New** to create a template and open its `template.pptx` in Windows PowerPoint. The direct `slidegen template new <id>` CLI command keeps its existing create-only behavior.
 
 Quarto ベースの Markdown / スライド / ドキュメントプロジェクトを、テンプレートから生成するためのツールです。
 
@@ -108,8 +109,9 @@ npm run start -- <command>
 ```bash
 npm run start -- list-templates
 npm run start -- new monthly-report --type pptx
-npm run start -- render projects/monthly-report/monthly-report_pptx.qmd
 ```
+
+Windows で QMD を編集・再生成する場合は、ローカル VS Code の **Build and Open PowerPoint** task を使います。`slidegen render` はCLI利用者向けの低レベル入口です。
 
 直接実行することもできます。
 
@@ -232,7 +234,7 @@ PPTX レンダリングでは、各 `##` 見出しに `slide-id`、単独行 Mar
 
 `{place=...}` 属性は、PPTX 後処理で配置候補の優先指定として使えます。対応値は `right` / `bottom` / `bottom_right` です。強制配置ではないため、指定候補に置けない場合は従来の自動選択に fallback します。詳細な仕様、制限、トラブルシュートは [PPTX image placement](docs/image-placement.md) を参照してください。
 
-通常は低レベルスクリプトを直接実行せず、`slidegen render` を使用してください。内部では `scripts/render-current.sh` を呼び出します。
+`slidegen render` は CLI の低レベル入口で、内部では `scripts/render-current.sh` を呼び出します。Windows での通常利用手順は「Windows のローカル VS Code 手順」を参照してください。
 
 Advanced:
 
@@ -250,7 +252,20 @@ bash scripts/render-current.sh projects/selfintroduction/selfintroduction_pptx.q
 6. slide/pictureのstable IDとEMU画像layoutをPPTX / `.assets.json` に保存する
 7. 成功後に一時ファイルを削除する
 
-実行には Bash、Quarto、Node.js、Python 3、`python-pptx`、Pillow などが必要です。Windows では Git Bash または Dev Container / Docker 環境での利用を推奨します。
+`slidegen render` の低レベル経路を直接実行する場合は Bash、Quarto、Node.js、Python 3、`python-pptx`、Pillow などが必要です。Windows の通常利用では、以下の VS Code タスクを使って依存ツールを Docker 内で実行してください。
+
+## Windows のローカル VS Code 手順
+
+リポジトリは VS Code で通常のローカルフォルダとして開きます。QMD の編集は Windows 上で行います。Ctrl+S は保存だけを行い、自動ビルドはしません。
+
+1. `launch-md-slide-tool.cmd` をクリックして Docker Desktop とローカル MCP サーバーを起動します。既に起動していれば既存サーバーを再利用します。
+2. QMD を編集して保存します。
+3. VS Code で **Tasks: Run Task → Build and Open PowerPoint** を実行します。開いている `.qmd` をホストリポジトリからコンテナへマウントし、Docker イメージを更新して `slidegen render` と同じ M3 render entry を実行します。
+4. 成功すると、生成された同名 `.pptx` が Microsoft PowerPoint で開きます。ビルドが失敗した場合はファイルを開きません。
+
+プロジェクト作成は **Tasks: Run Task → Slidegen New**、MCP 用テンプレート作成と PowerPoint 起動は **Tasks: Run Task → Slidegen Template New** から行えます。テンプレート作成は既存 ID を上書きしません。タスクはローカル Windows workspace 用で、Dev Container からの起動は不要です。
+
+VS Code 内 PPTX preview と保存時自動 build はありません。生成物の確認・編集には Windows PowerPoint を使います。MCP の `deck_preview` は MCP 管理のデッキ用で、`projects/` 内の任意 QMD を表示する VS Code preview ではありません。
 
 ## 対応状況
 
@@ -280,7 +295,7 @@ PowerPoint テンプレート単体を正規化したい場合:
 node scripts/normalize-pptx-template.js projects/selfintroduction/template.pptx
 ```
 
-## Docker での利用
+## Docker での直接利用
 
 まずイメージをビルドします。
 
@@ -309,7 +324,7 @@ docker run --rm \
   npm run start -- render projects/selfintroduction/selfintroduction_pptx.qmd
 ```
 
-コンテナ内では、マウントしたリポジトリの `npm run start -- render` を使って `slidegen render` を実行します。対象 QMD と関連ファイルをコンテナから参照できるようにマウントしてください。
+VS Code タスクは同じ要領でリポジトリを `/work` にマウントし、render entry を実行します。手作業では上記の VS Code タスクを使ってください。
 
 ## Mermaid / Chrome Headless Shell
 
@@ -377,17 +392,4 @@ Waves Blue の [見本デッキ](mcp/templates/waves_blue/sample_template.pptx) 
 
 ## Build and Open in Microsoft PowerPoint
 
-目標とする利用手順:
-
-1. Docker Desktop を起動する
-2. VS Code で md-slide-tool を開く
-3. **Dev Containers: Reopen in Container** を実行する
-4. QMD を右クリックして **Build and Open in Microsoft PowerPoint** を選ぶ
-
-**M1のbuild/open機能は実装完了し、Windows実機で成立確認済みです。** Local UI extensionとDev Container Workspace extensionを各hostへ配置し、command表示、cross-host routing、container内QMD build、host path mapping、正しいPPTXのWindows PowerPoint openを確認しました。機能確認には手動VSIX installを使用しました。
-
-Marketplace公開と、手動installなしで通常のReopen in Containerからextensionを自動配置する仕組みは、md-slide-toolの構造が安定した後、正式リリース前に実施する横断的なRelease / Distribution課題です。これらはM1完了条件ではありません。配布設計と将来のrelease gateは [Roadmap](docs/ROADMAP.md) と [M1 workflow notes](docs/M1_POWERPOINT_OPEN.md) を参照してください。
-
-workspace extensionはコンテナ内で既存 `slidegen render` を呼び、`${localWorkspaceFolder}` から渡す `MD_SLIDE_TOOL_HOST_WORKSPACE` を使って `/work/...` の出力pathをWindows host pathへ変換します。結果をVS Code command経由で受け取ったlocal UI extensionが `vscode.Uri.file(hostPath)` と `vscode.env.openExternal` を実行します。build失敗時はPowerPointを開かず、path mapping / host bridgeの失敗はbuild結果を維持します。VSIXは `cd vscode-extension && npm run package` で2つ生成できます。
-
-VS Code 内 PPTX preview、保存時build、PPTX保存監視はありません。実機検証項目は [M1 PowerPoint workflow](docs/M1_POWERPOINT_OPEN.md) を参照してください。
+Windows で QMD を保存し、**Tasks: Run Task → Build and Open PowerPoint** を選びます。QMD 編集と task runner はローカル VS Code、Quarto/Pandoc/render 処理は Docker、生成された PPTX の表示と編集は Windows PowerPoint が担います。保存時自動 build、VS Code 内 PPTX preview、PPTX 保存監視はありません。
