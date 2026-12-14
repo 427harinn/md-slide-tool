@@ -4,7 +4,16 @@
         {
             "label": "Slidegen New",
             "type": "shell",
-            "command": "slidegen new ${input:projectName} --type ${input:projectType} --template ${input:projectTemplate}",
+            "command": "node",
+            "args": [
+                "${workspaceFolder}/cli/slidegen.js",
+                "new",
+                "${input:projectName}",
+                "--type",
+                "${input:projectType}",
+                "--template",
+                "${input:projectTemplate}"
+            ],
             "problemMatcher": []
         },
         {
@@ -23,9 +32,18 @@
             "problemMatcher": []
         },
         {
-            "label": "Quarto Build",
+            "label": "Build and Open PowerPoint",
             "type": "shell",
-            "command": "bash scripts/render-current.sh \"${file}\"",
+            "command": "powershell.exe",
+            "args": [
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/scripts/render-qmd-open.ps1",
+                "${file}"
+            ],
             "problemMatcher": []
         }
     ],
@@ -43,23 +61,15 @@
         },
         {
             "id": "projectType",
-            "type": "command",
-            "command": "shellCommand.execute",
-            "args": {
-                "command": "find /work/templates -mindepth 1 -maxdepth 1 -type d -printf \"%f\n\" | sort",
-                "description": "出力形式を選択",
-                "useSingleResult": true
-            }
+            "type": "pickString",
+            "description": "出力形式を選択",
+            "options": ["pptx", "docx", "html"]
         },
         {
             "id": "projectTemplate",
-            "type": "command",
-            "command": "shellCommand.execute",
-            "args": {
-                "command": "find /work/templates/${input:projectType} -mindepth 1 -maxdepth 1 -type d -printf \"%f\n\" | sort",
-                "description": "テンプレートを選択",
-                "useSingleResult": true
-            }
+            "type": "promptString",
+            "description": "テンプレート名を入力",
+            "default": "template"
         }
     ]
 }

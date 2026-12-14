@@ -1,4 +1,6 @@
-# M1: QMD -> PPTX -> Microsoft PowerPoint
+# M1 (historical): QMD -> PPTX -> Microsoft PowerPoint
+
+> The workflow below records the original M1 Dev Container design and its implementation history. Current Windows manual use opens the repository as a local VS Code folder and runs the local tasks documented in [README](../README.md). Dev Container is not required for everyday use.
 
 ## Goal
 
@@ -6,7 +8,7 @@ Dev Container 内で QMD を PPTX に build し、build 成功後に Windows/mac
 
 このマイルストーンでは、PowerPoint を「実編集環境」として使う最初の一歩だけを実装する。
 
-## Standard user flow
+## Original M1 user flow
 
 標準利用環境:
 

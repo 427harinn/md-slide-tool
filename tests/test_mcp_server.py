@@ -719,8 +719,11 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             qmd = projects / "mcp-日本語 deck--" / "deck.qmd"
             qmd.parent.mkdir()
             qmd.write_text("", encoding="utf-8")
-            with patch.object(server, "PROJECTS_ROOT", projects), patch.object(server, "_DECKS_OVERRIDE", None):
-                self.assertEqual(server._projects_mount_args(), ["--mount", f"type=bind,source={projects.resolve()},target=/work/projects"])
+            with patch.object(server, "ROOT", root), patch.object(server, "PROJECTS_ROOT", projects), patch.object(server, "_DECKS_OVERRIDE", None):
+                self.assertEqual(server._container_mount_args(), [
+                    "--mount", f"type=bind,source={root.resolve()},target=/work",
+                    "--mount", f"type=bind,source={projects.resolve()},target=/work/projects",
+                ])
                 self.assertEqual(server._container_qmd_path(qmd), "/work/projects/mcp-日本語 deck--/deck.qmd")
 
     def test_external_decks_override_gets_mount_and_path_mapping(self):
@@ -734,10 +737,10 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             qmd = override / "mcp-Deck--" / "deck.qmd"
             qmd.parent.mkdir()
             with patch.object(server, "PROJECTS_ROOT", projects), patch.object(server, "DECKS_ROOT", override), patch.object(server, "_DECKS_OVERRIDE", str(override)):
-                self.assertEqual(server._projects_mount_args()[-1], f"type=bind,source={override.resolve()},target=/mcp-decks")
+                self.assertEqual(server._container_mount_args()[-1], f"type=bind,source={override.resolve()},target=/mcp-decks")
                 self.assertEqual(server._container_qmd_path(qmd), "/mcp-decks/mcp-Deck--/deck.qmd")
 
-    def test_external_override_mount_is_required_in_addition_to_projects_mount(self):
+    def test_external_override_mount_is_added_to_the_docker_run(self):
         with tempfile.TemporaryDirectory() as directory:
             temp_root = Path(directory)
             root = temp_root / "repo"
@@ -746,18 +749,12 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             projects.mkdir()
             override = temp_root / "external-decks"
             override.mkdir()
-            projects_only = types.SimpleNamespace(returncode=0, stdout=json.dumps([
-                {"Type": "bind", "Source": str(projects), "Destination": "/work/projects"},
-            ]), stderr="")
-            both_mounts = types.SimpleNamespace(returncode=0, stdout=json.dumps([
-                {"Type": "bind", "Source": str(projects), "Destination": "/work/projects"},
-                {"Type": "bind", "Source": str(override), "Destination": "/mcp-decks"},
-            ]), stderr="")
             with patch.object(server, "ROOT", root), patch.object(server, "PROJECTS_ROOT", projects), \
-                 patch.object(server, "DECKS_ROOT", override), patch.object(server, "_DECKS_OVERRIDE", str(override)), \
-                 patch.object(server, "_run_capture", side_effect=[projects_only, both_mounts]):
-                self.assertFalse(server._container_has_projects_mount("docker", "id"))
-                self.assertTrue(server._container_has_projects_mount("docker", "id"))
+                 patch.object(server, "DECKS_ROOT", override), patch.object(server, "_DECKS_OVERRIDE", str(override)):
+                args = server._container_mount_args()
+            self.assertIn(f"type=bind,source={root.resolve()},target=/work", args)
+            self.assertIn(f"type=bind,source={projects.resolve()},target=/work/projects", args)
+            self.assertIn(f"type=bind,source={override.resolve()},target=/mcp-decks", args)
 
     def test_project_symlink_deck_is_ignored_for_lookup_and_listing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -845,54 +842,19 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
         self.assertIn("engine unavailable", str(caught.exception))
         self.assertEqual(run.call_count, 2)
 
-    def test_existing_saved_container_still_inspects_and_starts_without_devcontainer_up(self):
+    def test_ensure_container_builds_image_and_uses_plain_docker_run(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / ".mcp-container-id").write_text("container-id", encoding="ascii")
-            result = types.SimpleNamespace(returncode=0, stdout="running\n", stderr="")
+            (root / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            result = types.SimpleNamespace(returncode=0, stdout="built\n", stderr="")
             with patch.object(server, "ROOT", root), patch.object(server.shutil, "which", return_value=sys.executable), \
-                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_run_capture", return_value=result) as run, \
-                 patch.object(server, "_container_has_projects_mount", return_value=True), \
-                 patch.object(server, "_devcontainer_command") as devcontainer:
-                self.assertEqual(server._ensure_container(), [sys.executable, "exec", "container-id"])
-            wait.assert_called_once_with(sys.executable)
-            self.assertEqual(run.call_args.args[0][1:3], ["inspect", "--format"])
-            devcontainer.assert_not_called()
-
-    def test_stale_saved_container_missing_projects_mount_runs_up_and_verifies_replacement(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / ".mcp-container-id").write_text("old-container", encoding="ascii")
-            inspect = types.SimpleNamespace(returncode=0, stdout="running\n", stderr="")
-            up = types.SimpleNamespace(returncode=0, stdout='{"containerId":"new-container"}\n', stderr="")
-            with patch.object(server, "ROOT", root), patch.object(server.shutil, "which", return_value=sys.executable), \
-                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_devcontainer_command", return_value=["devcontainer"]), \
-                 patch.object(server, "_projects_mount_args", return_value=["--mount", "type=bind,source=/repo/projects,target=/work/projects"]), \
-                 patch.object(server, "_container_has_projects_mount", side_effect=[False, True]) as has_mount, \
-                 patch.object(server, "_run_capture", side_effect=[inspect, up]) as run:
-                self.assertEqual(server._ensure_container(), [sys.executable, "exec", "new-container"])
-            wait.assert_called_once_with(sys.executable)
-            self.assertEqual(has_mount.call_count, 2)
-            self.assertEqual(run.call_count, 2)
-            up_args = run.call_args_list[1].args[0]
-            self.assertIn("up", up_args)
-            self.assertIn("--mount", up_args)
-            self.assertEqual((root / ".mcp-container-id").read_text(encoding="ascii"), "new-container")
-
-    def test_new_container_up_keeps_projects_mount(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            result = types.SimpleNamespace(returncode=0, stdout='{"containerId":"new-container"}\n', stderr="")
-            with patch.object(server, "ROOT", root), patch.object(server.shutil, "which", return_value=sys.executable), \
-                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_devcontainer_command", return_value=["devcontainer"]), \
-                 patch.object(server, "_projects_mount_args", return_value=["--mount", "type=bind,source=/repo/projects,target=/work/projects"]), \
-                 patch.object(server, "_container_has_projects_mount", return_value=True), \
+                 patch.object(server, "_wait_for_docker_engine") as wait, patch.object(server, "_container_mount_args", return_value=["--mount", "type=bind,source=/repo,target=/work"]), \
                  patch.object(server, "_run_capture", return_value=result) as run:
-                self.assertEqual(server._ensure_container(), [sys.executable, "exec", "new-container"])
+                self.assertEqual(server._ensure_container(), [sys.executable, "run", "--rm", "--mount", "type=bind,source=/repo,target=/work", "--workdir", "/work", "md-slide-tool:local"])
             wait.assert_called_once_with(sys.executable)
             args = run.call_args.args[0]
-            self.assertIn("--mount", args)
-            self.assertIn("type=bind,source=/repo/projects,target=/work/projects", args)
+            self.assertEqual(args[1:4], ["build", "--tag", "md-slide-tool:local"])
+            self.assertIn(str(root / "Dockerfile"), args)
 
     def test_deck_slots_lists_coordinate_and_card_placeholders(self):
         with tempfile.TemporaryDirectory() as directory:

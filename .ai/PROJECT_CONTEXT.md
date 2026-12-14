@@ -132,7 +132,7 @@ CI smoke test は CLI help、template listing、npm package contents を確認�
 - HTML template は残した。現行 template QMD は `style.css` を参照するが、同梱されていない。既存 HTML project の利用状況・修正方針は未確認のため、今回その template は変更していない。
 - M1 PowerPoint open, M2 stable ID / image assets layout, and M3 managed PPTX import are implemented on their milestone branches.
 
-## M1実装状況
+## M1実装状況（当時のDev Container統合。現行の手動利用経路ではない）
 
 - M0で削除した Preview / PDF.js / Preview専用LibreOffice は復活させない。
 - M1 extension はworkspace build packageとlocal UI packageの2つ。build packageはDev Container内で既存 `slidegen render` を実行し、UI packageだけがhost上で `vscode.Uri.file` / `vscode.env.openExternal` を呼ぶ。
@@ -152,7 +152,7 @@ CI smoke test は CLI help、template listing、npm package contents を確認�
 - VS Code GUI、Dev Container GUI、PowerPoint 実機は未確認。
 
 
-## M1開始時点の標準実行環境
+## M1開始時点の標準実行環境（当時）
 
 ユーザーの標準操作は以下。
 
@@ -166,6 +166,10 @@ Windows
 ```
 
 M1ではこの経路を第一検証対象にする。
+
+## 現在の Windows 手動利用経路
+
+M1当時のDev Container前提は履歴であり、通常利用ではリポジトリをVS Codeのローカルフォルダとして開く。テンプレート作成とQMD手動buildはホスト側のVS Code taskから開始し、render処理だけをDockerで実行する。生成PPTXはホスト側のPowerPointで開く。Ctrl+Sは保存のみで、buildは自動実行しない。手順はREADMEと`.ai/LOCAL_WINDOWS_WORKFLOW.md`を参照する。
 
 Remote/Dev Containerで外部アプリを開く場合、Workspace Extensionからhostアプリを直接spawnする設計を避ける。VS Code公式ドキュメントでは、ローカルアプリを開く用途に `vscode.env.openExternal` を推奨し、local resourceが必要な処理にはUI extensionを使える。
 
