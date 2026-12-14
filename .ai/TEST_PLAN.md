@@ -3,6 +3,7 @@
 ## Distribution Setup
 
 - CLI: `slidegen template --help`, `slidegen template new --help`; create a template with a safe test id; assert copied files, valid four-slide PPTX, and MCP discovery; repeat the same id and assert a nonzero exit without modifying files; reject traversal / invalid ids.
+- VS Code task: run `Slidegen Template New` with a new test ID; confirm successful creation precedes opening `mcp/templates/<id>/template.pptx` in host PowerPoint. A failed task must not open a file. Direct `slidegen template new <id>` remains create-only. Do not remove existing templates.
 - MCP discovery: test that valid template directories containing `template.pptx` and `style.css` are listed and that missing/invalid directories are ignored; preserve built-in display names and company_blue special behavior.
 - Launcher: run `powershell -NoProfile -File tests/test_launcher.ps1` to parse the launcher and verify matching/non-matching MCP initialize responses. Also use the actual loopback endpoint to verify Docker Desktop is only started when absent, Engine readiness is awaited, an existing md-slide-tool server is reused, unrelated listeners are rejected, and errors/timeouts are visible. Do not add GUI automation dependencies.
 - Docs: verify command names, local MCP URL/transport, dependencies, manual launch steps, AI-client tool refresh, and troubleshooting match implementation; ensure no credential values are included.

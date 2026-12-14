@@ -2,9 +2,12 @@ import * as vscode from 'vscode';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { buildPptxForHost } from './hostBridge.js';
+import { buildPptxForHost, mapContainerPathToHostPath } from './hostBridge.js';
+import { createTemplateTask, getCreatedTemplateId } from './templateTask.js';
 
 const BUILD_COMMAND = 'mdSlideTool.buildRemotePptx';
+const MAP_FILE_COMMAND = 'mdSlideTool.mapWorkspaceFileToHostPath';
+const OPEN_TEMPLATE_COMMAND = 'mdSlideTool.openTemplateInPowerPoint';
 
 function runRender(qmdPath, workspacePath) {
   return new Promise((resolve, reject) => {
@@ -22,6 +25,43 @@ function runRender(qmdPath, workspacePath) {
 export function activate(context) {
   const output = vscode.window.createOutputChannel('md-slide-tool PowerPoint Build');
   context.subscriptions.push(output);
+  context.subscriptions.push(vscode.commands.registerCommand(MAP_FILE_COMMAND, async (uriString) => {
+    if (typeof uriString !== 'string') throw new Error('A workspace file URI is required.');
+    const uri = vscode.Uri.parse(uriString);
+    const workspace = vscode.workspace.getWorkspaceFolder(uri);
+    if (!workspace || path.posix.extname(uri.path).toLowerCase() !== '.pptx') {
+      throw new Error('Select a PPTX file inside the workspace.');
+    }
+    const filePath = path.posix.resolve(uri.path);
+    const workspacePath = path.posix.resolve(workspace.uri.fsPath);
+    const relativePath = path.posix.relative(workspacePath, filePath);
+    if (relativePath === '..' || relativePath.startsWith('../') || path.posix.isAbsolute(relativePath)) {
+      throw new Error('The PPTX file is outside the workspace.');
+    }
+    await fs.access(filePath);
+    return { hostPath: mapContainerPathToHostPath(filePath, workspacePath, process.env.MD_SLIDE_TOOL_HOST_WORKSPACE) };
+  }));
+  context.subscriptions.push(vscode.tasks.registerTaskProvider('mdSlideToolTemplate', {
+    provideTasks: () => [],
+    resolveTask: (task) => task.scope && typeof task.scope !== 'number'
+      ? createTemplateTask(vscode, task.scope, task.definition.templateId)
+      : undefined,
+  }));
+  context.subscriptions.push(vscode.tasks.onDidEndTaskProcess(async (event) => {
+    const { task } = event.execution;
+    const templateId = getCreatedTemplateId(event);
+    if (!templateId) return;
+    const folder = task.scope;
+    if (!folder || typeof folder === 'number') return;
+    const templateUri = vscode.Uri.joinPath(folder.uri, 'mcp', 'templates', templateId, 'template.pptx');
+    try {
+      await fs.access(templateUri.fsPath);
+      await vscode.commands.executeCommand(OPEN_TEMPLATE_COMMAND, templateUri.toString());
+    } catch (error) {
+      output.appendLine(`Template created, but PowerPoint could not be opened: ${error?.message ?? error}`);
+      vscode.window.showWarningMessage(`Template created, but PowerPoint could not be opened: ${templateUri.fsPath}`);
+    }
+  }));
   context.subscriptions.push(vscode.commands.registerCommand(BUILD_COMMAND, async (qmdUriString) => {
     if (typeof qmdUriString !== 'string') throw new Error('The UI extension did not provide a QMD URI.');
     const qmdUri = vscode.Uri.parse(qmdUriString);

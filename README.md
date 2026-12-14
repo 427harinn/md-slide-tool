@@ -43,6 +43,8 @@ npm run start -- template new product_blue
 
 This creates `mcp/templates/product_blue/template.pptx` and `mcp/templates/product_blue/style.css`. Edit the sample slides and their colors as the starting point for a new design. Complete folders appear automatically in the MCP `templates_list` tool; refresh the AI client's MCP connection and ask it to list templates again.
 
+In VS Code, run **Tasks: Run Task → Slidegen Template New** to create a template and open its `template.pptx` in the host PowerPoint. The direct `slidegen template new <id>` CLI command keeps its existing create-only behavior.
+
 Quarto ベースの Markdown / スライド / ドキュメントプロジェクトを、テンプレートから生成するためのツールです。
 
 主な入口は `slidegen` CLI です。現在の実装では、テンプレートから `projects/` 配下に Quarto プロジェクトを作成し、PPTX 向け QMD をレンダリングするための補助コマンドを提供しています。
