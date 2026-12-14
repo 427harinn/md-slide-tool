@@ -25,6 +25,13 @@ md-slide-tool's MCP server runs on this computer and asks Docker Desktop to rend
 4. Open the cloned repository as a **local folder** in VS Code (`File → Open Folder`). Do not use **Reopen in Container**. The QMD editor, VS Code tasks, and generated files stay on Windows; Docker runs the rendering tools in the background.
 5. Ask the AI to call `templates_list` and `template_info` before creating a deck. If you create or add a template while the AI is open, refresh/reconnect MCP and ask it to list tools/templates again so its available context is current.
 
+#### AI deck creation workflow
+
+- Create and render decks from QMD with `deck_render`; do not generate a separate PPTX directly.
+- If the first call creates only a starter deck or placeholder slide, write the complete slide content with `deck_update`. This saves the QMD and renders the updated deck.
+- Before reporting completion, read the saved QMD with `deck_get_qmd` (or an equivalent read tool) and confirm that the intended slides are present. Do not report completion while only a placeholder slide remains.
+- After changing MCP tool descriptions, refresh or reconnect the MCP connection and retrieve the tool list again so the AI reads the updated descriptions.
+
 Common first-run issues:
 
 - **Docker Engine timeout:** open Docker Desktop and wait until it reports that the engine is running, then click the launcher again. If the message mentions access denied, run Docker Desktop under the same Windows account and check that the account can use Docker.

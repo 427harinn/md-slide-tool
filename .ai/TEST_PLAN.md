@@ -1,5 +1,11 @@
 # TEST_PLAN
 
+## MCP deck content completion guard (2026-12-14)
+
+- Run focused `tests.test_mcp_server` assertions for the `deck_render` / `deck_update` tool descriptions and the successful new-deck response. Confirm the response preserves its original summary and adds the completion guidance.
+- Run `python -m py_compile mcp/server.py`, `git diff --check`, and the focused MCP server test module.
+- **Execution record (2026-12-14):** `tests.test_mcp_server` ran 52 tests: 52 passed, 2 skipped by existing environment-dependent conditions. `py_compile`, `git diff --check`, and independent Test / Review / Architecture gates PASS.
+
 ## Distribution Setup
 
 - CLI: `slidegen template --help`, `slidegen template new --help`; create a template with a safe test id; assert copied files, valid four-slide PPTX, and MCP discovery; repeat the same id and assert a nonzero exit without modifying files; reject traversal / invalid ids.

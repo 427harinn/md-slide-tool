@@ -1,5 +1,16 @@
 # ACCEPTANCE_CRITERIA
 
+## MCP deck content completion guard (2026-12-14)
+
+- **AC-DECK-01:** MCP descriptions for `deck_render` and `deck_update` require QMD-backed content creation/update, prohibit a separate PPTX, require saved-QMD verification before reporting completion, and prohibit completion with placeholder-only content. Existing tool names and arguments remain unchanged.
+- **AC-DECK-02:** A successful new-deck `deck_render` response tells the AI to fill a starter deck with `deck_update`, verify saved content with `deck_get_qmd`, and not finish while placeholders remain.
+- **AC-DECK-03:** README and AGENTS.md document the same creation workflow; README instructs users to refresh/reconnect MCP and retrieve the tool list after a description change.
+
+### Execution record (2026-12-14)
+
+- AC-DECK-01?03: PASS. MCP descriptions and successful creation response include the QMD workflow; README and AGENTS.md give matching instructions. Existing tool names and arguments are unchanged.
+- Independent Test / Review / Architecture gates: PASS. Focused server tests, Python compile, and diff check: PASS.
+
 ## Distribution Setup (2026-12-12)
 
 - **DS-01:** A Windows user can intentionally click one launcher file to start Docker Desktop when needed, wait for Docker Engine, start the repository's MCP server once, and see clear progress, already-running, success, and failure states. The launcher does not auto-run at login or repository open.
