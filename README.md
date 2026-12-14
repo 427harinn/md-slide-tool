@@ -27,10 +27,7 @@ md-slide-tool's MCP server runs on this computer and asks Docker Desktop to rend
 
 #### AI deck creation workflow
 
-- Create and render decks from QMD with `deck_render`; do not generate a separate PPTX directly.
-- If the first call creates only a starter deck or placeholder slide, write the complete slide content with `deck_update`. This saves the QMD and renders the updated deck.
-- Before reporting completion, read the saved QMD with `deck_get_qmd` (or an equivalent read tool) and confirm that the intended slides are present. Do not report completion while only a placeholder slide remains.
-- After changing MCP tool descriptions, refresh or reconnect the MCP connection and retrieve the tool list again so the AI reads the updated descriptions.
+Follow the full [AI deck workflow](docs/AI_DECK_WORKFLOW.md). In short: call `deck_render` once for a new deck with all slide content and `generation_mode='freeform'`; revise that same `deck_id` through `deck_update`, which saves QMD and regenerates. Build designed layouts with `slide-elements` shapes and cards, put `.notes` on every slide, and upload PNGs through `deck_upload_image` before referencing them as image elements. Do not generate a separate PPTX or use computer-use / GUI operations. Before reporting completion, verify saved QMD with `deck_get_qmd`, inspect every `deck_preview` image, and confirm `presenter_notes.complete` is `true`. After changing MCP tool descriptions, refresh or reconnect the connection and retrieve the tool list again.
 
 Common first-run issues:
 

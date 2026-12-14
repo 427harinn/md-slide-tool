@@ -33,12 +33,22 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertIn("placeholder", tool.__doc__)
                 self.assertIn("separate PPTX", tool.__doc__)
         self.assertIn("deck_update", server.deck_render.__doc__)
+        self.assertIn("generation_mode='freeform'", server.deck_render.__doc__)
+        self.assertIn("same deck_id", server.deck_render.__doc__)
+        self.assertIn("slide-elements", server.deck_update.__doc__)
+        self.assertIn(".notes", server.deck_update.__doc__)
+        self.assertIn("deck_upload_image", server.deck_update.__doc__)
+        self.assertIn("computer-use", server.deck_update.__doc__)
+        self.assertIn("presenter_notes.complete=true", server.deck_update.__doc__)
+        self.assertIn("returned `src`", server.deck_upload_image.__doc__)
+        self.assertIn("slide-elements", server.deck_upload_image.__doc__)
+        self.assertIn("presenter notes", server.deck_preview.__doc__)
 
     def test_new_deck_response_requires_content_update_and_qmd_check(self):
         template = Path(__file__).parents[1] / "mcp" / "templates" / "company_blue"
         summary = server.TextContent(
             type="text",
-            text=json.dumps({"deck_id": "a" * 32, "slide_count": 1}),
+            text=json.dumps({"deck_id": "a" * 32, "slide_count": 1, "presenter_notes": {"complete": True}}),
         )
         with tempfile.TemporaryDirectory() as temporary, \
              patch.object(server, "DECKS_ROOT", Path(temporary)), \
@@ -52,6 +62,49 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("deck_get_qmd", guidance)
         self.assertIn("placeholder", guidance)
         self.assertIn("separate PPTX", guidance)
+        self.assertIn("same deck_id", guidance)
+        self.assertIn("generation_mode='freeform'", guidance)
+        self.assertIn("presenter_notes.complete=true", guidance)
+        self.assertIn("computer-use", guidance)
+        self.assertIn("GUI", guidance)
+
+    def test_render_summary_reports_notes_coverage_for_every_slide(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_dir = root / "deck"
+            deck_dir.mkdir()
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text("---\ntitle: Test\n---\n", encoding="utf-8")
+            pptx_path = qmd.with_suffix(".pptx")
+            presentation = Presentation()
+            with_notes = presentation.slides.add_slide(presentation.slide_layouts[6])
+            with_notes.notes_slide.notes_text_frame.text = "Presenter notes"
+            without_notes = presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(pptx_path)
+            preview = root / "slide-0001.png"
+            preview.write_bytes(b"preview")
+            metadata = {"deck_id": "a" * 32}
+
+            with patch.object(server, "_read_deck", return_value=(deck_dir, metadata, qmd)), \
+                 patch.object(server, "_powerpoint_export", return_value=[preview]):
+                result = server._render_deck("a" * 32)
+                without_notes.notes_slide.notes_text_frame.text = "Second slide notes"
+                presentation.save(pptx_path)
+                complete_result = server._render_deck("a" * 32)
+
+        summary = json.loads(result[0].text)
+        self.assertEqual(summary["presenter_notes"], {
+            "slides_with_notes": 1,
+            "slide_count": 2,
+            "complete": False,
+            "slides": [
+                {"slide_number": 1, "has_notes": True},
+                {"slide_number": 2, "has_notes": False},
+            ],
+        })
+        complete_summary = json.loads(complete_result[0].text)
+        self.assertTrue(complete_summary["presenter_notes"]["complete"])
+        self.assertEqual(complete_summary["presenter_notes"]["slides_with_notes"], 2)
 
     def _load_exporter(self):
         pythoncom = types.ModuleType("pythoncom")

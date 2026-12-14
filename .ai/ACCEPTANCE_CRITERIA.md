@@ -1,16 +1,17 @@
 # ACCEPTANCE_CRITERIA
 
-## MCP deck content completion guard (2026-12-14)
+## AI deck authoring workflow (2026-12-14)
 
-- **AC-DECK-01:** MCP descriptions for `deck_render` and `deck_update` require QMD-backed content creation/update, prohibit a separate PPTX, require saved-QMD verification before reporting completion, and prohibit completion with placeholder-only content. Existing tool names and arguments remain unchanged.
-- **AC-DECK-02:** A successful new-deck `deck_render` response tells the AI to fill a starter deck with `deck_update`, verify saved content with `deck_get_qmd`, and not finish while placeholders remain.
-- **AC-DECK-03:** README and AGENTS.md document the same creation workflow; README instructs users to refresh/reconnect MCP and retrieve the tool list after a description change.
+- **AC-DECK-01:** New work calls `deck_render(..., generation_mode='freeform')` once with complete QMD content to create the deck and return its `deck_id`; all later edits use `deck_update` on that same id, which saves QMD and regenerates. Do not create a second deck for the same material or a separate PPTX. Preserve tool names and arguments.
+- **AC-DECK-02:** Designed slides use `slide-elements` shapes/cards instead of ordinary QMD lists/tables. Images are uploaded using `deck_upload_image` and referenced with image elements. Every slide has a `.notes` block.
+- **AC-DECK-03:** Before completion, read saved QMD with `deck_get_qmd`, inspect every slide preview with `deck_preview`, and require `presenter_notes.complete` true. Starter/placeholder-only, incomplete, or note-less decks are not complete.
+- **AC-DECK-04:** README links the full guide; AGENTS.md points to it; guide and MCP descriptions prohibit computer-use/GUI authoring and require a tool-list refresh after description changes. Templates, tool names, and arguments are preserved.
 
 ### Execution record (2026-12-14)
 
-- AC-DECK-01?03: PASS. MCP descriptions and successful creation response include the QMD workflow; README and AGENTS.md give matching instructions. Existing tool names and arguments are unchanged.
-- Independent Test / Review / Architecture gates: PASS. Focused server tests, Python compile, and diff check: PASS.
-
+- AC-DECK-01--04: PASS. MCP descriptions and the successful creation response require the freeform QMD workflow; README links the full guide and AGENTS.md matches it. Tool names, arguments, and templates are unchanged.
+- Independent Test / Review / Architecture gates: PASS. `tests.test_mcp_server` ran 51 tests: 49 passed, 2 existing environment-dependent skips, no failures. Python compile and diff check PASS.
+- Client follow-up: After deployment, reconnect/refresh MCP and retrieve the tool list so clients receive the updated descriptions.
 ## Distribution Setup (2026-12-12)
 
 - **DS-01:** A Windows user can intentionally click one launcher file to start Docker Desktop when needed, wait for Docker Engine, start the repository's MCP server once, and see clear progress, already-running, success, and failure states. The launcher does not auto-run at login or repository open.

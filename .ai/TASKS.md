@@ -1,15 +1,15 @@
 # TASKS
 
-## MCP deck content completion guard (2026-12-14)
+## AI deck authoring workflow (2026-12-14)
 
-- **State:** Implemented and locally verified in `codex/mcp-deck-workflow`.
-- **Scope:** Make MCP descriptions and new-deck responses direct AI to save complete slide content through QMD tools, render it, and verify the saved QMD before completion. Document this workflow for repository-reading AI in README and AGENTS.md.
-- **Boundary:** Preserve existing MCP tool names and arguments, templates, direct render behavior, and DOCX. Do not create or commit generated PPTX decks or secrets.
-- **Acceptance:** MCP descriptions and the successful `deck_render` response provide the workflow; docs prohibit placeholder-only completion and explain tool-list refresh after description changes. See `.ai/ACCEPTANCE_CRITERIA.md`.
-- **Verification:** Focused `tests.test_mcp_server` checks for instructions in MCP descriptions and response; Python compile and `git diff --check`.
-- **Verified:** `tests.test_mcp_server` 52/52 passed with 2 existing environment-dependent skips; `py_compile`, `git diff --check`, independent Test / Review / Architecture gates PASS.
-- **Unmet:** None for this task.
-- **Next:** Review the pull request and retrieve the MCP tool list after deploying the updated server.
+- **State:** Implementation and independent verification complete; PR pending.
+- **Scope:** Establish one QMD-backed MCP workflow for freeform deck design, same-deck revisions, all-slide presenter notes, uploaded images, and API-only preview/verification. Put the full instructions in `docs/AI_DECK_WORKFLOW.md`, link from README, keep AGENTS.md aligned, and put key constraints in tool descriptions and successful render guidance.
+- **Boundary:** Preserve existing MCP tool names and arguments, templates, standard `slidegen render`, and DOCX. Do not create or commit generated PPTX decks or secrets. New decks use `deck_render` once with complete content and `generation_mode='freeform'` to obtain `deck_id`; all revisions use `deck_update` on that id, which saves and renders.
+- **Acceptance / test plan:** AC-DECK-01–04 and the matching section in `.ai/TEST_PLAN.md`.
+- **Verification:** Focused `tests.test_mcp_server` assertions cover descriptions, successful response guidance, and PPTX notes-coverage metadata; also run Python compile and `git diff --check`.
+- **Verified:** `tests.test_mcp_server`: 51 tests, 0 failures, 2 existing environment-dependent skips. `python -m py_compile mcp/server.py` and `git diff --check` PASS. Independent Test, Review, and Architecture gates PASS.
+- **Unmet:** After this source change is merged and the MCP server is refreshed/restarted, the consuming client must reconnect and retrieve the tool list. This refresh requirement is documented in README and the full guide.
+- **Next:** Review and merge the PR; then refresh/reconnect the consuming MCP client and retrieve the updated tool list.
 ## Local Windows VS Code workflow (2026-12-14)
 
 - **State:** Implementation and focused checks complete; Windows task-list and template-launch gates remain HUMAN_REQUIRED.

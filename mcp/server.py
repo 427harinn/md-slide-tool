@@ -287,7 +287,7 @@ def _read_deck(deck_id: str) -> tuple[Path, dict[str, Any], Path]:
 
 @mcp.tool()
 def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> dict[str, str]:
-    """Save a validated PNG under images/. `path` is storage-relative; `src` is ready for slide-elements (relative to images/)."""
+    """Upload a PNG for the deck, then use returned `src` in a freeform slide-elements image element."""
     from PIL import Image, UnidentifiedImageError
 
     _deck, _metadata, _qmd = _read_deck(deck_id)
@@ -677,9 +677,24 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         raise DeckError(f"Rendered PowerPoint is missing: {deck_id}")
     images = _powerpoint_export(deck_dir, pptx_path)
     warnings = metadata.pop("last_warnings", [])
+    presentation = Presentation(str(pptx_path))
+    notes_by_slide = []
+    for index, slide in enumerate(presentation.slides, start=1):
+        try:
+            notes = slide.notes_slide.notes_text_frame.text.strip()
+        except (AttributeError, ValueError):
+            notes = ""
+        notes_by_slide.append({"slide_number": index, "has_notes": bool(notes)})
+    slides_with_notes = sum(item["has_notes"] for item in notes_by_slide)
     summary = {
         "deck_id": deck_id,
         "slide_count": len(images),
+        "presenter_notes": {
+            "slides_with_notes": slides_with_notes,
+            "slide_count": len(presentation.slides),
+            "complete": bool(presentation.slides) and slides_with_notes == len(presentation.slides),
+            "slides": notes_by_slide,
+        },
         "warnings": warnings,
         "images": [p.name for p in images],
     }
@@ -1014,13 +1029,13 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy") -> list[TextContent | ImageContent]:
-    """Create and render a deck from QMD body text; this creates the deck, not a license to build a separate PPTX.
+    """Create the one new deck from complete QMD content; pass generation_mode='freeform'.
 
-    Put the complete slide content in qmd_body. If this call only creates a starter or placeholder deck, continue
-    with deck_update to write the complete slides into its QMD (deck_update also renders the updated QMD). Before
-    reporting completion, call deck_get_qmd or another read tool and verify the full slide content is saved. Never
-    report completion while the QMD still contains only a placeholder slide. Do not create or attach a separate PPTX.
-    Use generation_mode='freeform' only when the QMD explicitly opts into freeform format.
+    This creates one deck_id. For every later content or design revision, call deck_update with that same deck_id;
+    deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
+    Use slide-elements shapes/cards for designed layouts and .notes on every slide. After rendering, inspect all
+    returned slide preview images, call deck_get_qmd, and require presenter_notes.complete=true before completion.
+    Never report completion for starter or placeholder-only content. Do not use computer-use or GUI operations.
     """
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1043,10 +1058,12 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
             result.append(TextContent(
                 type="text",
                 text=(
-                    "Before reporting completion, call deck_get_qmd and verify the intended slide content is saved. "
-                    "If the QMD contains only starter, placeholder, or incomplete slides, call deck_update with the "
-                    "complete slide content; it saves the QMD and renders the updated deck. Do not report completion "
-                    "while placeholder content remains, and do not create or attach a separate PPTX."
+                    "Use the same deck_id for all revisions: call deck_update to write complete content and regenerate; "
+                    "do not create another deck for the same material. Use generation_mode='freeform' and freeform "
+                    "slide-elements shapes/cards, and "
+                    "put a .notes block on every slide. Before completion, call deck_get_qmd, inspect every returned "
+                    "preview image, and require presenter_notes.complete=true. If notes are missing or content is "
+                    "incomplete, including placeholder-only slides, update this deck_id and check again. Do not use GUI/computer-use or create a separate PPTX."
                 ),
             ))
     return result
@@ -1054,12 +1071,14 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None) -> list[TextContent | ImageContent]:
-    """Save the complete slide content to QMD and regenerate the deck; never create a separate PPTX.
+    """Write revised QMD to this deck_id and regenerate it; keep using the same deck for the same material.
 
-    Use this after deck_render when the QMD has only a starter or placeholder slide. Before reporting completion,
-    call deck_get_qmd or another read tool and verify the intended slide content is saved. Do not report completion
-    while only placeholder content remains. This replaces the QMD body and removes images filled into PPTX slots;
-    the existing generation mode is preserved unless explicitly changed.
+    Use generation_mode='freeform'. Design slides with slide-elements shapes/cards and include a .notes block on
+    every slide. Upload images with deck_upload_image, then reference its returned src in an image slide-element.
+    This replaces the QMD body and removes images filled into PPTX slots; the existing generation mode is preserved
+    unless explicitly changed. Before completion, call deck_get_qmd, inspect every returned preview image, and require
+    presenter_notes.complete=true. Do not report completion while placeholder content remains. Do not use computer-use/GUI
+    or generate a separate PPTX.
     """
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
@@ -1145,7 +1164,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
-    """Export images from an existing deck's current PPTX without rendering."""
+    """Preview every rendered slide and report whether every slide in the PPTX contains presenter notes."""
     return _render_deck(deck_id)
 
 
