@@ -1029,7 +1029,12 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy") -> list[TextContent | ImageContent]:
-    """Create the one new deck from complete QMD content; pass generation_mode='freeform'.
+    """Create one deck from complete QMD content; pass generation_mode='freeform'.
+
+    If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
+    placement without asking for design requirements. Make reasonable choices from the source material and template,
+    but never invent facts. Decide each slide's subject, composition, and key elements before production, and state
+    which attributes (such as color, type, spacing, shapes, or placement) are borrowed from samples or templates.
 
     This creates one deck_id. For every later content or design revision, call deck_update with that same deck_id;
     deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
@@ -1073,8 +1078,11 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None) -> list[TextContent | ImageContent]:
     """Write revised QMD to this deck_id and regenerate it; keep using the same deck for the same material.
 
-    Use generation_mode='freeform'. Design slides with slide-elements shapes/cards and include a .notes block on
-    every slide. Upload images with deck_upload_image, then reference its returned src in an image slide-element.
+    If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
+    placement without asking for design requirements; use reasonable choices and do not invent facts. Decide each
+    slide's subject, composition, and key elements before production, and state which attributes are borrowed from
+    samples or templates. Use generation_mode='freeform', design with slide-elements, and include .notes on every slide.
+    Upload images with deck_upload_image, then reference its returned src in an image slide-element.
     This replaces the QMD body and removes images filled into PPTX slots; the existing generation mode is preserved
     unless explicitly changed. Before completion, call deck_get_qmd, inspect every returned preview image, and require
     presenter_notes.complete=true. Do not report completion while placeholder content remains. Do not use computer-use/GUI
