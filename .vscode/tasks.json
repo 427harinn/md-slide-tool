@@ -8,6 +8,12 @@
             "problemMatcher": []
         },
         {
+            "label": "Slidegen Template New",
+            "type": "shell",
+            "command": "slidegen template new ${input:templateId}",
+            "problemMatcher": []
+        },
+        {
             "label": "Quarto Build",
             "type": "shell",
             "command": "bash scripts/render-current.sh \"${file}\"",
@@ -20,6 +26,11 @@
             "type": "promptString",
             "description": "プロジェクト名を入力",
             "default": "sample"
+        },
+        {
+            "id": "templateId",
+            "type": "promptString",
+            "description": "テンプレートIDを入力"
         },
         {
             "id": "projectType",
