@@ -9,8 +9,17 @@
         },
         {
             "label": "Slidegen Template New",
-            "type": "mdSlideToolTemplate",
-            "templateId": "${input:templateId}",
+            "type": "shell",
+            "command": "powershell.exe",
+            "args": [
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "${workspaceFolder}/scripts/new-template-open.ps1",
+                "${input:templateId}"
+            ],
             "problemMatcher": []
         },
         {

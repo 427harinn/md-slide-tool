@@ -1,5 +1,12 @@
 # TASKS
 
+## Slidegen Template New task distribution fix (2026-12-14)
+
+- **Scope:** Replace the extension-contributed `mdSlideToolTemplate` task with a built-in VS Code shell task that runs the existing `slidegen template new <id>` command and opens the created `template.pptx` in Windows PowerPoint after successful creation.
+- **Acceptance:** DS-06 in `.ai/ACCEPTANCE_CRITERIA.md`.
+- **Verification:** Distribution Setup task checks in `.ai/TEST_PLAN.md`, including task discoverability, successful creation/open, and duplicate-ID failure without overwrite or open. Preserve existing templates and direct CLI behavior.
+- **Status:** Implementation and focused automated checks pass: Python template tests 5/5, VS Code extension tests 22/22, PowerShell parser, CLI help, duplicate-ID rejection with unchanged PPTX hash, and `git diff --check`. Full `npm test` remains blocked by a NUL byte in the unchanged base file `tests/test_m7_generate.py`. Actual Run Task picker visibility and PowerPoint opening remain HUMAN_REQUIRED because computer-use denied VS Code control and the shell process has no interactive desktop session. This helper is for a local Windows workspace; it does not run in the Dev Container.
+
 ## Distribution setup slice (2026-12-12)
 
 - **State:** Draft PR #63 is open from `codex/distribution-launcher`; full `npm test` is blocked by unchanged base test-file NUL bytes described below.

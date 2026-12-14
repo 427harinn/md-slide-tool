@@ -1,4 +1,5 @@
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -35,6 +36,22 @@ class TemplateNewCommandTests(unittest.TestCase):
             capture_output=True,
             check=False,
         )
+
+    def test_vscode_task_uses_builtin_shell_and_existing_cli(self):
+        tasks = json.loads((ROOT / ".vscode" / "tasks.json").read_text(encoding="utf-8"))
+        task = next(task for task in tasks["tasks"] if task["label"] == "Slidegen Template New")
+
+        self.assertEqual(task["type"], "shell")
+        self.assertNotEqual(task["type"], "mdSlideToolTemplate")
+        self.assertEqual(task["command"], "powershell.exe")
+        self.assertTrue(any("scripts/new-template-open.ps1" in argument for argument in task["args"]))
+        self.assertEqual(task["args"][-1], "${input:templateId}")
+
+        helper = (ROOT / "scripts" / "new-template-open.ps1").read_text(encoding="utf-8")
+        self.assertIn('"template" "new" $TemplateId', helper)
+        self.assertIn("if ($CliExitCode -ne 0)", helper)
+        self.assertIn('if (-not (Test-Path -LiteralPath $PptxPath -PathType Leaf))', helper)
+        self.assertIn("Start-Process -FilePath $PowerPointPath", helper)
 
     def test_sample_deck_is_a_four_slide_material_reference(self):
         source = Presentation(str(SAMPLE_ROOT / "template.pptx"))
