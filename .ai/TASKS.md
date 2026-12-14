@@ -9,7 +9,7 @@
 - **Verification:** Built-in Run Task visibility; template creation and PowerPoint opening; QMD Docker render and PowerPoint opening; focused MCP tests; README / task consistency; full available checks and `git diff --check`. Mark unavailable host GUI or Docker checks HUMAN_REQUIRED.
 - **Verified:** Template/task tests 6/6 PASS; MCP server tests in Docker 48/48 PASS; PowerShell 5.1 parser, Python compile, task JSON parse, and `git diff --check` PASS. A temporary QMD under a Japanese/space-containing path rendered in Docker and opened as a PowerPoint window. A failed HTML-only fixture did not open PowerPoint.
 - **Unmet:** VS Code was not running, so Run Task list visibility and the template task's real PowerPoint launch are unverified. The generated test deck remains open in PowerPoint and its locked temporary folder could not be removed. Full `npm test` is blocked by the unchanged base `tests/test_m7_generate.py` NUL bytes before it reaches the extension suite; the extension suite was run separately and passed.
-- **Next:** Close the temporary PowerPoint deck, remove `projects/local workflow検証/`, rerun full available checks / extension tests, then push and open a PR against the PR #67 branch. Keep PR #68 separate and preserve its README instructions during eventual rebase/merge conflict resolution.
+- **Next:** Close the temporary PowerPoint deck and remove `projects/local workflow検証/`; verify Run Task visibility and the template task on Windows. Draft PR #69 is open against PR #67's branch. Keep PR #68 separate and preserve its README instructions during eventual rebase/merge conflict resolution.
 
 ## Slidegen Template New task distribution fix (2026-12-14)
 
