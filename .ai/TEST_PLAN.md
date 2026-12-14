@@ -1,10 +1,13 @@
 # TEST_PLAN
 
-## MCP deck content completion guard (2026-12-14)
+## AI deck authoring workflow (2026-12-14)
 
-- Run focused `tests.test_mcp_server` assertions for the `deck_render` / `deck_update` tool descriptions and the successful new-deck response. Confirm the response preserves its original summary and adds the completion guidance.
-- Run `python -m py_compile mcp/server.py`, `git diff --check`, and the focused MCP server test module.
-- **Execution record (2026-12-14):** `tests.test_mcp_server` ran 52 tests: 52 passed, 2 skipped by existing environment-dependent conditions. `py_compile`, `git diff --check`, and independent Test / Review / Architecture gates PASS.
+- Assert the `deck_render`, `deck_update`, `deck_upload_image`, and `deck_preview` descriptions contain the required single-deck freeform route, image element flow, notes coverage check, and no-GUI rule.
+- Assert a successful new-deck response tells the AI to preserve `deck_id`, update QMD through `deck_update`, inspect `deck_get_qmd` and all previews, and require complete presenter notes.
+- Create a synthetic PPTX with one noted and one unnoted slide and verify the rendered response reports each slide and `presenter_notes.complete=false`; verify complete notes report true.
+- Review `docs/AI_DECK_WORKFLOW.md`, README, and AGENTS.md for consistent required steps and tool refresh guidance. Confirm tool names, argument lists, and templates are unchanged.
+- Run focused `tests.test_mcp_server`, `python -m py_compile mcp/server.py`, and `git diff --check`.
+- **Execution record (2026-12-14):** `tests.test_mcp_server` ran 51 tests: 49 passed and 2 existing environment-dependent skips, with no failures. `python -m py_compile mcp/server.py` and `git diff --check` PASS. Test / Review / Architecture gates PASS. The MCP client tool-list refresh remains a post-deployment operational step.
 
 ## Distribution Setup
 

@@ -46,11 +46,12 @@
 
 ## MCP でのデッキ制作手順
 
-- PPTXを直接生成して添付せず、MCP の `deck_render` で QMD からデッキを作成し、内容の追加・修正は `deck_update` で QMD に書き込んで再生成する。
-- `deck_render` が仮スライドや器だけを作った場合は、そこで作業を終えず `deck_update` に全スライドの内容を渡す。
-- 完了報告の前に `deck_get_qmd` などで保存された QMD を読み、意図したスライド内容が入っていることを確認する。
-- QMD が仮スライドのままなら完了報告をしない。
-- MCP tool description を変更した後は、利用側で MCP 接続を更新し、ツール一覧を取り直すよう案内する。
+- 詳細は [`docs/AI_DECK_WORKFLOW.md`](docs/AI_DECK_WORKFLOW.md) に従う。MCP API・プログラム経由だけで制作し、computer-use / GUIでPowerPointを直接操作しない。
+- 新規デッキ作成時だけ `deck_render` を使い、全内容を含むQMDを `generation_mode='freeform'` で作成して `deck_id` を得る。同じ資料の更新は同じ `deck_id` に `deck_update` でQMDを書き込み、再生成する。修正のたびに別デッキを作らない。
+- デザインする資料に通常QMDの箇条書き・表形式を使わない。`slide-elements` の図形、カード、画像要素で自由配置する。各スライドに `.notes` を書く。
+- 画像は `deck_upload_image` でアップロードし、返された `src` を `slide-elements` のimage要素で参照する。
+- 完了報告の前に `deck_get_qmd` と `deck_preview` で保存内容と全ページの見た目を確認する。生成結果の `presenter_notes.complete` が `true` であることも確認する。器・仮スライド、ノート欠落、未確認プレビューが残る場合は完了としない。
+- MCP tool description を変更した後は、利用側でMCP接続を更新または再接続し、ツール一覧を取り直すよう案内する。
 
 ## レビュー時に特に確認すること
 

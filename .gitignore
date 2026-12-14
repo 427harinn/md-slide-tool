@@ -155,3 +155,5 @@ __pycache__/
 /projects/mcp-*/
 /.mcp-container-id
 /.venv-mcp/
+
+!docs/AI_DECK_WORKFLOW.md
