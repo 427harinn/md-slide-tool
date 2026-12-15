@@ -1,5 +1,13 @@
 # TEST_PLAN
 
+## Freeform generation follow-up (2026-12-15)
+
+- Inspect `deck_upload_image`'s returned `src`, then test that exact value through QMD parsing and PPTX embedding. Also test a bare filename in `images/`, and missing/unembeddable paths; each failed embed must emit a warning.
+- Generate and reopen a freeform PPTX containing `type: arrow`; assert it is a block-arrow shape with nontrivial shaft/head geometry and verify the documented schema.
+- MCP tests assert successful `deck_render` and `deck_update` responses expose the exact QMD and PPTX paths, and their descriptions explain image `src`, arrow use, and direct saved-folder PPTX access.
+- Run focused freeform generator/MCP tests, Python compile, relevant legacy-render/DOCX regressions, and `git diff --check`. Render a representative real deck containing an uploaded image and block arrow and inspect its preview; if the connected MCP or visual environment is unavailable, record the precise HUMAN_REQUIRED gate.
+- **Execution record (2026-12-15):** In an isolated writable test copy populated with Git HEAD Waves Blue / Company Blue template assets (the user's working-tree deletions were preserved), focused `tests.test_freeform_pptx` and MCP description, render/update path, notes summary, and image-upload tests ran 30/30 PASS. Legacy QMD preparation and M2 stable asset regression tests ran 5/5 PASS. `py_compile` and `git diff --check` PASS. A broader run of both full modules ran 77 tests: 76 passed and the existing `test_deck_render_creates_first_m3_assets_with_document_uuid` failed because it produced zero assets files; the identical failure reproduced with Git HEAD `mcp/server.py` and baseline test source, so it is not caused by this diff. The connected `templates_list` / preview MCP endpoint returned HTTP 429, preventing the requested end-to-end visual check. HUMAN_REQUIRED: retry the real-deck image + block-arrow preview after the MCP connection is available.
+
 ## AI deck authoring workflow (2026-12-14)
 
 - Assert the `deck_render`, `deck_update`, `deck_upload_image`, and `deck_preview` descriptions contain the required single-deck freeform route, image element flow, notes coverage check, and no-GUI rule.

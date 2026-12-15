@@ -1,5 +1,17 @@
 # TASKS
 
+## Freeform MCP image, arrow, and output path correction (2026-12-15)
+
+- **State:** Implementation and focused automated verification complete; real-deck preview remains HUMAN_REQUIRED.
+- **Scope:** Correct image `src` resolution and warning behavior, render freeform arrows as block arrows, return QMD/PPTX saved paths from `deck_render` and `deck_update`, and constrain client instructions in MCP descriptions and `docs/AI_DECK_WORKFLOW.md`.
+- **Boundary:** Preserve tool names/arguments, legacy `slidegen render`, DOCX, templates, and managed import behavior. Add no PDF retrieval tool; PDF retrieval stays undecided. Do not encode user-specific preferences. Preserve unrelated existing worktree changes.
+- **Acceptance:** `.ai/FREEFORM_FOLLOWUP_CRITERIA.md`.
+- **Verification:** Focused image/arrow/MCP tests, a rendered representative deck with image and arrow visual confirmation, legacy and DOCX regression checks, Python compile, and `git diff --check`. Record any unavailable environment gates.
+- **Delivery:** Create a branch and commit, then open a PR without merging.
+- **Verified:** Focused freeform/MCP selection 30/30 passed in the Docker image using an isolated copy with Git HEAD templates; Python compile and `git diff --check` passed. 76/77 tests passed in the broader 2-module run. The single M3 asset-generation failure reproduces unchanged against Git HEAD code.
+- **Unmet:** Connected MCP preview returned HTTP 429, so no real-deck visual preview could be inspected. Host Python lacks PyYAML/FastMCP; tests therefore ran in Docker. Existing worktree template deletions were preserved.
+- **Next:** Open a Draft PR. After MCP reconnects, create one test deck via `deck_render`, upload a PNG, `deck_update` with its returned `src` and a block arrow, then inspect every `deck_preview` image. MCP descriptions changed; consumers must refresh/reconnect and retrieve the tool list.
+
 ## AI deck authoring workflow (2026-12-14)
 
 - **State:** Implementation and independent verification complete; PR pending.
