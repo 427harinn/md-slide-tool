@@ -35,8 +35,12 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
         self.assertIn("Priority of instructions", result["content"])
         self.assertIn("Composition examples", result["content"])
-        self.assertIn("add divider bars or accent shapes", result["content"])
-        self.assertIn("angular, unoutlined accents", result["content"])
+        self.assertIn("Follow the template's specified shapes, colors, and accents first", result["content"])
+        self.assertIn("an angular, unoutlined shape", result["content"])
+        self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", result["content"])
+        self.assertIn("Decide what to show to explain the point before deciding what to write", result["content"])
+        self.assertIn("short noun phrase", result["content"])
+        self.assertIn("detailed reasons, sources, and calculation conditions", result["content"])
         self.assertIn("never cover master logos or notices", result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
@@ -58,10 +62,15 @@ class McpServerUnitTests(unittest.TestCase):
         for tool in (server.deck_render, server.deck_update):
             description = " ".join(tool.__doc__.split())
             self.assertIn("purpose, audience, and flow", description)
+            self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", description)
+            self.assertIn("Follow template-specified accents first", description)
+            self.assertIn("Put detailed reasons, sources, and calculation", description)
             self.assertIn("binding", description)
             self.assertIn("supplied production instructions take precedence", description)
             self.assertIn("Japanese word breaks", description)
             self.assertIn("aspect ratio", description)
+            self.assertIn("this implementation default is not a design preference", description)
+            self.assertIn("template, and requester preference", description)
             self.assertIn("reconnect or refresh", description)
             self.assertIn("retrieve the tool list again", description)
         self.assertIn("current state and remaining work", " ".join(server.deck_update.__doc__.split()))
@@ -277,22 +286,22 @@ class McpServerUnitTests(unittest.TestCase):
                     "role": "basic_card_form",
                 },
                 "supplementary_elements": {
-                    "allowed_when_basic_card_is_preserved": True,
+                    "priority": "Follow template-specified accents first; consider additions when the template provides little relevant accent material.",
+                    "examples_not_requirements": True,
                     "divider_bars": {
                         "orientation": ["vertical", "horizontal"],
-                        "shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19,
+                        "shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19,
                     },
                     "contrasting_accent_shape": {
-                        "color": "Use a color that fits the template theme or the user's preference; do not fix a specific color.",
-                        "shape": "Angular, contrasting with rounded cards", "outline": "none",
+                        "color": "Choose to fit the template and page; no fixed color.",
+                        "shape_example": "Angular and unoutlined beside rounded cards",
                     },
-                    "other_composition_shapes": "Allowed to add variation to the composition.",
-                    "visual_hierarchy": "Keep supplementary elements less prominent than the main cards.",
-                    "composition": "Vary the composition by page; do not repeat the same card arrangement.",
+                    "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
+                    "composition": "Choose a composition suited to each page's content.",
                     "master_branding": "Do not cover or hide template logos or copyright notices with white shapes or other overlays.",
                 },
                 "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
-                "divider": {"shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19},
+                "divider": {"shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19},
                 "main_color_hex": "#0066FF",
                 "text_box": {
                     "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
@@ -386,12 +395,14 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(card_caption.text, "\u767d\u5857\u308a\uff08bg1\uff09 / 4.5 pt")
         accent = next(shape for shape in page.shapes if shape.name == "Accent Angular Example")
         self.assertEqual(accent.auto_shape_type, MSO_SHAPE.PARALLELOGRAM)
-        self.assertEqual(accent.fill.fore_color.rgb, RGBColor(0xF4, 0xB7, 0x40))
+        self.assertEqual(accent.fill.type, MSO_FILL_TYPE.SOLID)
         self.assertEqual(accent.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
         accent_label = next(shape for shape in page.shapes if shape.name == "Accent Example Caption")
-        self.assertIn("\u4e00\u4f8b", accent_label.text)
+        self.assertIn("\u6750\u6599\u304c\u5c11\u306a\u3044\u5834\u5408\u306e\u8ffd\u52a0\u4f8b", accent_label.text)
+        self.assertIn("\u8272\u306f\u4e00\u4f8b", accent_label.text)
         self.assertLess(accent.top + accent.height, accent_label.top)
-        horizontal_divider = next(shape for shape in page.shapes if shape.name == "Blue Horizontal Divider")
+        horizontal_divider = next(shape for shape in page.shapes if shape.name == "Horizontal Divider Example")
+        self.assertFalse(horizontal_divider.text.strip())
         self.assertEqual(tuple(round(value / 360000, 2) for value in (horizontal_divider.left, horizontal_divider.top, horizontal_divider.width, horizontal_divider.height)), (9.3, 5.0, 2.2, 0.19))
         divider_caption = next(shape for shape in page.shapes if shape.name == "Divider Example Caption")
         self.assertLess(horizontal_divider.top + horizontal_divider.height, divider_caption.top)

@@ -530,25 +530,24 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "role": "basic_card_form",
             },
             "supplementary_elements": {
-                "allowed_when_basic_card_is_preserved": True,
+                "priority": "Follow template-specified accents first; consider additions when the template provides little relevant accent material.",
+                "examples_not_requirements": True,
                 "divider_bars": {
                     "orientation": ["vertical", "horizontal"],
                     "shape": "rectangle",
-                    "fill_color_hex": "#0066FF",
+                    "color": "Choose to fit the template and page; no fixed color.",
                     "width_cm": 0.19,
                 },
                 "contrasting_accent_shape": {
-                    "color": "Use a color that fits the template theme or the user's preference; do not fix a specific color.",
-                    "shape": "Angular, contrasting with rounded cards",
-                    "outline": "none",
+                    "color": "Choose to fit the template and page; no fixed color.",
+                    "shape_example": "Angular and unoutlined beside rounded cards",
                 },
-                "other_composition_shapes": "Allowed to add variation to the composition.",
-                "visual_hierarchy": "Keep supplementary elements less prominent than the main cards.",
-                "composition": "Vary the composition by page; do not repeat the same card arrangement.",
+                "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
+                "composition": "Choose a composition suited to each page's content.",
                 "master_branding": "Do not cover or hide template logos or copyright notices with white shapes or other overlays.",
             },
             "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
-            "divider": {"shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19},
+            "divider": {"shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19},
             "main_color_hex": "#0066FF",
             "text_box": {
                 "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
@@ -1125,10 +1124,13 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     First organize the presentation's purpose, audience, and flow; assign each slide a role and decide what the audience
     should understand from it. Select and regroup source information for the talk rather than only shortening it. Review
     the explanation granularity, consolidate related concrete tasks under one task name when appropriate, and put detail
-    in presenter notes. For status reports, prioritize current state and remaining work over history. Use whitespace
+    in presenter notes. Decide what to show before what to write. Do not add a supplemental sentence, summary, or catchphrase
+    to every page. Use a short noun phrase that names the topic as the title. Put detailed reasons, sources, and calculation
+    conditions in presenter notes. For status reports, prioritize current state and remaining work over history. Use whitespace
     intentionally; do not enlarge elements or add illustrations only to fill empty space. Use cards and borders to group
     related information, keep an item's illustration and name together, and use arrows or dividers only for real grouping,
-    order, direction, or continuity. Choose element shapes and styling to match the template and stated preferences. By default, use
+    order, direction, or continuity. Follow template-specified accents first; consider supplementary shapes or dividers when
+    the template provides little relevant material, and choose styling to fit the template and stated preferences. By default, use
     slide-elements rather than ordinary Markdown bullets or tables for designed slides; preserve a list or table when the
     requester explicitly specifies it. Match screenshots
     to their purpose and keep titles concise without repeating shared information in the body.
@@ -1158,7 +1160,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     After changing MCP tool descriptions, reconnect or refresh the client and retrieve the tool list again.
 
 
-For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. Arrows default to thick block arrows with `thickness_cm: 1.2`. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
+For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
     deck_dir = _new_deck_dir(name, deck_id)
@@ -1204,9 +1206,13 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     defaults apply only to unspecified content or structure; supplied production instructions take precedence. Organize
     the presentation's purpose, audience, and flow. Select information for the talk,
     reconsider grouping and explanation granularity, consolidate related concrete tasks when appropriate, and move
-    detail to presenter notes. For status reports, emphasize current state and remaining work. Use whitespace without
+    detail to presenter notes. Decide what to show before what to write. Do not add a supplemental sentence, summary, or
+    catchphrase to every page. Use a short noun phrase that names the topic as the title. Put detailed reasons, sources,
+    and calculation conditions in presenter notes. For status reports, emphasize current state and remaining work. Use whitespace without
     filling it needlessly; group related information when useful, keep an item's illustration with its name,
-    and use arrows/dividers only to show actual relationships. Match element styling to the template and stated preferences. Keep titles concise and match screenshot scope to purpose.
+    and use arrows/dividers only to show actual relationships. Follow template-specified accents first; consider supplementary
+    shapes or dividers when the template provides little relevant material. Match styling to the template and stated preferences.
+    Keep titles concise and match screenshot scope to purpose.
 
     By default, use freeform slide-elements instead of ordinary Markdown bullets or tables for designed slides; preserve
     a list or table if the requester explicitly specified it. If an initial QMD references an image not yet uploaded,
@@ -1234,7 +1240,7 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     tool list again.
 
 
-For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. Arrows default to thick block arrows with `thickness_cm: 1.2`. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
+For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
