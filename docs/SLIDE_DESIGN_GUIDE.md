@@ -76,6 +76,7 @@ Use the template's base colors as the default, and follow its specified shapes, 
 - Record its source, creator, and license in presenter notes or another project record.
 - Do not use unrelated assets to fill whitespace. If no suitable asset is available, leave it out and report that choice.
 - Follow the user's instructions about whether AI-generated images may be used.
+- Keep each image's original aspect ratio; crop it to fill a frame instead of stretching it.
 
 ## Presenter notes
 

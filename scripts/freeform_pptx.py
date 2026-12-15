@@ -548,6 +548,27 @@ def _set_text_style(frame, item: dict[str, Any], styles: dict[str, str], palette
     return warnings
 
 
+def _crop_picture_to_frame(shape, width_emu: int, height_emu: int) -> None:
+    """Center-crop a picture to fill its frame without changing its aspect ratio."""
+    image_width, image_height = shape.image.size
+    if image_width <= 0 or image_height <= 0 or width_emu <= 0 or height_emu <= 0:
+        raise ValueError("image or frame dimensions are unavailable")
+
+    image_ratio = image_width / image_height
+    frame_ratio = width_emu / height_emu
+    if math.isclose(image_ratio, frame_ratio, rel_tol=1e-9, abs_tol=1e-12):
+        return
+
+    if image_ratio > frame_ratio:
+        horizontal_crop = (1 - frame_ratio / image_ratio) / 2
+        shape.crop_left = horizontal_crop
+        shape.crop_right = horizontal_crop
+    else:
+        vertical_crop = (1 - image_ratio / frame_ratio) / 2
+        shape.crop_top = vertical_crop
+        shape.crop_bottom = vertical_crop
+
+
 def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: dict[str, str], font_name: str, qmd_dir: Path) -> list[str]:
     warnings: list[str] = []
     element_id = item["id"]
@@ -589,6 +610,14 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
             shape = slide.shapes.add_picture(str(image_path), x, y, w, h)
         except Exception as exc:
             warnings.append(f"image could not be embedded: {source} ({exc})")
+            return warnings
+        try:
+            _crop_picture_to_frame(shape, int(w), int(h))
+        except Exception as exc:
+            slide.shapes._spTree.remove(shape._element)
+            warnings.append(
+                f"image aspect ratio could not be preserved because its dimensions are unavailable: {source} ({exc}); skipped"
+            )
             return warnings
         shape.name = f"mdst-freeform-{element_id}"
     elif kind == "arrow" and item.get("arrow_style", "block") == "block":

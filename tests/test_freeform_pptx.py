@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -35,6 +36,30 @@ class FreeformGenerationTests(unittest.TestCase):
             "reference-doc: template.pptx\n---\n\n" + body,
             encoding="utf-8",
         )
+
+    def _render_image_element(self, image_size, frame_size):
+        from PIL import Image
+
+        image_dir = self.root / "images"
+        image_dir.mkdir(exist_ok=True)
+        Image.new("RGB", image_size, "white").save(image_dir / "photo.png")
+        self._write(
+            "## Slide\n\n```slide-elements\n"
+            f"- id: photo\n  type: image\n  src: photo.png\n  x: 1\n  y: 1\n  w: {frame_size[0]}\n  h: {frame_size[1]}\n"
+            "```\n"
+        )
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        picture = next(
+            shape for shape in Presentation(str(self.output)).slides[0].shapes
+            if shape.name == "mdst-freeform-photo"
+        )
+        return picture, warnings
+
+    def _assert_effective_image_ratio_matches_frame(self, picture):
+        image_width, image_height = picture.image.size
+        effective_width = image_width * (1 - picture.crop_left - picture.crop_right)
+        effective_height = image_height * (1 - picture.crop_top - picture.crop_bottom)
+        self.assertAlmostEqual(effective_width / effective_height, picture.width / picture.height, places=4)
 
     def test_only_explicit_marker_selects_new_format(self):
         self._write("## Slide\n")
@@ -368,6 +393,56 @@ class FreeformGenerationTests(unittest.TestCase):
                 else:
                     self.assertTrue(any("AIの変遷" in shape.text for shape in slide.shapes if shape.has_text_frame))
                     self.assertTrue(slide.notes_slide.notes_text_frame.text)
+
+    def test_horizontal_image_is_center_cropped_to_frame_without_stretching(self):
+        picture, warnings = self._render_image_element((400, 200), (1.2, 1))
+
+        self.assertAlmostEqual(picture.crop_left, picture.crop_right)
+        self.assertGreater(picture.crop_left, 0)
+        self.assertAlmostEqual(picture.crop_top, 0)
+        self.assertAlmostEqual(picture.crop_bottom, 0)
+        self._assert_effective_image_ratio_matches_frame(picture)
+        self.assertEqual(warnings, [])
+
+    def test_vertical_image_is_center_cropped_to_frame_without_stretching(self):
+        picture, warnings = self._render_image_element((200, 400), (1, 1.2))
+
+        self.assertAlmostEqual(picture.crop_top, picture.crop_bottom)
+        self.assertGreater(picture.crop_top, 0)
+        self.assertAlmostEqual(picture.crop_left, 0)
+        self.assertAlmostEqual(picture.crop_right, 0)
+        self._assert_effective_image_ratio_matches_frame(picture)
+        self.assertEqual(warnings, [])
+
+    def test_image_is_not_kept_when_crop_dimensions_are_unavailable(self):
+        from PIL import Image
+
+        image_dir = self.root / "images"
+        image_dir.mkdir(exist_ok=True)
+        Image.new("RGB", (400, 200), "white").save(image_dir / "photo.png")
+        self._write(
+            "## Slide\n\n```slide-elements\n"
+            "- id: photo\n  type: image\n  src: photo.png\n  x: 1\n  y: 1\n  w: 1.2\n  h: 1\n"
+            "```\n"
+        )
+
+        with patch.object(freeform_pptx, "_crop_picture_to_frame", side_effect=ValueError("dimensions unavailable")):
+            warnings = freeform_pptx.generate(self.output, self.qmd)
+
+        presentation = Presentation(str(self.output))
+        pictures = [shape for shape in presentation.slides[0].shapes if shape.shape_type == 13]
+        self.assertEqual(pictures, [])
+        self.assertTrue(any("aspect ratio could not be preserved" in warning for warning in warnings))
+
+    def test_matching_image_and_frame_ratios_need_no_crop(self):
+        picture, warnings = self._render_image_element((400, 200), (8, 4))
+
+        self.assertAlmostEqual(picture.crop_left, 0, places=6)
+        self.assertAlmostEqual(picture.crop_right, 0, places=6)
+        self.assertAlmostEqual(picture.crop_top, 0, places=6)
+        self.assertAlmostEqual(picture.crop_bottom, 0, places=6)
+        self._assert_effective_image_ratio_matches_frame(picture)
+        self.assertEqual(warnings, [])
 
     def test_missing_png_escaped_image_and_unreadable_png_warn(self):
         (self.root / "images").mkdir(exist_ok=True)
