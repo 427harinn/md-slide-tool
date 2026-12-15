@@ -40,9 +40,12 @@ Work through these decisions in order:
 
 - Select information for the presentation; do not treat the source as text that only needs shortening.
 - Decide what the audience should understand on each page. Group and classify information at a useful level of detail.
+- Decide what to show to explain the point before deciding what to write on the slide.
+- Re-select the information the audience needs instead of only shortening the original prose.
 - For a progress report, lead with the current state and remaining work. Include history only when it helps explain a decision or outcome.
 - Keep supporting detail in presenter notes when it is needed for the talk but would overload the slide.
 - Put shared conditions in the title when that makes them apply clearly to the whole page. Do not repeat them in every body item.
+- Do not add a supplemental sentence, summary, or catchphrase to every page. Add one only when it serves that page's role.
 
 ## Whitespace
 
@@ -52,11 +55,14 @@ Use the full canvas when the content benefits from it; do not confuse using spac
 
 Use a card, frame, or divider when it helps the audience recognize a meaningful group or separation. Keep an illustration and its name together in the same group when they describe one item. Text-only frames and strong divider lines are valid when they suit the content. Choose shapes, colors, fills, and line weights to match the template and the user's stated preferences; this guide does not prescribe one visual treatment.
 
+Use the template's base colors as the default, and follow its specified shapes, colors, and accents first. Add an accent color or shape only when a page would otherwise be monotonous and there is a clear reason for it, such as marking a key point or separating groups; do not scatter accent shapes across pages as decoration without a purpose. If the template provides little relevant material for a page, a divider bar or an accent shape that differs from the main forms may be added on that basis; an angular, unoutlined shape beside rounded cards is one possible example. Choose colors and forms to fit the template, content, and user's preferences rather than fixing a color or shape as a general rule. Keep the composition suited to each page, and never cover master logos or notices with shapes.
+
 ## Screenshots and titles
 
 - Choose screenshot scope to match the page's purpose: show the whole composition when the overall structure matters, or crop to the relevant control when explaining an operation.
 - Keep banners and thumbnails at a size appropriate to their role; avoid enlarging them beyond the information they carry.
 - Put conditions shared by all items in the title, then avoid repeating those conditions in the body.
+- Use a short noun phrase that names the topic as the title.
 
 ## Images and other assets
 
@@ -68,6 +74,8 @@ Use a card, frame, or divider when it helps the audience recognize a meaningful 
 ## Presenter notes
 
 The user can specify notes for every page, no notes, selected pages only, or another scope. If no scope is specified, the default is to write notes for every page. When notes are requested, connect each page to the pages before and after it, and retain necessary information that is not shown on screen.
+
+Put detailed reasons, sources, and calculation conditions in presenter notes when they are needed for the talk, rather than adding them to every slide.
 
 For QMD, use one `.notes` block on each page that requires notes:
 
