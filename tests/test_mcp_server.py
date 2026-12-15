@@ -35,6 +35,9 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
         self.assertIn("Priority of instructions", result["content"])
         self.assertIn("Composition examples", result["content"])
+        self.assertIn("add divider bars or accent shapes", result["content"])
+        self.assertIn("angular, unoutlined accents", result["content"])
+        self.assertIn("never cover master logos or notices", result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
         for tool in (server.deck_render, server.deck_update):
@@ -271,6 +274,22 @@ class McpServerUnitTests(unittest.TestCase):
                     "shape": "rounded_rectangle", "fill_color_hex": "#FFFFFF",
                     "line_color_hex": "#0066FF", "line_width_pt": 4.5,
                     "corner_radius": 0.167,
+                    "role": "basic_card_form",
+                },
+                "supplementary_elements": {
+                    "allowed_when_basic_card_is_preserved": True,
+                    "divider_bars": {
+                        "orientation": ["vertical", "horizontal"],
+                        "shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19,
+                    },
+                    "contrasting_accent_shape": {
+                        "color": "Use a color that fits the template theme or the user's preference; do not fix a specific color.",
+                        "shape": "Angular, contrasting with rounded cards", "outline": "none",
+                    },
+                    "other_composition_shapes": "Allowed to add variation to the composition.",
+                    "visual_hierarchy": "Keep supplementary elements less prominent than the main cards.",
+                    "composition": "Vary the composition by page; do not repeat the same card arrangement.",
+                    "master_branding": "Do not cover or hide template logos or copyright notices with white shapes or other overlays.",
                 },
                 "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
                 "divider": {"shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19},
@@ -365,6 +384,21 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(card_caption.text_frame.paragraphs[0].alignment, PP_ALIGN.CENTER)
         self.assertFalse(any(shape.name in {"Card No Fill 4.5pt", "TextBox 4", "Card No Fill 3pt", "TextBox 8"} for shape in page.shapes))
         self.assertEqual(card_caption.text, "\u767d\u5857\u308a\uff08bg1\uff09 / 4.5 pt")
+        accent = next(shape for shape in page.shapes if shape.name == "Accent Angular Example")
+        self.assertEqual(accent.auto_shape_type, MSO_SHAPE.PARALLELOGRAM)
+        self.assertEqual(accent.fill.fore_color.rgb, RGBColor(0xF4, 0xB7, 0x40))
+        self.assertEqual(accent.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        accent_label = next(shape for shape in page.shapes if shape.name == "Accent Example Caption")
+        self.assertIn("\u4e00\u4f8b", accent_label.text)
+        self.assertLess(accent.top + accent.height, accent_label.top)
+        horizontal_divider = next(shape for shape in page.shapes if shape.name == "Blue Horizontal Divider")
+        self.assertEqual(tuple(round(value / 360000, 2) for value in (horizontal_divider.left, horizontal_divider.top, horizontal_divider.width, horizontal_divider.height)), (9.3, 5.0, 2.2, 0.19))
+        divider_caption = next(shape for shape in page.shapes if shape.name == "Divider Example Caption")
+        self.assertLess(horizontal_divider.top + horizontal_divider.height, divider_caption.top)
+        self.assertFalse(
+            accent.left < card.left + card.width and accent.left + accent.width > card.left
+            and accent.top < card.top + card.height and accent.top + accent.height > card.top
+        )
         arrow = next(shape for shape in page.shapes if shape.name == "Blue Block Arrow")
         self.assertEqual(arrow.auto_shape_type, MSO_SHAPE.DOWN_ARROW)
         self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x00, 0x66, 0xFF))

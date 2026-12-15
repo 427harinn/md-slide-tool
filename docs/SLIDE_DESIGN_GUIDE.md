@@ -52,6 +52,8 @@ Use the full canvas when the content benefits from it; do not confuse using spac
 
 Use a card, frame, or divider when it helps the audience recognize a meaningful group or separation. Keep an illustration and its name together in the same group when they describe one item. Text-only frames and strong divider lines are valid when they suit the content. Choose shapes, colors, fills, and line weights to match the template and the user's stated preferences; this guide does not prescribe one visual treatment.
 
+When the template's basic shapes remain intact, add divider bars or accent shapes that differ in color or form from those basics to vary the composition. Contrast the forms when useful (for example, pair rounded basic shapes with angular, unoutlined accents). Keep supplementary elements less prominent than the main content, vary the composition from page to page, and never cover master logos or notices with shapes.
+
 ## Screenshots and titles
 
 - Choose screenshot scope to match the page's purpose: show the whole composition when the overall structure matters, or crop to the relevant control when explaining an operation.
