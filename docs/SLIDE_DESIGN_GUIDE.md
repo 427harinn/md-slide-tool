@@ -51,6 +51,12 @@ Work through these decisions in order:
 
 Use the full canvas when the content benefits from it; do not confuse using space with filling every part of it. Do not enlarge an element or add an illustration only to reduce empty space. A page with only an image or banner may center it at an appropriate size and retain open space around it.
 
+## Typography and alignment
+
+- Give the main point and its supporting detail different visual weight. Use weight, size, or color as appropriate; avoid making every text element equally heavy and visually flat.
+- Choose alignment by the role and length of each element. Centered headings and short labels can work well; explanatory copy is often easier to scan when left aligned. Apply the choice to the content and composition instead of using one alignment everywhere.
+- These are general design options, not fixed personal preferences. Follow explicit instructions and the template first, then choose the treatment that makes each page clear.
+
 ## Cards, frames, and dividers
 
 Use a card, frame, or divider when it helps the audience recognize a meaningful group or separation. Keep an illustration and its name together in the same group when they describe one item. Text-only frames and strong divider lines are valid when they suit the content. Choose shapes, colors, fills, and line weights to match the template and the user's stated preferences; this guide does not prescribe one visual treatment.
@@ -96,6 +102,10 @@ Automated design-related checks should warn only about issues they can identify 
 - **A. Tool behavior:** machine-check generation, importing, images, notes, and other functional accuracy.
 - **B. Guide adherence:** use representative samples to check that production follows instruction, preference, template, and general-guide priority, and uses the appropriate production pattern.
 - **C. Design quality:** evaluate with human visual review. Do not make this an automated pass/fail judgment.
+
+## Final visual review
+
+After production, a reviewer other than the producer (for example, an independent agent) must inspect every page. Check for monotony, whitespace, hierarchy between main and supporting text, alignment, the reason for each accent, and overlaps. If an issue is found, correct the deck and have the reviewer inspect every page again. The reviewer should consider the full sequence as well as individual pages.
 
 ## Composition examples
 

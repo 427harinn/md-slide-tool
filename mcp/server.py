@@ -765,6 +765,8 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     slides_with_notes = sum(item["has_notes"] for item in notes_by_slide)
     summary = {
         "deck_id": deck_id,
+        "qmd_path": str(qmd.resolve()),
+        "pptx_path": str(pptx_path.resolve()),
         "slide_count": len(images),
         "presenter_notes": {
             "slides_with_notes": slides_with_notes,
@@ -1148,13 +1150,19 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     and its reason, then compare the finished preview with the instructions. A design rough is not required; when none
     is provided, the producer remains responsible for the design.
 
-    This creates one deck_id. For every later content or design revision, call deck_update with that same deck_id;
+    Successful render responses include absolute `qmd_path` and `pptx_path` fields in the first JSON text block for both
+    deck_render and deck_update, including freeform decks. Inspect these fields directly. This creates one deck_id. For
+    every later content or design revision, call deck_update with that same deck_id;
     deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
     Use slide-elements for designed layouts. Follow the requested notes scope; when none is stated, include .notes on every slide. After rendering, call deck_get_qmd
     and inspect every returned preview against the production instructions. Check missing or overflowing text, unnatural
     Japanese word breaks, whether visible annotations and supplemental conditions are near their related text or shapes,
     whether shapes/images express the required grouping and relationships, unspecified decoration, and image presence,
-    aspect ratio, and crop. Check that presenter_notes.slides matches the requested notes scope. Require
+    aspect ratio, and crop. Have a reviewer other than the producer inspect every page for monotony, whitespace, text hierarchy,
+    alignment, accent rationale, and overlap; fix issues and repeat the full review. Follow docs/SLIDE_DESIGN_GUIDE.md for
+    the canonical review and general typography/alignment guidance. Give main and supporting text appropriate contrast in
+    weight, size, or color, and choose alignment by element role rather than applying one treatment everywhere.
+    Check that presenter_notes.slides matches the requested notes scope. Require
     presenter_notes.complete=true when notes are expected on every slide (the default). If a problem remains,
     fix it with deck_update on the same deck_id and inspect every page again; report any unresolved page number, issue,
     and reason.
@@ -1235,7 +1243,11 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     unless explicitly changed. Before completion, call deck_get_qmd and inspect every returned preview against the
     production instructions. Check missing/overflowing text, unnatural Japanese word breaks, whether visible annotations
     and supplemental conditions sit near their related targets, grouping and relationships, unspecified decoration, and
-    image presence, aspect ratio, and crop. Verify presenter_notes.slides matches the requested notes scope. Require
+    image presence, aspect ratio, and crop. Have a reviewer other than the producer inspect every page for monotony,
+    whitespace, text hierarchy, alignment, accent rationale, and overlap; fix issues and repeat the full review. Follow
+    docs/SLIDE_DESIGN_GUIDE.md for the canonical review and general typography/alignment guidance. Give main and supporting
+    text appropriate contrast in weight, size, or color, and choose alignment by element role rather than applying one
+    treatment everywhere. Verify presenter_notes.slides matches the requested notes scope. Require
     presenter_notes.complete=true when notes are expected on every slide (the default). Fix issues with this same
     deck_id and inspect all pages again; report unresolved page numbers, issues, and reasons. Do not report completion
     while placeholder content remains. Do not use computer-use/GUI
@@ -1243,7 +1255,7 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     tool list again.
 
 
-For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
+For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. Successful render responses include absolute `qmd_path` and `pptx_path` fields in the first JSON text block; retrieve the PowerPoint from `deck.pptx` in that folder."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
