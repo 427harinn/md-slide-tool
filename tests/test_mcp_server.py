@@ -11,12 +11,16 @@ import unittest
 import subprocess
 import sys
 import types
+from zipfile import ZipFile
+from xml.etree import ElementTree
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 from pptx.dml.color import RGBColor
+from pptx.enum.dml import MSO_FILL_TYPE
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
+from pptx.enum.text import PP_ALIGN
 
 SERVER_PATH = Path(__file__).parents[1] / "mcp" / "server.py"
 EXPORT_PATH = Path(__file__).parents[1] / "mcp" / "export_powerpoint.py"
@@ -233,8 +237,8 @@ class McpServerUnitTests(unittest.TestCase):
     def test_template_catalog_includes_palette_outline_and_materials(self):
         info = server._template_info("company_blue")
         self.assertTrue(info["palette"])
-        self.assertEqual(info["standard_card_outline"]["width_pt"], 2.25)
-        self.assertRegex(info["standard_card_outline"]["color_hex"], r"^#[0-9A-F]{6}$")
+        self.assertEqual(info["standard_card_outline"]["width_pt"], 4.5)
+        self.assertEqual(info["standard_card_outline"]["color_hex"], "#0066FF")
         self.assertIn("flowv", info["materials"]["blocks"])
         self.assertIn("auto", info["materials"]["sizes"])
 
@@ -249,10 +253,136 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertGreater(info["text_box_defaults"]["font_size_pt"], 0)
                 self.assertTrue(info["text_box_defaults"]["bullet_font"])
                 self.assertIn("left_indent_cm", info["text_box_defaults"])
-                self.assertEqual(info["semantic_styles"]["accent"], "accent1" if template_id == "company_blue" else "#2563EB")
+                self.assertEqual(info["semantic_styles"]["accent"], "#0066FF" if template_id == "company_blue" else "#2563EB")
                 self.assertEqual(info["element_contract"]["unit"], "cm")
                 self.assertIn("line_endpoints", info["element_contract"])
                 self.assertIn("slide-elements", info["element_contract"]["fence"])
+
+    def test_company_blue_template_info_exposes_shape_materials_and_sample_deck(self):
+        info = server._template_info("company_blue")
+        sample_path = server.TEMPLATE_ROOT / "company_blue" / "sample_template.pptx"
+        self.assertEqual(info["sample_deck_path"], "mcp/templates/company_blue/sample_template.pptx")
+        self.assertEqual(info["materials"]["sample_deck_path"], info["sample_deck_path"])
+        self.assertTrue(sample_path.is_file())
+        self.assertEqual(
+            info["materials"]["shape_and_color_samples"],
+            {
+                "card": {
+                    "shape": "rounded_rectangle", "fill": ["none", "white (bg1)"],
+                    "line_color_hex": "#0066FF", "line_width_pt": 4.5,
+                    "line_width_variant_pt": 3.0, "corner_radius": 0.167,
+                },
+                "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
+                "divider": {"shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19},
+                "main_color_hex": "#0066FF",
+                "text_box": {
+                    "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
+                    "margins_cm": {"left": 0.25, "right": 0.25, "top": 0.13, "bottom": 0.13},
+                    "align": "left", "fill": "none",
+                },
+            },
+        )
+
+    def test_company_blue_text_box_defaults_read_theme_txdef(self):
+        defaults = server._template_info("company_blue")["text_box_defaults"]["text_box"]
+        self.assertEqual(defaults["font_name"], "Noto Sans JP")
+        self.assertEqual(defaults["font_name_ea"], "Noto Sans JP")
+        self.assertEqual(defaults["auto_fit"], "shape_to_fit_text")
+        self.assertTrue(defaults["word_wrap"])
+        self.assertEqual(defaults["align"], "left")
+        self.assertEqual(defaults["fill"], "none")
+
+    def test_template_text_box_defaults_remain_compatible_without_txdef(self):
+        template_path = server.TEMPLATE_ROOT / "waves_blue" / "template.pptx"
+        with ZipFile(template_path) as archive:
+            theme = ElementTree.fromstring(archive.read("ppt/theme/theme1.xml"))
+        drawing = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        self.assertIsNone(theme.find(f"{drawing}objectDefaults/{drawing}txDef"))
+        defaults = server._template_body_text_style(template_path)
+        self.assertNotIn("text_box", defaults)
+        self.assertGreater(defaults["font_size_pt"], 0)
+        self.assertIn("bullet_char", defaults)
+
+    def test_company_blue_semantic_styles_keep_direct_blue_and_theme_tokens(self):
+        info = server._template_info("company_blue")
+        self.assertEqual(info["semantic_styles"], {
+            "accent": "#0066FF", "surface": "lt2", "outline": "#0066FF",
+            "text": "dk1", "muted": "dk2", "white": "lt1",
+        })
+        self.assertEqual(info["theme_palette"]["lt2"], "#E7E6E6")
+        self.assertEqual(info["theme_palette"]["dk2"], "#44546A")
+
+        generator_path = Path(__file__).parents[1] / "scripts" / "freeform_pptx.py"
+        spec = importlib.util.spec_from_file_location("freeform_pptx_for_template_test", generator_path)
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        generator_info = generator.template_info("company_blue", server.TEMPLATE_ROOT / "company_blue" / "template.pptx")
+        resolved_accent = generator._resolve_color(
+            generator_info["semantic_styles"]["accent"], generator_info["semantic_styles"],
+            generator_info["theme_palette"], "sample",
+        )
+        resolved_surface = generator._resolve_color(
+            generator_info["semantic_styles"]["surface"], generator_info["semantic_styles"],
+            generator_info["theme_palette"], "sample",
+        )
+        self.assertEqual(resolved_accent, RGBColor(0x00, 0x66, 0xFF))
+        self.assertEqual(resolved_surface, RGBColor(0xE7, 0xE6, 0xE6))
+
+    def test_company_blue_sample_deck_has_four_editable_material_pages(self):
+        folder = server.TEMPLATE_ROOT / "company_blue"
+        source = Presentation(str(folder / "template.pptx"))
+        sample = Presentation(str(folder / "sample_template.pptx"))
+        self.assertEqual(len(sample.slides), 4)
+        self.assertEqual(len(sample.slide_layouts), len(source.slide_layouts))
+        self.assertEqual(len(sample.slide_masters[0].shapes), len(source.slide_masters[0].shapes))
+
+        cover_text = " ".join(shape.text for shape in sample.slides[0].shapes if shape.has_text_frame)
+        body_text = " ".join(shape.text for shape in sample.slides[1].shapes if shape.has_text_frame)
+        self.assertIn("テンプレート見本", cover_text)
+        self.assertIn("表紙タイトルとサブタイトル", cover_text)
+        self.assertIn("28 pt", body_text)
+        self.assertIn("90%", body_text)
+
+        page = sample.slides[2]
+        cards = [shape for shape in page.shapes if shape.name.startswith("Card ")]
+        self.assertEqual(len(cards), 3)
+        for shape in cards:
+            self.assertEqual(shape.auto_shape_type, MSO_SHAPE.ROUNDED_RECTANGLE)
+            self.assertEqual(shape.line.color.rgb, RGBColor(0x00, 0x66, 0xFF))
+            self.assertAlmostEqual(shape.adjustments[0], 0.1667, places=3)
+            expected_bounds = {
+                "Card No Fill 4.5pt": (1.5, 2.5, 8.0, 3.25),
+                "Card White Fill 4.5pt": (10.5, 2.5, 8.0, 3.25),
+                "Card No Fill 3pt": (19.5, 2.5, 5.5, 3.25),
+            }[shape.name]
+            self.assertEqual(tuple(round(value / 360000, 2) for value in (shape.left, shape.top, shape.width, shape.height)), expected_bounds)
+        self.assertEqual({round(shape.line.width.pt, 1) for shape in cards}, {3.0, 4.5})
+        white_card = next(shape for shape in cards if shape.name == "Card White Fill 4.5pt")
+        self.assertEqual(white_card.fill.fore_color.rgb, RGBColor(0xFF, 0xFF, 0xFF))
+        no_fill_card = next(shape for shape in cards if shape.name == "Card No Fill 4.5pt")
+        self.assertEqual(no_fill_card.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        arrow = next(shape for shape in page.shapes if shape.name == "Blue Block Arrow")
+        self.assertEqual(arrow.auto_shape_type, MSO_SHAPE.DOWN_ARROW)
+        self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x00, 0x66, 0xFF))
+        self.assertEqual((round(arrow.left / 360000, 1), round(arrow.top / 360000, 1), round(arrow.width / 360000, 1), round(arrow.height / 360000, 1)), (2.0, 7.1, 1.7, 2.2))
+        divider = next(shape for shape in page.shapes if shape.name == "Blue Divider")
+        self.assertEqual(tuple(round(value / 360000, 2) for value in (divider.left, divider.top, divider.width, divider.height)), (8.3, 6.8, 0.19, 2.7))
+        textbox = next(shape for shape in page.shapes if shape.name == "Text Box Defaults Sample")
+        self.assertTrue(textbox.text_frame.word_wrap)
+        self.assertEqual(textbox.text_frame.auto_size, 1)  # SHAPE_TO_FIT_TEXT
+        self.assertAlmostEqual(textbox.text_frame.margin_left / 360000, 0.25, places=2)
+        self.assertAlmostEqual(textbox.text_frame.margin_right / 360000, 0.25, places=2)
+        self.assertAlmostEqual(textbox.text_frame.margin_top / 360000, 0.13, places=2)
+        self.assertAlmostEqual(textbox.text_frame.margin_bottom / 360000, 0.13, places=2)
+        self.assertEqual((round(textbox.left / 360000, 2), round(textbox.top / 360000, 2), round(textbox.width / 360000, 2), round(textbox.height / 360000, 2)), (12.2, 7.35, 11.8, 2.4))
+        textbox_run = textbox.text_frame.paragraphs[0].runs[0]
+        self.assertEqual(textbox_run.font.name, "Noto Sans JP")
+        self.assertEqual(textbox.text_frame.paragraphs[0].alignment, PP_ALIGN.LEFT)
+        self.assertEqual(textbox.fill.type, MSO_FILL_TYPE.BACKGROUND)
+
+        rules_text = " ".join(shape.text for shape in sample.slides[3].shapes if shape.has_text_frame)
+        self.assertIn("#0066FF", rules_text)
+        self.assertIn("Noto Sans JP", rules_text)
 
     def test_templates_list_includes_all_registered_templates(self):
         listed = server.templates_list()["templates"]
