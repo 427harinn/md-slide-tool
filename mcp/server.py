@@ -1143,6 +1143,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     deck_upload_image requires an existing deck_id, render first, upload the PNG after receiving deck_id, then call
     deck_update with the complete QMD to embed and render the image. A missing-image warning during the initial render is
     an intermediate state; do not report completion until the image is registered and appears in the final preview.
+    Preserve each image's original aspect ratio; crop it to fill its frame instead of stretching it.
 
     If the requester has specified the structure, wording, shapes, images, placement, or notes, treat those as binding
     production instructions and do not redesign them or add unspecified cards, borders, copy, or decoration. Make only
@@ -1238,7 +1239,8 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     retaining omitted timing, conditions, or owners for oral delivery.
     For a new deck, place the intended image element and its planned filename as src in the initial QMD. After deck_render
     returns deck_id, upload the PNG with deck_upload_image and call deck_update with the complete QMD; the returned src
-    should match the planned filename. Resolve any initial missing-image warning before final review.
+    should match the planned filename. Resolve any initial missing-image warning before final review. Preserve each image's
+    original aspect ratio; crop it to fill its frame instead of stretching it.
     This replaces the QMD body and removes images filled into PPTX slots; the existing generation mode is preserved
     unless explicitly changed. Before completion, call deck_get_qmd and inspect every returned preview against the
     production instructions. Check missing/overflowing text, unnatural Japanese word breaks, whether visible annotations
