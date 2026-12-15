@@ -64,6 +64,9 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         self.assertIn("slide-elements", server.deck_upload_image.__doc__)
         self.assertIn("aspect ratio and crop", server.deck_upload_image.__doc__)
+        self.assertIn("filename alone", server.deck_upload_image.__doc__)
+        self.assertIn("qmd_path", server.deck_render.__doc__)
+        self.assertIn("thick block arrow", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
 
     def test_new_deck_response_requires_content_update_and_qmd_check(self):
@@ -85,6 +88,9 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("placeholder", guidance)
         self.assertIn("separate PPTX", guidance)
         self.assertIn("same deck_id", guidance)
+        self.assertIn("Saved files: QMD", guidance)
+        self.assertIn("PPTX", guidance)
+        self.assertIn("Read deck.pptx directly from the deck folder", guidance)
         self.assertIn("generation_mode='freeform'", guidance)
         self.assertIn("presenter_notes.complete=true", guidance)
         self.assertIn("computer-use", guidance)

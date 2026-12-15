@@ -287,7 +287,9 @@ def _read_deck(deck_id: str) -> tuple[Path, dict[str, Any], Path]:
 
 @mcp.tool()
 def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> dict[str, str]:
-    """Upload a PNG to an existing deck after deck_render returns its deck_id. Use returned `src` in the `slide-elements` image element already included in the initial QMD, then call deck_update with the complete QMD to embed and render it. An initial missing-image warning is intermediate, not completion. Check displayed aspect ratio and crop in every preview."""
+    """Upload a PNG to an existing deck after deck_render returns its deck_id. Use returned `src` in the `slide-elements` image element already included in the initial QMD, then call deck_update with the complete QMD to embed and render it. An initial missing-image warning is intermediate, not completion. Check displayed aspect ratio and crop in every preview.
+
+The returned `src` is the filename alone (for example `hero.png`), not the `path` value `images/hero.png`. The renderer resolves it relative to the deck QMD's images/ directory; warn if the PNG cannot be embedded."""
     from PIL import Image, UnidentifiedImageError
 
     _deck, _metadata, _qmd = _read_deck(deck_id)
@@ -1079,7 +1081,9 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     and reason.
     Never report completion for starter or placeholder-only content. Do not use computer-use or GUI operations.
     After changing MCP tool descriptions, reconnect or refresh the client and retrieve the tool list again.
-    """
+
+
+For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. Arrows default to thick block arrows with `thickness_cm: 1.2`. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
     deck_dir = _new_deck_dir(name, deck_id)
@@ -1101,6 +1105,8 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
             result.append(TextContent(
                 type="text",
                 text=(
+                    f"Saved files: QMD {qmd.resolve()}; PPTX {qmd.with_suffix('.pptx').resolve()}. "
+                    "Read deck.pptx directly from the deck folder for file retrieval. "
                     "Use the same deck_id for all revisions: call deck_update to write complete content and regenerate; "
                     "do not create another deck for the same material. Use generation_mode='freeform' and freeform "
                     "slide-elements, and follow the requested notes scope (default: a .notes block on every slide). "
@@ -1151,7 +1157,9 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     while placeholder content remains. Do not use computer-use/GUI
     or generate a separate PPTX. After changing MCP tool descriptions, reconnect or refresh the client and retrieve the
     tool list again.
-    """
+
+
+For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. Arrows default to thick block arrows with `thickness_cm: 1.2`. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:

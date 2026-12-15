@@ -9,6 +9,7 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 1. 制作前に `templates_list` と対象テンプレートの `template_info` を呼び、サイズ、配色、フォント、図形、要素の指定方法を確認します。
 2. **新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、`generation_mode='freeform'` を指定します。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
 3. 画像を使う場合、`deck_upload_image` は既存の `deck_id` が必要なため、最初の `deck_render` より先には呼べません。初回QMDには画像の配置を含む完成形の `image` 要素と、アップロード予定のファイル名を `src` として書きます。初回レンダー時にその画像が未登録で警告されても中間状態であり、完成ではありません。`deck_render` から `deck_id` を受け取った後に `deck_upload_image` でPNGを登録し、同じ `deck_id` に `deck_update` で画像を含む完全なQMD本文を渡して再生成します。アップロード画像をローカルパスや別の添付PPTXから直接差し込みません。
+  - 画像を使う場合は `deck_upload_image` でデッキへPNGをアップロードし、返された `src` をそのまま `slide-elements` の `image` 要素で参照します。`src` はファイル名だけ（例 `undraw_web-infographic_fq8m.png`）です。返却値の `path` は `images/undraw_web-infographic_fq8m.png` ですが、QMDには `src` の値を書きます。レンダラーはQMDのあるデッキフォルダ内の `images/` から解決します。画像をローカルパスや別の添付PPTXから直接差し込みません。
 4. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
 5. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、再度確認します。
 
@@ -19,6 +20,16 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 デザイン判断の優先順位、AIお任せ／決定済みの制作パターン、情報選択、余白、素材、ノートの一般ルールは [`SLIDE_DESIGN_GUIDE.md`](SLIDE_DESIGN_GUIDE.md) を正本として参照します。QMDの要素例は `slide-elements` fenced block を使い、実装の要素スキーマは `template_info` と `FREEFORM_MANUAL_IMPORT.md` で確認します。
 
 この文書ではMCP制作手順として、デザインを伴う場合は `generation_mode='freeform'` を指定し、QMDの各ページを `slide-elements` で実装します。依頼者が箇条書きや表を指定した場合は、その構造を保ちます。
+
+
+- デザインラフがない場合は、制作側（Codex）が構成・主題・構図・配置を決めて制作します。デザイン要件を質問せず、素材と既定ガイドから合理的に判断します。ただし、素材にない事実は作りません。
+- 制作前に各ページの主題・構図・主要要素を決めます。見本やテンプレートを参照するときは、色・フォント・余白・図形・配置など、どの属性を参考にするか明確にします。
+- デザインを伴うスライドには、通常QMDの見出し以下に箇条書きや表を並べるだけの構成を使いません。通常QMDでは素の箇条書きスライドになります。
+- `generation_mode='freeform'` を指定し、各スライド本文は `slide-elements` fenced block の図形・テキスト・矢印・画像要素で配置します。形、位置、幅、高さ、色、文字を要素ごとに指定し、カードや構成図など内容に合ったレイアウトを組みます。
+- `type: arrow` は既定で太い右向きブロック矢印です。`x` / `y` は始点、`w` / `h` は終点までの差分をcmで指定します。既定の太さは `thickness_cm: 1.2` で、必要なら要素ごとに上書きします。線矢印にする場合だけ `arrow_style: line` を指定します。
+- 既存のfreeform QMDを再生成すると、太さを明示していないブロック矢印は以前の `0.55 cm` から `1.2 cm` になり、見た目が変わります。
+- テンプレートの色とフォントを使い、カードを含む構図は資料の説明に必要な場合だけ使います。全ページを同一のカード構成にせず、内容に合わせて配置を変えます。
+- テンプレート材料や要素スキーマは `template_info` と `docs/FREEFORM_MANUAL_IMPORT.md`、`tests/fixtures/freeform/` のQMD例で確認できます。
 
 ## 発表者ノート
 
