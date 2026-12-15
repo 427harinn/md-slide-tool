@@ -42,6 +42,9 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("presenter_notes.complete=true", server.deck_update.__doc__)
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         self.assertIn("slide-elements", server.deck_upload_image.__doc__)
+        self.assertIn("filename alone", server.deck_upload_image.__doc__)
+        self.assertIn("qmd_path", server.deck_render.__doc__)
+        self.assertIn("thick block arrow", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
 
     def test_new_deck_response_requires_content_update_and_qmd_check(self):
@@ -67,6 +70,42 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("presenter_notes.complete=true", guidance)
         self.assertIn("computer-use", guidance)
         self.assertIn("GUI", guidance)
+        self.assertIn("Saved files: QMD", guidance)
+        self.assertIn("Read deck.pptx directly", guidance)
+
+    def test_deck_render_and_update_responses_include_exact_saved_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            template = root / "template"
+            template.mkdir()
+            template_pptx = template / "template.pptx"
+            template_presentation = Presentation()
+            template_presentation.save(template_pptx)
+            (template / "style.css").write_text("", encoding="utf-8")
+            preview = root / "preview.png"
+            preview.write_bytes(b"preview")
+
+            def render_to_pptx(qmd):
+                presentation = Presentation()
+                slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+                slide.notes_slide.notes_text_frame.text = "Notes"
+                presentation.save(qmd.with_suffix(".pptx"))
+                return "", 0
+
+            with patch.object(server, "DECKS_ROOT", root / "decks"), \
+                 patch.object(server, "_template_dir", return_value=template), \
+                 patch.object(server, "_render_in_container", side_effect=render_to_pptx), \
+                 patch.object(server, "_powerpoint_export", return_value=[preview]):
+                created = server.deck_render("company_blue", "Paths", "Title", "Subtitle", "## Slide")
+                create_summary = json.loads(created[0].text)
+                deck_dir = Path(create_summary["qmd_path"]).parent
+                self.assertEqual(create_summary["qmd_path"], str((deck_dir / "deck.qmd").resolve()))
+                self.assertEqual(create_summary["pptx_path"], str((deck_dir / "deck.pptx").resolve()))
+
+                updated = server.deck_update(create_summary["deck_id"], "## Revised slide")
+                update_summary = json.loads(updated[0].text)
+                self.assertEqual(update_summary["qmd_path"], create_summary["qmd_path"])
+                self.assertEqual(update_summary["pptx_path"], create_summary["pptx_path"])
 
     def test_render_summary_reports_notes_coverage_for_every_slide(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -93,6 +132,8 @@ class McpServerUnitTests(unittest.TestCase):
                 complete_result = server._render_deck("a" * 32)
 
         summary = json.loads(result[0].text)
+        self.assertEqual(summary["qmd_path"], str(qmd.resolve()))
+        self.assertEqual(summary["pptx_path"], str(pptx_path.resolve()))
         self.assertEqual(summary["presenter_notes"], {
             "slides_with_notes": 1,
             "slide_count": 2,
@@ -763,6 +804,10 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             self.assertEqual(len(pictures), 1)
             self.assertEqual(pictures[0].name, "mdst-freeform-uploaded-hero")
             self.assertEqual(pictures[0].image.blob, image_bytes)
+
+            (deck_dir / "images" / result["src"]).unlink()
+            warnings = freeform_pptx.generate(output, qmd)
+            self.assertTrue(any(result["src"] in warning for warning in warnings))
 
     def test_deck_upload_image_rejects_invalid_names_and_data(self):
         with tempfile.TemporaryDirectory() as directory:

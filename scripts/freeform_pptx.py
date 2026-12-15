@@ -182,6 +182,7 @@ def template_info(template_id: str, pptx_path: Path) -> dict[str, Any]:
             "required": ["id", "type", "x", "y", "w", "h"],
             "types": ["shape", "text", "image", "line", "arrow"],
             "style_tokens": ["accent", "surface", "outline", "text", "muted", "white"],
+            "arrow": {"default_style": "block", "default_thickness_cm": 1.2, "line_style": "explicit opt-in via arrow_style: line"},
         },
     }
 
@@ -418,7 +419,7 @@ def _validate_records(
             if isinstance(line_width, bool) or not isinstance(line_width, (int, float)) or not math.isfinite(line_width) or line_width <= 0:
                 raise FreeformError(f"slide {slide_number}: {element_id} line width must be a positive number")
             if kind == "arrow" and arrow_style == "block":
-                thickness = item.get("thickness_cm", 0.55)
+                thickness = item.get("thickness_cm", 1.2)
                 if isinstance(thickness, bool) or not isinstance(thickness, (int, float)) or not math.isfinite(thickness) or thickness <= 0:
                     raise FreeformError(f"slide {slide_number}: {element_id} thickness_cm must be a positive number")
         elif kind == "shape":
@@ -434,7 +435,7 @@ def _validate_records(
         bounds = (min(x, end_x), min(y, end_y), max(x, right), max(y, bottom))
         if kind == "arrow" and arrow_style == "block":
             length = math.hypot(w, h)
-            thickness = float(item.get("thickness_cm", 0.55))
+            thickness = float(item.get("thickness_cm", 1.2))
             angle = math.atan2(h, w)
             half_x = (abs(math.cos(angle)) * length + abs(math.sin(angle)) * thickness) / 2
             half_y = (abs(math.sin(angle)) * length + abs(math.cos(angle)) * thickness) / 2
@@ -572,7 +573,7 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
     elif kind == "arrow" and item.get("arrow_style", "block") == "block":
         dx, dy = float(item["w"]), float(item["h"])
         length = math.hypot(dx, dy)
-        thickness = float(item.get("thickness_cm", 0.55))
+        thickness = float(item.get("thickness_cm", 1.2))
         center_x, center_y = float(item["x"]) + dx / 2, float(item["y"]) + dy / 2
         shape = slide.shapes.add_shape(
             MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW,

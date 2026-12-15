@@ -120,6 +120,7 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn("A paragraph that must remain visible.", body.text)
         self.assertEqual(card.line.color.rgb, RGBColor(0x25, 0x63, 0xEB))
         self.assertEqual(arrow.auto_shape_type, freeform_pptx.MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW)
+        self.assertAlmostEqual(arrow.height / freeform_pptx.EMU_PER_CM, 1.2)
         self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x25, 0x63, 0xEB))
         self.assertEqual(warnings, [])
 
@@ -313,11 +314,28 @@ class FreeformGenerationTests(unittest.TestCase):
                     self.assertTrue(any("AIの変遷" in shape.text for shape in slide.shapes if shape.has_text_frame))
                     self.assertTrue(slide.notes_slide.notes_text_frame.text)
 
-    def test_missing_png_and_escaped_image_warn(self):
-        self._write('## Slide\n\n```slide-elements\n- id: missing\n  type: image\n  src: absent.png\n  x: 1\n  y: 1\n  w: 4\n  h: 3\n- id: escaped\n  type: image\n  src: ../outside.png\n  x: 2\n  y: 1\n  w: 4\n  h: 3\n```\n')
+    def test_missing_png_escaped_image_and_unreadable_png_warn(self):
+        (self.root / "images").mkdir(exist_ok=True)
+        (self.root / "images" / "unreadable.png").write_bytes(b"not a PNG")
+        self._write(
+            "## Slide\n\n```slide-elements\n"
+            "- id: missing\n  type: image\n  src: absent.png\n  x: 1\n  y: 1\n  w: 4\n  h: 3\n"
+            "- id: escaped\n  type: image\n  src: ../outside.png\n  x: 2\n  y: 1\n  w: 4\n  h: 3\n"
+            "- id: unreadable\n  type: image\n  src: unreadable.png\n  x: 3\n  y: 1\n  w: 4\n  h: 3\n```\n"
+        )
         warnings = freeform_pptx.generate(self.output, self.qmd)
         self.assertTrue(any("missing" in warning and "PNG" in warning for warning in warnings))
         self.assertTrue(any("escapes" in warning for warning in warnings))
+        self.assertTrue(any("could not be embedded" in warning and "unreadable.png" in warning for warning in warnings))
+
+    def test_template_info_exposes_arrow_contract(self):
+        info = freeform_pptx.template_info("waves_blue", self.template)
+        self.assertIn("arrow", info["slide_elements"]["types"])
+        self.assertEqual(info["slide_elements"]["arrow"], {
+            "default_style": "block",
+            "default_thickness_cm": 1.2,
+            "line_style": "explicit opt-in via arrow_style: line",
+        })
 
     def test_duplicate_element_id_is_rejected(self):
         self._write('## Slide\n\n```slide-elements\n- id: dup\n  type: text\n  text: one\n  x: 1\n  y: 1\n  w: 4\n  h: 1\n- id: dup\n  type: text\n  text: two\n  x: 1\n  y: 3\n  w: 4\n  h: 1\n```\n')

@@ -287,7 +287,13 @@ def _read_deck(deck_id: str) -> tuple[Path, dict[str, Any], Path]:
 
 @mcp.tool()
 def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> dict[str, str]:
-    """Upload a PNG for the deck, then use returned `src` in a freeform slide-elements image element."""
+    """Upload a PNG into this deck's images/ directory.
+
+    The returned `src` is the filename alone (for example `hero.png`), not the `path` value
+    (`images/hero.png`). Put that exact `src` into a freeform `slide-elements` image element. The
+    renderer resolves it relative to the deck QMD's images/ directory and warns if the PNG cannot
+    be embedded.
+    """
     from PIL import Image, UnidentifiedImageError
 
     _deck, _metadata, _qmd = _read_deck(deck_id)
@@ -688,6 +694,8 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     slides_with_notes = sum(item["has_notes"] for item in notes_by_slide)
     summary = {
         "deck_id": deck_id,
+        "qmd_path": str(qmd.resolve()),
+        "pptx_path": str(pptx_path.resolve()),
         "slide_count": len(images),
         "presenter_notes": {
             "slides_with_notes": slides_with_notes,
@@ -1038,6 +1046,9 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
     This creates one deck_id. For every later content or design revision, call deck_update with that same deck_id;
     deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
+    Upload PNGs with deck_upload_image and use the returned filename `src` (for example `hero.png`, not `images/hero.png`)
+    in image elements. An arrow element defaults to a thick block arrow; `thickness_cm` defaults to 1.2.
+    The response includes absolute `qmd_path` and `pptx_path`; retrieve PowerPoint from `deck.pptx` in that folder.
     Use slide-elements shapes/cards for designed layouts and .notes on every slide. After rendering, inspect all
     returned slide preview images, call deck_get_qmd, and require presenter_notes.complete=true before completion.
     Never report completion for starter or placeholder-only content. Do not use computer-use or GUI operations.
@@ -1063,9 +1074,11 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
             result.append(TextContent(
                 type="text",
                 text=(
+                    f"Saved files: QMD {qmd.resolve()}; PPTX {qmd.with_suffix('.pptx').resolve()}. Read deck.pptx directly from the deck folder for file retrieval. "
                     "Use the same deck_id for all revisions: call deck_update to write complete content and regenerate; "
                     "do not create another deck for the same material. Use generation_mode='freeform' and freeform "
-                    "slide-elements shapes/cards, and "
+                    "slide-elements shapes/cards. Uploaded image `src` is the returned filename only (e.g. `hero.png`), "
+                    "not the `path` value `images/hero.png`; arrows default to thick block arrows. "
                     "put a .notes block on every slide. Before completion, call deck_get_qmd, inspect every returned "
                     "preview image, and require presenter_notes.complete=true. If notes are missing or content is "
                     "incomplete, including placeholder-only slides, update this deck_id and check again. Do not use GUI/computer-use or create a separate PPTX."
@@ -1082,7 +1095,11 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     placement without asking for design requirements; use reasonable choices and do not invent facts. Decide each
     slide's subject, composition, and key elements before production, and state which attributes are borrowed from
     samples or templates. Use generation_mode='freeform', design with slide-elements, and include .notes on every slide.
-    Upload images with deck_upload_image, then reference its returned src in an image slide-element.
+    Upload images with deck_upload_image, then use its returned filename-only src (for example `hero.png`, not
+    `images/hero.png`) in an image slide-element. The renderer resolves src inside the deck's images/ directory and
+    emits a warning if the image is missing or cannot be embedded. Arrows render as thick block arrows by default;
+    `thickness_cm` defaults to 1.2. The response includes absolute `qmd_path` and `pptx_path`; read `deck.pptx`
+    directly from the deck folder to retrieve the PowerPoint file.
     This replaces the QMD body and removes images filled into PPTX slots; the existing generation mode is preserved
     unless explicitly changed. Before completion, call deck_get_qmd, inspect every returned preview image, and require
     presenter_notes.complete=true. Do not report completion while placeholder content remains. Do not use computer-use/GUI

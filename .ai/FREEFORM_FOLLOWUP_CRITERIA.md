@@ -1,0 +1,6 @@
+# Freeform generation follow-up acceptance criteria (2026-12-15)
+
+- **AC-FREEFORM-FIX-01:** A `deck_upload_image` response gives a `src` that an image element can use directly. The generator resolves the documented form against the deck's `images/` directory; a bare uploaded filename must either resolve correctly or produce an actionable warning. An absent, unsupported, or otherwise unembeddable image never passes with zero warnings.
+- **AC-FREEFORM-FIX-02:** A freeform element with `type: arrow` renders as a visible thick block arrow. The accepted shape contract and MCP/template guidance describe the supported arrow form. Existing freeform decks may change arrow appearance; this compatibility impact is documented.
+- **AC-FREEFORM-FIX-03:** Successful `deck_render` and `deck_update` responses include the saved QMD and PPTX paths. The guide says to read `deck.pptx` directly from the returned saved folder; no PDF retrieval tool is added, and PDF retrieval remains undecided.
+- **AC-FREEFORM-FIX-04:** Regression tests cover uploaded-image reference resolution and missing/unembeddable warnings, block-arrow geometry/type, and both render/update output paths. Existing legacy render, managed import protections, and DOCX behavior remain intact.

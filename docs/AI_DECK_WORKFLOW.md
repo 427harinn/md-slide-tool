@@ -9,7 +9,7 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 1. 制作前に `templates_list` と対象テンプレートの `template_info` を呼び、サイズ、配色、フォント、図形、要素の指定方法を確認します。
 2. **新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、`generation_mode='freeform'` を指定します。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
 3. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
-4. 画像を使う場合は `deck_upload_image` でデッキへPNGをアップロードし、返された `src` を `slide-elements` の `image` 要素で参照します。画像をローカルパスや別の添付PPTXから直接差し込みません。
+4. 画像を使う場合は `deck_upload_image` でデッキへPNGをアップロードし、返された `src` をそのまま `slide-elements` の `image` 要素で参照します。`src` はファイル名だけ（例 `undraw_web-infographic_fq8m.png`）です。返却値の `path` は `images/undraw_web-infographic_fq8m.png` ですが、QMDには `src` の値を書きます。レンダラーはQMDのあるデッキフォルダ内の `images/` から解決します。画像をローカルパスや別の添付PPTXから直接差し込みません。
 5. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、再度確認します。
 
 この順序はMCPの引数に沿っています。`deck_render` が新規デッキの `deck_id` を返し、`deck_update` は既存の `deck_id` を必要とするため、新規作成前に `deck_update` を呼ぶことはできません。資料の内容は最初の `deck_render` からQMDに入れ、以後の編集を `deck_update` に集約してください。
@@ -20,6 +20,8 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 - 制作前に各ページの主題・構図・主要要素を決めます。見本やテンプレートを参照するときは、色・フォント・余白・図形・配置など、どの属性を参考にするか明確にします。
 - デザインを伴うスライドには、通常QMDの見出し以下に箇条書きや表を並べるだけの構成を使いません。通常QMDでは素の箇条書きスライドになります。
 - `generation_mode='freeform'` を指定し、各スライド本文は `slide-elements` fenced block の図形・テキスト・矢印・画像要素で配置します。形、位置、幅、高さ、色、文字を要素ごとに指定し、カードや構成図など内容に合ったレイアウトを組みます。
+- `type: arrow` は既定で太い右向きブロック矢印です。`x` / `y` は始点、`w` / `h` は終点までの差分をcmで指定します。既定の太さは `thickness_cm: 1.2` で、必要なら要素ごとに上書きします。線矢印にする場合だけ `arrow_style: line` を指定します。
+- 既存のfreeform QMDを再生成すると、太さを明示していないブロック矢印は以前の `0.55 cm` から `1.2 cm` になり、見た目が変わります。
 - テンプレートの色とフォントを使い、カードを含む構図は資料の説明に必要な場合だけ使います。全ページを同一のカード構成にせず、内容に合わせて配置を変えます。
 - テンプレート材料や要素スキーマは `template_info` と `docs/FREEFORM_MANUAL_IMPORT.md`、`tests/fixtures/freeform/` のQMD例で確認できます。
 
@@ -50,8 +52,25 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
   line_color: outline
   text: "現状を確認"
   font_size: 26
+- id: next-arrow
+  type: arrow
+  x: 15
+  y: 8
+  w: 5
+  h: 0
+  color: accent
+  thickness_cm: 1.2
+- id: uploaded-image
+  type: image
+  src: undraw_web-infographic_fq8m.png
+  x: 20
+  y: 2
+  w: 10
+  h: 6
 ```
 ````
+
+画像例では、先に `deck_upload_image` へ `undraw_web-infographic_fq8m.png` をアップロードし、返された `src` の値を使用します。`src: images/undraw_web-infographic_fq8m.png` やローカル絶対パスは使用しません。画像が見つからない、PNGとして読めない、またはPPTXへ埋め込めない場合は警告が返るため、警告一覧を確認して修正します。
 
 ## 完了前の必須確認
 
@@ -61,6 +80,8 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 4. QMDやプレビューが器・仮スライドのまま、必要なページが欠けている、ノートがない、またはプレビューを未確認の状態では完了を報告しません。
 
 プレビューとQMDの確認を終えてから、変更内容と未解決点を報告します。PowerPoint GUIを使った書き出し先探しや画面操作は制作工程に含めません。
+
+`deck_render` / `deck_update` の応答には、保存されたQMDとPPTXの絶対パスが含まれます。ファイル取得時は応答にあるデッキフォルダ内の `deck.pptx` を直接読みます。PDF取得ツールはありません（未決定）。
 
 ## MCP説明文を変更したとき
 
