@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import ctypes
-import importlib.util
 import io
 import json
 import os
@@ -386,41 +385,82 @@ def _template_body_text_style(pptx_path: Path) -> dict[str, Any]:
 
     drawing = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
     presentation = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+    defaults = {"font_size_pt": 24, "bullet_char": "•", "bullet_font": "Arial", "left_indent_cm": 0, "hanging_indent_cm": 0}
     with ZipFile(pptx_path) as archive:
         master = next((name for name in archive.namelist() if re.fullmatch(r"ppt/slideMasters/slideMaster\d+\.xml", name)), None)
-        if master is None:
-            return {"font_size_pt": 24, "bullet_char": "•", "bullet_font": "Arial", "left_indent_cm": 0, "hanging_indent_cm": 0}
-        root = ElementTree.fromstring(archive.read(master))
-    level = root.find(f".//{presentation}txStyles/{presentation}bodyStyle/{drawing}lvl1pPr")
-    if level is None:
-        return {"font_size_pt": 24, "bullet_char": "•", "bullet_font": "Arial", "left_indent_cm": 0, "hanging_indent_cm": 0}
-    run = level.find(f"{drawing}defRPr")
-    bullet = level.find(f"{drawing}buChar")
-    bullet_font = level.find(f"{drawing}buFont")
-    return {
-        "font_size_pt": int(run.attrib.get("sz", "2400")) / 100 if run is not None else 24,
-        "bullet_char": bullet.attrib.get("char", "•") if bullet is not None else "•",
-        "bullet_font": bullet_font.attrib.get("typeface", "Arial") if bullet_font is not None else "Arial",
-        "left_indent_cm": round(int(level.attrib.get("marL", "0")) / 360000, 3),
-        "hanging_indent_cm": round(int(level.attrib.get("indent", "0")) / 360000, 3),
-    }
+        theme = next((name for name in archive.namelist() if re.fullmatch(r"ppt/theme/theme\d+\.xml", name)), None)
+        root = ElementTree.fromstring(archive.read(master)) if master else None
+        theme_root = ElementTree.fromstring(archive.read(theme)) if theme else None
+    level = root.find(f".//{presentation}txStyles/{presentation}bodyStyle/{drawing}lvl1pPr") if root is not None else None
+    if level is not None:
+        run = level.find(f"{drawing}defRPr")
+        bullet = level.find(f"{drawing}buChar")
+        bullet_font = level.find(f"{drawing}buFont")
+        defaults.update({
+            "font_size_pt": int(run.attrib.get("sz", "2400")) / 100 if run is not None else 24,
+            "bullet_char": bullet.attrib.get("char", "•") if bullet is not None else "•",
+            "bullet_font": bullet_font.attrib.get("typeface", "Arial") if bullet_font is not None else "Arial",
+            "left_indent_cm": round(int(level.attrib.get("marL", "0")) / 360000, 3),
+            "hanging_indent_cm": round(int(level.attrib.get("indent", "0")) / 360000, 3),
+        })
+
+    # Theme-level objectDefaults are optional. Report text-box behavior only
+    # when a template actually provides txDef, keeping older templates valid.
+    if theme_root is not None:
+        tx_def = theme_root.find(f"{drawing}objectDefaults/{drawing}txDef")
+        if tx_def is not None:
+            body_pr = tx_def.find(f"{drawing}bodyPr")
+            paragraph = tx_def.find(f"{drawing}lstStyle/{drawing}defPPr")
+            default_run = paragraph.find(f"{drawing}defRPr") if paragraph is not None else None
+            latin = default_run.find(f"{drawing}latin") if default_run is not None else None
+            east_asian = default_run.find(f"{drawing}ea") if default_run is not None else None
+            shape_props = tx_def.find(f"{drawing}spPr")
+            fill = next((item for item in list(shape_props) if item.tag in {f"{drawing}noFill", f"{drawing}solidFill", f"{drawing}gradFill", f"{drawing}blipFill", f"{drawing}pattFill"}), None) if shape_props is not None else None
+            fill_value = None
+            if fill is not None:
+                fill_kind = fill.tag.rsplit("}", 1)[-1]
+                if fill_kind == "noFill":
+                    fill_value = "none"
+                elif fill_kind == "solidFill":
+                    color = next(iter(fill), None)
+                    if color is not None and color.tag == f"{drawing}schemeClr":
+                        fill_value = f"theme:{color.attrib.get('val', '')}"
+                    elif color is not None and color.tag == f"{drawing}srgbClr":
+                        fill_value = f"#{color.attrib.get('val', '').upper()}"
+                    else:
+                        fill_value = "solid"
+                else:
+                    fill_value = {"gradFill": "gradient", "blipFill": "picture", "pattFill": "pattern"}.get(fill_kind, fill_kind)
+            margins = None
+            if body_pr is not None:
+                margin_attrs = {"left": "lIns", "right": "rIns", "top": "tIns", "bottom": "bIns"}
+                if any(key in body_pr.attrib for key in margin_attrs.values()):
+                    margins = {name: round(int(body_pr.attrib.get(key, "0")) / 360000, 3) for name, key in margin_attrs.items()}
+            defaults["text_box"] = {
+                "font_name": latin.attrib.get("typeface") if latin is not None else None,
+                "font_name_ea": east_asian.attrib.get("typeface") if east_asian is not None else None,
+                "auto_fit": (
+                    "shape_to_fit_text" if body_pr is not None and body_pr.find(f"{drawing}spAutoFit") is not None else
+                    "text_to_fit_shape" if body_pr is not None and body_pr.find(f"{drawing}normAutofit") is not None else
+                    "none" if body_pr is not None and body_pr.find(f"{drawing}noAutofit") is not None else None
+                ),
+                "word_wrap": body_pr.attrib.get("wrap") == "square" if body_pr is not None and "wrap" in body_pr.attrib else None,
+                "margins_cm": margins,
+                "align": {"l": "left", "ctr": "center", "r": "right", "just": "justify"}.get(paragraph.attrib.get("algn")) if paragraph is not None else None,
+                "fill": fill_value,
+            }
+    return defaults
 
 
 def _template_info(template_id: str) -> dict[str, Any]:
     folder = _template_dir(template_id)
     presentation = Presentation(str(folder / "template.pptx"))
     if template_id == "company_blue":
-        generator_spec = importlib.util.spec_from_file_location("mcp_m7_generate", ROOT / "scripts" / "m7_generate.py")
-        if generator_spec is None or generator_spec.loader is None:
-            raise RuntimeError("Could not load scripts/m7_generate.py")
-        generator = importlib.util.module_from_spec(generator_spec)
-        generator_spec.loader.exec_module(generator)
-        accent = generator._accent_color(presentation)
         palette = _template_palette(folder / "template.pptx")
         outline = {
-            "source": "scripts/m7_generate.py:_accent_color, _rounded_card, and _draw_slot",
-            "color_hex": f"#{accent}" if accent is not None else None,
-            "width_pt": 2.25,
+            "source": "mcp/templates/company_blue/style.css: card border; representative template cards",
+            "color_hex": "#0066FF",
+            "width_pt": 4.5,
         }
     else:
         palette = WAVES_BLUE_PALETTE
@@ -454,12 +494,9 @@ def _template_info(template_id: str) -> dict[str, Any]:
     semantic_styles = (
         {"accent": "#2563EB", "surface": "#E2E8F0", "outline": "#2563EB", "text": "#0F2A4D", "muted": "#64748B", "white": "#FFFFFF"}
         if template_id == "waves_blue" else
-        {"accent": "accent1", "surface": "lt2", "outline": "accent1", "text": "dk1", "muted": "dk2", "white": "lt1"}
+        {"accent": "#0066FF", "surface": "lt2", "outline": "#0066FF", "text": "dk1", "muted": "dk2", "white": "lt1"}
     )
-    sample_deck_path = (
-        "mcp/templates/waves_blue/sample_template.pptx"
-        if template_id == "waves_blue" else None
-    )
+    sample_deck_path = f"mcp/templates/{template_id}/sample_template.pptx" if template_id in {"waves_blue", "company_blue"} else None
     materials = {
         "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
         "variants": ["cards", "text", "sep"],
@@ -480,6 +517,26 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "arrow": {"shape": "block_arrow", "fill_color_hex": "#2563EB"},
             "main_color_hex": "#2563EB",
             "accent_color_hex": "#0E2954",
+        }
+        materials["sample_deck_path"] = sample_deck_path
+    elif template_id == "company_blue":
+        materials["shape_and_color_samples"] = {
+            "card": {
+                "shape": "rounded_rectangle",
+                "fill": ["none", "white (bg1)"],
+                "line_color_hex": "#0066FF",
+                "line_width_pt": 4.5,
+                "line_width_variant_pt": 3.0,
+                "corner_radius": 0.167,
+            },
+            "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
+            "divider": {"shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19},
+            "main_color_hex": "#0066FF",
+            "text_box": {
+                "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
+                "margins_cm": {"left": 0.25, "right": 0.25, "top": 0.13, "bottom": 0.13},
+                "align": "left", "fill": "none",
+            },
         }
         materials["sample_deck_path"] = sample_deck_path
     return {
@@ -510,7 +567,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "image_directory": "images/ (PNG)",
         },
         "materials": materials,
-        "density": "Keep the number of elements low and text large; use illustrations to fill remaining space.",
+        "density": "Use only the elements needed to communicate the content; retain open space where it helps readability.",
         "notes": [
             "For slot images, use a deck-relative src path; for card images, use a filename found under images/.",
             "QMD image directives are embedded on each deck_update; separate deck_fill_images replacements are removed by the next deck_update.",

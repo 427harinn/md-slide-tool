@@ -40,7 +40,7 @@ SEMANTIC_STYLES = {
         "text": "#0F2A4D", "muted": "#64748B", "white": "#FFFFFF",
     },
     "company_blue": {
-        "accent": "accent1", "surface": "lt2", "outline": "accent1",
+        "accent": "#0066FF", "surface": "lt2", "outline": "#0066FF",
         "text": "dk1", "muted": "dk2", "white": "lt1",
     },
 }
