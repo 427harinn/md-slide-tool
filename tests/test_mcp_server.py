@@ -40,8 +40,22 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("deck_upload_image", server.deck_update.__doc__)
         self.assertIn("computer-use", server.deck_update.__doc__)
         self.assertIn("presenter_notes.complete=true", server.deck_update.__doc__)
+        for tool in (server.deck_render, server.deck_update):
+            description = " ".join(tool.__doc__.split())
+            self.assertIn("purpose, audience, and flow", description)
+            self.assertIn("binding", description)
+            self.assertIn("supplied production instructions take precedence", description)
+            self.assertIn("Japanese word breaks", description)
+            self.assertIn("aspect ratio", description)
+            self.assertIn("reconnect or refresh", description)
+            self.assertIn("retrieve the tool list again", description)
+        self.assertIn("current state and remaining work", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("unspecified cards", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("visible annotations", " ".join(server.deck_preview.__doc__.split()))
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         self.assertIn("slide-elements", server.deck_upload_image.__doc__)
+        self.assertIn("aspect ratio and crop", server.deck_upload_image.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
 
     def test_new_deck_response_requires_content_update_and_qmd_check(self):

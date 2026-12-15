@@ -48,8 +48,8 @@
 
 - 詳細は [`docs/AI_DECK_WORKFLOW.md`](docs/AI_DECK_WORKFLOW.md) に従う。MCP API・プログラム経由だけで制作し、computer-use / GUIでPowerPointを直接操作しない。
 - 新規デッキ作成時だけ `deck_render` を使い、全内容を含むQMDを `generation_mode='freeform'` で作成して `deck_id` を得る。同じ資料の更新は同じ `deck_id` に `deck_update` でQMDを書き込み、再生成する。修正のたびに別デッキを作らない。
-- デザインする資料に通常QMDの箇条書き・表形式を使わない。`slide-elements` の図形、カード、画像要素で自由配置する。各スライドに `.notes` を書く。
-- 画像は `deck_upload_image` でアップロードし、返された `src` を `slide-elements` のimage要素で参照する。
+- 既定では、デザインする資料に通常QMDの箇条書き・表形式だけを使わず、`slide-elements` の図形、カード、画像要素で自由配置する。依頼者がリストや表を明示した場合は、その構造を保つ。各スライドに `.notes` を書く。
+- 画像を使う場合は、初回QMDに予定ファイル名を `src` とするimage要素を含める。`deck_render` で `deck_id` を得た後に `deck_upload_image` でPNGを登録し、同じ `deck_id` の `deck_update` に完全なQMDを渡して再生成する。初回の画像未登録警告は中間状態として扱う。
 - 完了報告の前に `deck_get_qmd` と `deck_preview` で保存内容と全ページの見た目を確認する。生成結果の `presenter_notes.complete` が `true` であることも確認する。器・仮スライド、ノート欠落、未確認プレビューが残る場合は完了としない。
 - MCP tool description を変更した後は、利用側でMCP接続を更新または再接続し、ツール一覧を取り直すよう案内する。
 

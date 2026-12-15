@@ -287,7 +287,7 @@ def _read_deck(deck_id: str) -> tuple[Path, dict[str, Any], Path]:
 
 @mcp.tool()
 def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> dict[str, str]:
-    """Upload a PNG for the deck, then use returned `src` in a freeform slide-elements image element."""
+    """Upload a PNG to an existing deck after deck_render returns its deck_id. Use returned `src` in the `slide-elements` image element already included in the initial QMD, then call deck_update with the complete QMD to embed and render it. An initial missing-image warning is intermediate, not completion. Check displayed aspect ratio and crop in every preview."""
     from PIL import Image, UnidentifiedImageError
 
     _deck, _metadata, _qmd = _read_deck(deck_id)
@@ -1036,11 +1036,41 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     but never invent facts. Decide each slide's subject, composition, and key elements before production, and state
     which attributes (such as color, type, spacing, shapes, or placement) are borrowed from samples or templates.
 
+    The following information-selection and composition defaults apply only where the requester has not fixed the
+    content or structure; supplied production instructions take precedence.
+    First organize the presentation's purpose, audience, and flow; assign each slide a role and decide what the audience
+    should understand from it. Select and regroup source information for the talk rather than only shortening it. Review
+    the explanation granularity, consolidate related concrete tasks under one task name when appropriate, and put detail
+    in presenter notes. For status reports, prioritize current state and remaining work over history. Use whitespace
+    intentionally; do not enlarge elements or add illustrations only to fill empty space. Use cards and borders to group
+    related information, keep an item's illustration and name together, and use arrows or dividers only for real grouping,
+    order, direction, or continuity. A long horizontal block arrow may carry the name of ongoing work. By default, use
+    slide-elements rather than ordinary Markdown bullets or tables for designed slides; preserve a list or table when the
+    requester explicitly specifies it. Match screenshots
+    to their purpose and keep titles concise without repeating shared information in the body.
+
+    For images, include the intended image element and its planned filename as src in this complete initial QMD. Since
+    deck_upload_image requires an existing deck_id, render first, upload the PNG after receiving deck_id, then call
+    deck_update with the complete QMD to embed and render the image. A missing-image warning during the initial render is
+    an intermediate state; do not report completion until the image is registered and appears in the final preview.
+
+    If the requester has specified the structure, wording, shapes, images, placement, or notes, treat those as binding
+    production instructions and do not redesign them or add unspecified cards, borders, copy, or decoration. Make only
+    implementation adjustments such as dimensions, spacing, asset choice, or line breaks. Record any necessary deviation
+    and its reason, then compare the finished preview with the instructions. A design rough is not required; when none
+    is provided, the producer remains responsible for the design.
+
     This creates one deck_id. For every later content or design revision, call deck_update with that same deck_id;
     deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
-    Use slide-elements shapes/cards for designed layouts and .notes on every slide. After rendering, inspect all
-    returned slide preview images, call deck_get_qmd, and require presenter_notes.complete=true before completion.
+    Use slide-elements shapes/cards for designed layouts and .notes on every slide. After rendering, call deck_get_qmd
+    and inspect every returned preview against the production instructions. Check missing or overflowing text, unnatural
+    Japanese word breaks, whether visible annotations and supplemental conditions are near their related text or shapes,
+    whether shapes/images express the required grouping and relationships, unspecified decoration, and image presence,
+    aspect ratio, and crop. If a problem remains,
+    fix it with deck_update on the same deck_id and inspect every page again; report any unresolved page number, issue,
+    and reason. Require presenter_notes.complete=true before completion.
     Never report completion for starter or placeholder-only content. Do not use computer-use or GUI operations.
+    After changing MCP tool descriptions, reconnect or refresh the client and retrieve the tool list again.
     """
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1080,13 +1110,36 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
 
     If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
     placement without asking for design requirements; use reasonable choices and do not invent facts. Decide each
-    slide's subject, composition, and key elements before production, and state which attributes are borrowed from
-    samples or templates. Use generation_mode='freeform', design with slide-elements, and include .notes on every slide.
-    Upload images with deck_upload_image, then reference its returned src in an image slide-element.
+    slide's role within the content and structure the requester has not specified. The following information-selection
+    defaults apply only to unspecified content or structure; supplied production instructions take precedence. Organize
+    the presentation's purpose, audience, and flow. Select information for the talk,
+    reconsider grouping and explanation granularity, consolidate related concrete tasks when appropriate, and move
+    detail to presenter notes. For status reports, emphasize current state and remaining work. Use whitespace without
+    filling it needlessly; group related information in cards when useful, keep an item's illustration with its name,
+    and use arrows/dividers only to show actual relationships. Keep titles concise and match screenshot scope to purpose.
+
+    By default, use freeform slide-elements instead of ordinary Markdown bullets or tables for designed slides; preserve
+    a list or table if the requester explicitly specified it. If an initial QMD references an image not yet uploaded,
+    register it with deck_upload_image after obtaining deck_id, then call deck_update with the complete QMD to embed and
+    render it. An initial missing-image warning is intermediate and must be resolved before completion.
+
+    Treat requester-specified structure, wording, shapes, images, placement, and notes as binding instructions. Do not
+    redesign them or add unspecified cards, borders, copy, or decoration. Make only needed implementation adjustments;
+    record any required deviations and reasons, and compare the result with the instructions. Without a design rough,
+    the producer remains responsible for the design. Use generation_mode='freeform', design with slide-elements, and
+    include .notes on every slide, with transitions and omitted timing, conditions, or owners captured for oral delivery.
+    For a new deck, place the intended image element and its planned filename as src in the initial QMD. After deck_render
+    returns deck_id, upload the PNG with deck_upload_image and call deck_update with the complete QMD; the returned src
+    should match the planned filename. Resolve any initial missing-image warning before final review.
     This replaces the QMD body and removes images filled into PPTX slots; the existing generation mode is preserved
-    unless explicitly changed. Before completion, call deck_get_qmd, inspect every returned preview image, and require
+    unless explicitly changed. Before completion, call deck_get_qmd and inspect every returned preview against the
+    production instructions. Check missing/overflowing text, unnatural Japanese word breaks, whether visible annotations
+    and supplemental conditions sit near their related targets, grouping and relationships, unspecified decoration, and
+    image presence, aspect ratio, and crop. Fix issues with this same
+    deck_id and inspect all pages again; report unresolved page numbers, issues, and reasons. Require
     presenter_notes.complete=true. Do not report completion while placeholder content remains. Do not use computer-use/GUI
-    or generate a separate PPTX.
+    or generate a separate PPTX. After changing MCP tool descriptions, reconnect or refresh the client and retrieve the
+    tool list again.
     """
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
@@ -1172,7 +1225,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
-    """Preview every rendered slide and report whether every slide in the PPTX contains presenter notes."""
+    """Return every rendered slide preview and presenter notes coverage. Inspect each page against its instructions for content, layout, Japanese line breaks, proximity of visible annotations, relationships, decoration, and image presence, aspect ratio, and crop."""
     return _render_deck(deck_id)
 
 
