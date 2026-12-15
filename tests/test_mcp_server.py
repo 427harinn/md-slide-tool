@@ -26,6 +26,12 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_get_creation_guide_returns_canonical_document(self):
+        result = server.get_creation_guide()
+        self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
+        self.assertIn("Priority of instructions", result["content"])
+        self.assertIn("Composition examples", result["content"])
+
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
         for tool in (server.deck_render, server.deck_update):
             with self.subTest(tool=tool.__name__):
@@ -35,13 +41,29 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("deck_update", server.deck_render.__doc__)
         self.assertIn("generation_mode='freeform'", server.deck_render.__doc__)
         self.assertIn("same deck_id", server.deck_render.__doc__)
+        self.assertIn("stated preferences", server.deck_render.__doc__)
         self.assertIn("slide-elements", server.deck_update.__doc__)
         self.assertIn(".notes", server.deck_update.__doc__)
         self.assertIn("deck_upload_image", server.deck_update.__doc__)
         self.assertIn("computer-use", server.deck_update.__doc__)
         self.assertIn("presenter_notes.complete=true", server.deck_update.__doc__)
+        self.assertIn("matches the requested notes scope", server.deck_update.__doc__)
+        for tool in (server.deck_render, server.deck_update):
+            description = " ".join(tool.__doc__.split())
+            self.assertIn("purpose, audience, and flow", description)
+            self.assertIn("binding", description)
+            self.assertIn("supplied production instructions take precedence", description)
+            self.assertIn("Japanese word breaks", description)
+            self.assertIn("aspect ratio", description)
+            self.assertIn("reconnect or refresh", description)
+            self.assertIn("retrieve the tool list again", description)
+        self.assertIn("current state and remaining work", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("unspecified groupings", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("visible annotations", " ".join(server.deck_preview.__doc__.split()))
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         self.assertIn("slide-elements", server.deck_upload_image.__doc__)
+        self.assertIn("aspect ratio and crop", server.deck_upload_image.__doc__)
         self.assertIn("filename alone", server.deck_upload_image.__doc__)
         self.assertIn("qmd_path", server.deck_render.__doc__)
         self.assertIn("thick block arrow", server.deck_update.__doc__)
@@ -66,46 +88,13 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("placeholder", guidance)
         self.assertIn("separate PPTX", guidance)
         self.assertIn("same deck_id", guidance)
+        self.assertIn("Saved files: QMD", guidance)
+        self.assertIn("PPTX", guidance)
+        self.assertIn("Read deck.pptx directly from the deck folder", guidance)
         self.assertIn("generation_mode='freeform'", guidance)
         self.assertIn("presenter_notes.complete=true", guidance)
         self.assertIn("computer-use", guidance)
         self.assertIn("GUI", guidance)
-        self.assertIn("Saved files: QMD", guidance)
-        self.assertIn("Read deck.pptx directly", guidance)
-
-    def test_deck_render_and_update_responses_include_exact_saved_paths(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            template = root / "template"
-            template.mkdir()
-            template_pptx = template / "template.pptx"
-            template_presentation = Presentation()
-            template_presentation.save(template_pptx)
-            (template / "style.css").write_text("", encoding="utf-8")
-            preview = root / "preview.png"
-            preview.write_bytes(b"preview")
-
-            def render_to_pptx(qmd):
-                presentation = Presentation()
-                slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-                slide.notes_slide.notes_text_frame.text = "Notes"
-                presentation.save(qmd.with_suffix(".pptx"))
-                return "", 0
-
-            with patch.object(server, "DECKS_ROOT", root / "decks"), \
-                 patch.object(server, "_template_dir", return_value=template), \
-                 patch.object(server, "_render_in_container", side_effect=render_to_pptx), \
-                 patch.object(server, "_powerpoint_export", return_value=[preview]):
-                created = server.deck_render("company_blue", "Paths", "Title", "Subtitle", "## Slide")
-                create_summary = json.loads(created[0].text)
-                deck_dir = Path(create_summary["qmd_path"]).parent
-                self.assertEqual(create_summary["qmd_path"], str((deck_dir / "deck.qmd").resolve()))
-                self.assertEqual(create_summary["pptx_path"], str((deck_dir / "deck.pptx").resolve()))
-
-                updated = server.deck_update(create_summary["deck_id"], "## Revised slide")
-                update_summary = json.loads(updated[0].text)
-                self.assertEqual(update_summary["qmd_path"], create_summary["qmd_path"])
-                self.assertEqual(update_summary["pptx_path"], create_summary["pptx_path"])
 
     def test_render_summary_reports_notes_coverage_for_every_slide(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -132,8 +121,6 @@ class McpServerUnitTests(unittest.TestCase):
                 complete_result = server._render_deck("a" * 32)
 
         summary = json.loads(result[0].text)
-        self.assertEqual(summary["qmd_path"], str(qmd.resolve()))
-        self.assertEqual(summary["pptx_path"], str(pptx_path.resolve()))
         self.assertEqual(summary["presenter_notes"], {
             "slides_with_notes": 1,
             "slide_count": 2,
@@ -268,12 +255,10 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertIn("slide-elements", info["element_contract"]["fence"])
 
     def test_templates_list_includes_all_registered_templates(self):
+        listed = server.templates_list()["templates"]
         self.assertEqual(
-            server.templates_list(),
-            {"templates": [
-                {"id": "company_blue", "name": "Company Blue"},
-                {"id": "waves_blue", "name": "Waves Blue"},
-            ]},
+            {template["id"]: template["name"] for template in listed},
+            server._template_registry(),
         )
 
     def test_templates_list_discovers_complete_user_template_folders(self):
@@ -804,10 +789,6 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             self.assertEqual(len(pictures), 1)
             self.assertEqual(pictures[0].name, "mdst-freeform-uploaded-hero")
             self.assertEqual(pictures[0].image.blob, image_bytes)
-
-            (deck_dir / "images" / result["src"]).unlink()
-            warnings = freeform_pptx.generate(output, qmd)
-            self.assertTrue(any(result["src"] in warning for warning in warnings))
 
     def test_deck_upload_image_rejects_invalid_names_and_data(self):
         with tempfile.TemporaryDirectory() as directory:

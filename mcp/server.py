@@ -287,13 +287,9 @@ def _read_deck(deck_id: str) -> tuple[Path, dict[str, Any], Path]:
 
 @mcp.tool()
 def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> dict[str, str]:
-    """Upload a PNG into this deck's images/ directory.
+    """Upload a PNG to an existing deck after deck_render returns its deck_id. Use returned `src` in the `slide-elements` image element already included in the initial QMD, then call deck_update with the complete QMD to embed and render it. An initial missing-image warning is intermediate, not completion. Check displayed aspect ratio and crop in every preview.
 
-    The returned `src` is the filename alone (for example `hero.png`), not the `path` value
-    (`images/hero.png`). Put that exact `src` into a freeform `slide-elements` image element. The
-    renderer resolves it relative to the deck QMD's images/ directory and warns if the PNG cannot
-    be embedded.
-    """
+The returned `src` is the filename alone (for example `hero.png`), not the `path` value `images/hero.png`. The renderer resolves it relative to the deck QMD's images/ directory; warn if the PNG cannot be embedded."""
     from PIL import Image, UnidentifiedImageError
 
     _deck, _metadata, _qmd = _read_deck(deck_id)
@@ -694,8 +690,6 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     slides_with_notes = sum(item["has_notes"] for item in notes_by_slide)
     summary = {
         "deck_id": deck_id,
-        "qmd_path": str(qmd.resolve()),
-        "pptx_path": str(pptx_path.resolve()),
         "slide_count": len(images),
         "presenter_notes": {
             "slides_with_notes": slides_with_notes,
@@ -1036,6 +1030,13 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+def get_creation_guide() -> dict[str, str]:
+    """Return the general slide design guide from docs/SLIDE_DESIGN_GUIDE.md."""
+    guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
+    return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
+
+
+@mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy") -> list[TextContent | ImageContent]:
     """Create one deck from complete QMD content; pass generation_mode='freeform'.
 
@@ -1044,15 +1045,45 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     but never invent facts. Decide each slide's subject, composition, and key elements before production, and state
     which attributes (such as color, type, spacing, shapes, or placement) are borrowed from samples or templates.
 
+    The following information-selection and composition defaults apply only where the requester has not fixed the
+    content or structure; supplied production instructions take precedence.
+    First organize the presentation's purpose, audience, and flow; assign each slide a role and decide what the audience
+    should understand from it. Select and regroup source information for the talk rather than only shortening it. Review
+    the explanation granularity, consolidate related concrete tasks under one task name when appropriate, and put detail
+    in presenter notes. For status reports, prioritize current state and remaining work over history. Use whitespace
+    intentionally; do not enlarge elements or add illustrations only to fill empty space. Use cards and borders to group
+    related information, keep an item's illustration and name together, and use arrows or dividers only for real grouping,
+    order, direction, or continuity. Choose element shapes and styling to match the template and stated preferences. By default, use
+    slide-elements rather than ordinary Markdown bullets or tables for designed slides; preserve a list or table when the
+    requester explicitly specifies it. Match screenshots
+    to their purpose and keep titles concise without repeating shared information in the body.
+
+    For images, include the intended image element and its planned filename as src in this complete initial QMD. Since
+    deck_upload_image requires an existing deck_id, render first, upload the PNG after receiving deck_id, then call
+    deck_update with the complete QMD to embed and render the image. A missing-image warning during the initial render is
+    an intermediate state; do not report completion until the image is registered and appears in the final preview.
+
+    If the requester has specified the structure, wording, shapes, images, placement, or notes, treat those as binding
+    production instructions and do not redesign them or add unspecified cards, borders, copy, or decoration. Make only
+    implementation adjustments such as dimensions, spacing, asset choice, or line breaks. Record any necessary deviation
+    and its reason, then compare the finished preview with the instructions. A design rough is not required; when none
+    is provided, the producer remains responsible for the design.
+
     This creates one deck_id. For every later content or design revision, call deck_update with that same deck_id;
     deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
-    Upload PNGs with deck_upload_image and use the returned filename `src` (for example `hero.png`, not `images/hero.png`)
-    in image elements. An arrow element defaults to a thick block arrow; `thickness_cm` defaults to 1.2.
-    The response includes absolute `qmd_path` and `pptx_path`; retrieve PowerPoint from `deck.pptx` in that folder.
-    Use slide-elements shapes/cards for designed layouts and .notes on every slide. After rendering, inspect all
-    returned slide preview images, call deck_get_qmd, and require presenter_notes.complete=true before completion.
+    Use slide-elements for designed layouts. Follow the requested notes scope; when none is stated, include .notes on every slide. After rendering, call deck_get_qmd
+    and inspect every returned preview against the production instructions. Check missing or overflowing text, unnatural
+    Japanese word breaks, whether visible annotations and supplemental conditions are near their related text or shapes,
+    whether shapes/images express the required grouping and relationships, unspecified decoration, and image presence,
+    aspect ratio, and crop. Check that presenter_notes.slides matches the requested notes scope. Require
+    presenter_notes.complete=true when notes are expected on every slide (the default). If a problem remains,
+    fix it with deck_update on the same deck_id and inspect every page again; report any unresolved page number, issue,
+    and reason.
     Never report completion for starter or placeholder-only content. Do not use computer-use or GUI operations.
-    """
+    After changing MCP tool descriptions, reconnect or refresh the client and retrieve the tool list again.
+
+
+For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. Arrows default to thick block arrows with `thickness_cm: 1.2`. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
     deck_dir = _new_deck_dir(name, deck_id)
@@ -1074,13 +1105,14 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
             result.append(TextContent(
                 type="text",
                 text=(
-                    f"Saved files: QMD {qmd.resolve()}; PPTX {qmd.with_suffix('.pptx').resolve()}. Read deck.pptx directly from the deck folder for file retrieval. "
+                    f"Saved files: QMD {qmd.resolve()}; PPTX {qmd.with_suffix('.pptx').resolve()}. "
+                    "Read deck.pptx directly from the deck folder for file retrieval. "
                     "Use the same deck_id for all revisions: call deck_update to write complete content and regenerate; "
                     "do not create another deck for the same material. Use generation_mode='freeform' and freeform "
-                    "slide-elements shapes/cards. Uploaded image `src` is the returned filename only (e.g. `hero.png`), "
-                    "not the `path` value `images/hero.png`; arrows default to thick block arrows. "
-                    "put a .notes block on every slide. Before completion, call deck_get_qmd, inspect every returned "
-                    "preview image, and require presenter_notes.complete=true. If notes are missing or content is "
+                    "slide-elements, and follow the requested notes scope (default: a .notes block on every slide). "
+                    "Before completion, call deck_get_qmd, inspect every returned "
+                    "preview image, and verify note coverage matches the requested scope (default: every slide; "
+                    "presenter_notes.complete=true for that default). If required notes are missing or content is "
                     "incomplete, including placeholder-only slides, update this deck_id and check again. Do not use GUI/computer-use or create a separate PPTX."
                 ),
             ))
@@ -1093,18 +1125,41 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
 
     If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
     placement without asking for design requirements; use reasonable choices and do not invent facts. Decide each
-    slide's subject, composition, and key elements before production, and state which attributes are borrowed from
-    samples or templates. Use generation_mode='freeform', design with slide-elements, and include .notes on every slide.
-    Upload images with deck_upload_image, then use its returned filename-only src (for example `hero.png`, not
-    `images/hero.png`) in an image slide-element. The renderer resolves src inside the deck's images/ directory and
-    emits a warning if the image is missing or cannot be embedded. Arrows render as thick block arrows by default;
-    `thickness_cm` defaults to 1.2. The response includes absolute `qmd_path` and `pptx_path`; read `deck.pptx`
-    directly from the deck folder to retrieve the PowerPoint file.
+    slide's role within the content and structure the requester has not specified. The following information-selection
+    defaults apply only to unspecified content or structure; supplied production instructions take precedence. Organize
+    the presentation's purpose, audience, and flow. Select information for the talk,
+    reconsider grouping and explanation granularity, consolidate related concrete tasks when appropriate, and move
+    detail to presenter notes. For status reports, emphasize current state and remaining work. Use whitespace without
+    filling it needlessly; group related information when useful, keep an item's illustration with its name,
+    and use arrows/dividers only to show actual relationships. Match element styling to the template and stated preferences. Keep titles concise and match screenshot scope to purpose.
+
+    By default, use freeform slide-elements instead of ordinary Markdown bullets or tables for designed slides; preserve
+    a list or table if the requester explicitly specified it. If an initial QMD references an image not yet uploaded,
+    register it with deck_upload_image after obtaining deck_id, then call deck_update with the complete QMD to embed and
+    render it. An initial missing-image warning is intermediate and must be resolved before completion.
+
+    Treat requester-specified structure, wording, shapes, images, placement, and notes as binding instructions. Do not
+    redesign them or add unspecified groupings, borders, copy, or decoration. Make only needed implementation adjustments;
+    record any required deviations and reasons, and compare the result with the instructions. Without a design rough,
+    the producer remains responsible for the design. Use generation_mode='freeform' and design with slide-elements.
+    Follow the requested notes scope; when none is stated, include .notes on every slide, connecting transitions and
+    retaining omitted timing, conditions, or owners for oral delivery.
+    For a new deck, place the intended image element and its planned filename as src in the initial QMD. After deck_render
+    returns deck_id, upload the PNG with deck_upload_image and call deck_update with the complete QMD; the returned src
+    should match the planned filename. Resolve any initial missing-image warning before final review.
     This replaces the QMD body and removes images filled into PPTX slots; the existing generation mode is preserved
-    unless explicitly changed. Before completion, call deck_get_qmd, inspect every returned preview image, and require
-    presenter_notes.complete=true. Do not report completion while placeholder content remains. Do not use computer-use/GUI
-    or generate a separate PPTX.
-    """
+    unless explicitly changed. Before completion, call deck_get_qmd and inspect every returned preview against the
+    production instructions. Check missing/overflowing text, unnatural Japanese word breaks, whether visible annotations
+    and supplemental conditions sit near their related targets, grouping and relationships, unspecified decoration, and
+    image presence, aspect ratio, and crop. Verify presenter_notes.slides matches the requested notes scope. Require
+    presenter_notes.complete=true when notes are expected on every slide (the default). Fix issues with this same
+    deck_id and inspect all pages again; report unresolved page numbers, issues, and reasons. Do not report completion
+    while placeholder content remains. Do not use computer-use/GUI
+    or generate a separate PPTX. After changing MCP tool descriptions, reconnect or refresh the client and retrieve the
+    tool list again.
+
+
+For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. Arrows default to thick block arrows with `thickness_cm: 1.2`. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
@@ -1189,7 +1244,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
-    """Preview every rendered slide and report whether every slide in the PPTX contains presenter notes."""
+    """Return every rendered slide preview and presenter notes coverage. Inspect each page against its instructions for content, layout, Japanese line breaks, proximity of visible annotations, relationships, decoration, and image presence, aspect ratio, and crop."""
     return _render_deck(deck_id)
 
 

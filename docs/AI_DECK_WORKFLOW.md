@@ -1,6 +1,6 @@
 # AI向けデッキ制作ガイド
 
-このガイドは、md-slide-tool MCPを使うAIが資料の器だけを作る、別々のデッキへ内容を分散する、発表者ノートを落とす、またはGUIで書き出すといった誤った経路を避けるための手順です。
+このガイドは、md-slide-tool MCPを使うAIが資料の器だけを作る、別々のデッキへ内容を分散する、指定された発表者ノートを落とす、またはGUIで書き出すといった誤った経路を避けるための手順です。
 
 ## 固定する制作経路
 
@@ -8,13 +8,19 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 
 1. 制作前に `templates_list` と対象テンプレートの `template_info` を呼び、サイズ、配色、フォント、図形、要素の指定方法を確認します。
 2. **新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、`generation_mode='freeform'` を指定します。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
-3. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
-4. 画像を使う場合は `deck_upload_image` でデッキへPNGをアップロードし、返された `src` をそのまま `slide-elements` の `image` 要素で参照します。`src` はファイル名だけ（例 `undraw_web-infographic_fq8m.png`）です。返却値の `path` は `images/undraw_web-infographic_fq8m.png` ですが、QMDには `src` の値を書きます。レンダラーはQMDのあるデッキフォルダ内の `images/` から解決します。画像をローカルパスや別の添付PPTXから直接差し込みません。
+3. 画像を使う場合、`deck_upload_image` は既存の `deck_id` が必要なため、最初の `deck_render` より先には呼べません。初回QMDには画像の配置を含む完成形の `image` 要素と、アップロード予定のファイル名を `src` として書きます。初回レンダー時にその画像が未登録で警告されても中間状態であり、完成ではありません。`deck_render` から `deck_id` を受け取った後に `deck_upload_image` でPNGを登録し、同じ `deck_id` に `deck_update` で画像を含む完全なQMD本文を渡して再生成します。アップロード画像をローカルパスや別の添付PPTXから直接差し込みません。
+  - 画像を使う場合は `deck_upload_image` でデッキへPNGをアップロードし、返された `src` をそのまま `slide-elements` の `image` 要素で参照します。`src` はファイル名だけ（例 `undraw_web-infographic_fq8m.png`）です。返却値の `path` は `images/undraw_web-infographic_fq8m.png` ですが、QMDには `src` の値を書きます。レンダラーはQMDのあるデッキフォルダ内の `images/` から解決します。画像をローカルパスや別の添付PPTXから直接差し込みません。
+4. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
 5. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、再度確認します。
 
-この順序はMCPの引数に沿っています。`deck_render` が新規デッキの `deck_id` を返し、`deck_update` は既存の `deck_id` を必要とするため、新規作成前に `deck_update` を呼ぶことはできません。資料の内容は最初の `deck_render` からQMDに入れ、以後の編集を `deck_update` に集約してください。
+この順序はMCPの引数に沿っています。`deck_render` が新規デッキの `deck_id` を返し、`deck_upload_image` と `deck_update` は既存の `deck_id` を必要とするため、新規作成前にそれらを呼ぶことはできません。資料の内容と画像の配置は最初の `deck_render` からQMDに入れ、画像登録後の正式なレンダーを含む以後の編集は `deck_update` に集約してください。初回の画像未登録警告が解消され、保存QMDとプレビューに画像が反映されてから完成確認を行います。
 
-## デザインするスライドの作り方
+## デザイン方針の参照
+
+デザイン判断の優先順位、AIお任せ／決定済みの制作パターン、情報選択、余白、素材、ノートの一般ルールは [`SLIDE_DESIGN_GUIDE.md`](SLIDE_DESIGN_GUIDE.md) を正本として参照します。QMDの要素例は `slide-elements` fenced block を使い、実装の要素スキーマは `template_info` と `FREEFORM_MANUAL_IMPORT.md` で確認します。
+
+この文書ではMCP制作手順として、デザインを伴う場合は `generation_mode='freeform'` を指定し、QMDの各ページを `slide-elements` で実装します。依頼者が箇条書きや表を指定した場合は、その構造を保ちます。
+
 
 - デザインラフがない場合は、制作側（Codex）が構成・主題・構図・配置を決めて制作します。デザイン要件を質問せず、素材と既定ガイドから合理的に判断します。ただし、素材にない事実は作りません。
 - 制作前に各ページの主題・構図・主要要素を決めます。見本やテンプレートを参照するときは、色・フォント・余白・図形・配置など、どの属性を参考にするか明確にします。
@@ -27,9 +33,11 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 
 ## 発表者ノート
 
-- すべてのスライドに `::: {.notes}` と `:::` で囲んだ `.notes` ブロックを1つ書きます。ノート本文は発表者が口頭で補う説明にします。
-- 生成後は `deck_get_qmd` で保存QMDを読み、各スライドにノートが記述されていることを確認します。
-- `deck_preview` を呼び、返るJSONの `presenter_notes.complete` が `true`、`slides_with_notes` と `slide_count` が一致していることを確認します。`presenter_notes.slides` で欠落ページも確認できます。falseまたは枚数不一致なら、同じ `deck_id` に `deck_update` し、再生成後に確認し直します。
+- [`SLIDE_DESIGN_GUIDE.md`](SLIDE_DESIGN_GUIDE.md) のノート指定に従います。指定がなければ既定は全ページです。
+- ノートを書くページでは `::: {.notes}` と `:::` で囲んだ `.notes` ブロックを1つ置き、発表者が口頭で補う説明にします。
+- ノートの要否にかかわらず、保存QMDとプレビューを確認するMCP手順は以下の通りです。
+- 生成後は `deck_get_qmd` で保存QMDを読み、指定されたページにノートが記述されていることを確認します。
+- `deck_preview` を呼び、返るJSONの `presenter_notes.slides` で利用者が指定したノート範囲と一致するか確認します。全ページが指定範囲の場合（指定がない場合の既定を含む）は、`presenter_notes.complete` が `true` で `slides_with_notes` と `slide_count` が一致することも確認します。不一致なら、同じ `deck_id` に `deck_update` し、再生成後に確認し直します。
 
 記法例:
 
@@ -52,36 +60,17 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
   line_color: outline
   text: "現状を確認"
   font_size: 26
-- id: next-arrow
-  type: arrow
-  x: 15
-  y: 8
-  w: 5
-  h: 0
-  color: accent
-  thickness_cm: 1.2
-- id: uploaded-image
-  type: image
-  src: undraw_web-infographic_fq8m.png
-  x: 20
-  y: 2
-  w: 10
-  h: 6
 ```
 ````
 
-画像例では、先に `deck_upload_image` へ `undraw_web-infographic_fq8m.png` をアップロードし、返された `src` の値を使用します。`src: images/undraw_web-infographic_fq8m.png` やローカル絶対パスは使用しません。画像が見つからない、PNGとして読めない、またはPPTXへ埋め込めない場合は警告が返るため、警告一覧を確認して修正します。
-
 ## 完了前の必須確認
 
-1. `deck_get_qmd` を呼び、意図した全スライド、各スライドの `slide-elements`、全スライド分の `.notes` が保存されたことを確認します。
-2. `deck_preview` を呼び、返されたすべてのプレビュー画像をページ順に見ます。文字や図形の欠け・重なり・小さすぎる文字、デザインの単調さ、内容の抜けがあれば修正します。
-3. `presenter_notes.complete` が `true` であり、スライド枚数とノート入り枚数が一致することを確認します。
-4. QMDやプレビューが器・仮スライドのまま、必要なページが欠けている、ノートがない、またはプレビューを未確認の状態では完了を報告しません。
+1. `deck_get_qmd` を呼び、意図した全スライドと各スライドの `slide-elements` が保存されたことを確認します。ノートを指定したページには `.notes` が保存されていることも確認します。
+2. `deck_preview` を呼び、返されたすべてのプレビュー画像をページ順に見て、制作指示と掲載文章・図形・画像・構図が一致しているか確認します。各ページで、文字の欠けやはみ出し、日本語の単語途中での不自然な改行、注釈や補足条件と対象要素との距離、図形や画像が指定されたまとまり・関係を表しているか、指定されていない枠や装飾がないかを確認します。必要な画像が実際に表示され、縦横比と切り取り範囲が適切かも確認します。
+3. `presenter_notes.slides` のノート有無が利用者の指定と一致することを確認します。全ページにノートを指定した場合、または既定のノート scope の場合は `presenter_notes.complete` が `true` で、ノート入り枚数とスライド枚数が一致することを確認します。ノート不要または一部ページのみの指定では、その指定範囲との一致を確認します。
+4. QMDやプレビューが器・仮スライドのまま、必要なページが欠けている、指定されたノートがない、またはプレビューを未確認の状態では完了を報告しません。問題があれば同じ `deck_id` に `deck_update` し、再度全ページを確認します。修正できない問題は、ページ番号、内容、修正できない理由を報告します。
 
 プレビューとQMDの確認を終えてから、変更内容と未解決点を報告します。PowerPoint GUIを使った書き出し先探しや画面操作は制作工程に含めません。
-
-`deck_render` / `deck_update` の応答には、保存されたQMDとPPTXの絶対パスが含まれます。ファイル取得時は応答にあるデッキフォルダ内の `deck.pptx` を直接読みます。PDF取得ツールはありません（未決定）。
 
 ## MCP説明文を変更したとき
 
