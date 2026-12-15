@@ -333,11 +333,42 @@ class McpServerUnitTests(unittest.TestCase):
         sample = Presentation(str(sample_path))
         self.assertEqual(len(sample.slides), 4)
 
+        for slide_number, slide in enumerate(sample.slides, start=1):
+            for shape in slide.shapes:
+                if shape.has_text_frame and (
+                    shape.is_placeholder or shape.shape_type == MSO_SHAPE_TYPE.TEXT_BOX
+                ):
+                    self.assertEqual(
+                        shape.line.fill.type,
+                        MSO_FILL_TYPE.BACKGROUND,
+                        f"slide {slide_number}, {shape.name} should not have a text-box outline",
+                    )
+
         card = next(shape for shape in sample.slides[2].shapes if shape.name.startswith("Card "))
         self.assertEqual(card.fill.fore_color.rgb, RGBColor(0xFF, 0xFF, 0xFF))
         self.assertEqual(card.line.color.rgb, RGBColor(0x27, 0x86, 0x4A))
         self.assertAlmostEqual(card.line.width.pt, 4.5)
         self.assertAlmostEqual(card.adjustments[0], 0.167, places=3)
+        accent = next(shape for shape in sample.slides[2].shapes if shape.name == "Accent Angular Example")
+        self.assertEqual(accent.fill.fore_color.rgb, RGBColor(0xF4, 0xB7, 0x40))
+        self.assertEqual(accent.shape_type, MSO_SHAPE_TYPE.AUTO_SHAPE)
+        vertical_divider = next(shape for shape in sample.slides[2].shapes if shape.name == "Green Divider")
+        horizontal_divider = next(shape for shape in sample.slides[2].shapes if shape.name == "Horizontal Divider Example")
+        self.assertEqual(vertical_divider.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
+        self.assertEqual(horizontal_divider.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
+        accent_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Accent Example Caption")
+        divider_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Divider Example Caption")
+        self.assertEqual(accent_caption.text, "単調な時だけの追加例")
+        self.assertEqual(divider_caption.text, "仕切り棒")
+        self.assertGreaterEqual(accent_caption.top, accent.top + accent.height)
+        self.assertGreaterEqual(divider_caption.top, horizontal_divider.top + horizontal_divider.height)
+        self.assertLess(accent_caption.left + accent_caption.width, card.left)
+        self.assertLess(divider_caption.left + divider_caption.width, card.left)
+        self.assertLess(accent_caption.top + accent_caption.height, divider_caption.top)
+        white_fill_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "TextBox 6")
+        self.assertLess(accent_caption.left + accent_caption.width, white_fill_caption.left)
+        self.assertEqual(accent_caption.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        self.assertEqual(divider_caption.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
         arrow = next(shape for shape in sample.slides[2].shapes if shape.name == "Green Block Arrow")
         self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
         self.assertEqual(arrow.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
