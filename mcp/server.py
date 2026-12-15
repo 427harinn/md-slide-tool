@@ -530,7 +530,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "role": "basic_card_form",
             },
             "supplementary_elements": {
-                "priority": "Follow template-specified accents first; consider additions when the template provides little relevant accent material.",
+                "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
                 "examples_not_requirements": True,
                 "divider_bars": {
                     "orientation": ["vertical", "horizontal"],
@@ -541,6 +541,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "contrasting_accent_shape": {
                     "color": "Choose to fit the template and page; no fixed color.",
                     "shape_example": "Angular and unoutlined beside rounded cards",
+                    "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
                 },
                 "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
                 "composition": "Choose a composition suited to each page's content.",
@@ -1129,8 +1130,9 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     conditions in presenter notes. For status reports, prioritize current state and remaining work over history. Use whitespace
     intentionally; do not enlarge elements or add illustrations only to fill empty space. Use cards and borders to group
     related information, keep an item's illustration and name together, and use arrows or dividers only for real grouping,
-    order, direction, or continuity. Follow template-specified accents first; consider supplementary shapes or dividers when
-    the template provides little relevant material, and choose styling to fit the template and stated preferences. By default, use
+    order, direction, or continuity. Use base colors by default and follow template-specified accents first; add an accent only when a page would
+    otherwise be monotonous and there is a clear reason for it, not as decoration on every page. Consider supplementary
+    shapes or dividers when the template provides little relevant material, and choose styling to fit the template and stated preferences. By default, use
     slide-elements rather than ordinary Markdown bullets or tables for designed slides; preserve a list or table when the
     requester explicitly specifies it. Match screenshots
     to their purpose and keep titles concise without repeating shared information in the body.
@@ -1210,7 +1212,8 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     catchphrase to every page. Use a short noun phrase that names the topic as the title. Put detailed reasons, sources,
     and calculation conditions in presenter notes. For status reports, emphasize current state and remaining work. Use whitespace without
     filling it needlessly; group related information when useful, keep an item's illustration with its name,
-    and use arrows/dividers only to show actual relationships. Follow template-specified accents first; consider supplementary
+    and use arrows/dividers only to show actual relationships. Use base colors by default and follow template-specified accents first; add an accent only when a page would
+    otherwise be monotonous and there is a clear reason for it, not as decoration on every page. Consider supplementary
     shapes or dividers when the template provides little relevant material. Match styling to the template and stated preferences.
     Keep titles concise and match screenshot scope to purpose.
 

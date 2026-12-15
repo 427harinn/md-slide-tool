@@ -35,7 +35,8 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
         self.assertIn("Priority of instructions", result["content"])
         self.assertIn("Composition examples", result["content"])
-        self.assertIn("Follow the template's specified shapes, colors, and accents first", result["content"])
+        self.assertIn("Use the template's base colors as the default", result["content"])
+        self.assertIn("only when a page would otherwise be monotonous and there is a clear reason", result["content"])
         self.assertIn("an angular, unoutlined shape", result["content"])
         self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", result["content"])
         self.assertIn("Decide what to show to explain the point before deciding what to write", result["content"])
@@ -63,7 +64,8 @@ class McpServerUnitTests(unittest.TestCase):
             description = " ".join(tool.__doc__.split())
             self.assertIn("purpose, audience, and flow", description)
             self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", description)
-            self.assertIn("Follow template-specified accents first", description)
+            self.assertIn("Use base colors by default and follow template-specified accents first", description)
+            self.assertIn("only when a page would otherwise be monotonous and there is a clear reason", description)
             self.assertIn("Put detailed reasons, sources, and calculation", description)
             self.assertIn("binding", description)
             self.assertIn("supplied production instructions take precedence", description)
@@ -286,7 +288,7 @@ class McpServerUnitTests(unittest.TestCase):
                     "role": "basic_card_form",
                 },
                 "supplementary_elements": {
-                    "priority": "Follow template-specified accents first; consider additions when the template provides little relevant accent material.",
+                    "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
                     "examples_not_requirements": True,
                     "divider_bars": {
                         "orientation": ["vertical", "horizontal"],
@@ -295,6 +297,7 @@ class McpServerUnitTests(unittest.TestCase):
                     "contrasting_accent_shape": {
                         "color": "Choose to fit the template and page; no fixed color.",
                         "shape_example": "Angular and unoutlined beside rounded cards",
+                        "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
                     },
                     "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
                     "composition": "Choose a composition suited to each page's content.",
@@ -398,7 +401,8 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(accent.fill.type, MSO_FILL_TYPE.SOLID)
         self.assertEqual(accent.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
         accent_label = next(shape for shape in page.shapes if shape.name == "Accent Example Caption")
-        self.assertIn("\u6750\u6599\u304c\u5c11\u306a\u3044\u5834\u5408\u306e\u8ffd\u52a0\u4f8b", accent_label.text)
+        self.assertIn("\u5358\u8abf\u306a\u6642\u3060\u3051", accent_label.text)
+        self.assertIn("\u7406\u7531\u304c\u3042\u308b\u5834\u5408\u306e\u307f", accent_label.text)
         self.assertIn("\u8272\u306f\u4e00\u4f8b", accent_label.text)
         self.assertLess(accent.top + accent.height, accent_label.top)
         horizontal_divider = next(shape for shape in page.shapes if shape.name == "Horizontal Divider Example")
