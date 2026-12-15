@@ -523,10 +523,9 @@ def _template_info(template_id: str) -> dict[str, Any]:
         materials["shape_and_color_samples"] = {
             "card": {
                 "shape": "rounded_rectangle",
-                "fill": ["none", "white (bg1)"],
+                "fill_color_hex": "#FFFFFF",
                 "line_color_hex": "#0066FF",
                 "line_width_pt": 4.5,
-                "line_width_variant_pt": 3.0,
                 "corner_radius": 0.167,
             },
             "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
