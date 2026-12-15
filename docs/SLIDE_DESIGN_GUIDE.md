@@ -105,7 +105,21 @@ Automated design-related checks should warn only about issues they can identify 
 
 ## Final visual review
 
-After production, a reviewer other than the producer (for example, an independent agent) must inspect every page. Check for monotony, whitespace, hierarchy between main and supporting text, alignment, the reason for each accent, and overlaps. If an issue is found, correct the deck and have the reviewer inspect every page again. The reviewer should consider the full sequence as well as individual pages.
+After production, a reviewer other than the producer (for example, an independent agent) must inspect every page. The reviewer should consider the full sequence as well as individual pages, and report findings page by page using this checklist:
+
+- [ ] **Monotony:** Does the sequence repeat the same composition without a reason, or does each page's layout serve its message?
+- [ ] **Whitespace balance:** Is whitespace distributed intentionally, without a large empty area (for example, an empty lower half) or a cramped area that makes the page hard to read?
+- [ ] **Text hierarchy:** Are the main point and supporting text clearly distinguished by weight, size, or color, rather than all text having the same emphasis?
+- [ ] **Alignment:** Is alignment chosen by role (for example, centered headings or short labels, left-aligned explanations) and consistent within each group?
+- [ ] **Accent reason:** Does every accent shape or color have a clear purpose, such as relieving monotony or marking a key point? Flag decorative accents with no reason, and accents used on every page by default.
+- [ ] **Overlaps:** Do any elements overlap unintentionally, including numbers, labels, arrows, or captions covering text or card borders?
+- [ ] **Overflow and bounds:** Does any text overflow its box, break unnaturally mid-word, shrink unintentionally, or extend beyond the slide or its card?
+- [ ] **Image display:** Does every image actually appear, with the intended crop and aspect ratio, and without unintended reuse of the same image?
+- [ ] **Master elements:** Are template master elements such as logos, copyright notices, and page furniture visible and not covered or hidden by added shapes?
+- [ ] **Repeated supplementary text:** Are supplementary lines, summaries, or catchphrases repeated on every page without adding information?
+- [ ] **Titles and notes:** Is each title a short phrase naming the topic, and do presenter notes (when required) connect each page to the previous and next pages?
+
+If an issue is found, correct the deck and have the reviewer inspect every page again against the same checklist. Do not finish while a checklist item is failing without an explicit reason.
 
 ## Composition examples
 
