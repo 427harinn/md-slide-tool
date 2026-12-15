@@ -145,6 +145,7 @@ LEGACY_DECKS_ROOT = (MAIN_REPOSITORY_ROOT / "decks").resolve()
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
 BUILTIN_TEMPLATES = {
     "company_blue": "Company Blue",
+    "garden_green": "Garden Green",
     "waves_blue": "Waves Blue",
 }
 TEMPLATE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
@@ -455,7 +456,14 @@ def _template_body_text_style(pptx_path: Path) -> dict[str, Any]:
 def _template_info(template_id: str) -> dict[str, Any]:
     folder = _template_dir(template_id)
     presentation = Presentation(str(folder / "template.pptx"))
-    if template_id == "company_blue":
+    if template_id == "garden_green":
+        palette = _template_palette(folder / "template.pptx")
+        outline = {
+            "source": "mcp/templates/garden_green/style.css: card border; representative template cards",
+            "color_hex": "#27864A",
+            "width_pt": 4.5,
+        }
+    elif template_id == "company_blue":
         palette = _template_palette(folder / "template.pptx")
         outline = {
             "source": "mcp/templates/company_blue/style.css: card border; representative template cards",
@@ -494,9 +502,11 @@ def _template_info(template_id: str) -> dict[str, Any]:
     semantic_styles = (
         {"accent": "#2563EB", "surface": "#E2E8F0", "outline": "#2563EB", "text": "#0F2A4D", "muted": "#64748B", "white": "#FFFFFF"}
         if template_id == "waves_blue" else
+        {"accent": "#27864A", "surface": "lt2", "outline": "#27864A", "text": "dk1", "muted": "dk2", "white": "lt1"}
+        if template_id == "garden_green" else
         {"accent": "#0066FF", "surface": "lt2", "outline": "#0066FF", "text": "dk1", "muted": "dk2", "white": "lt1"}
     )
-    sample_deck_path = f"mcp/templates/{template_id}/sample_template.pptx" if template_id in {"waves_blue", "company_blue"} else None
+    sample_deck_path = f"mcp/templates/{template_id}/sample_template.pptx" if template_id in {"waves_blue", "company_blue", "garden_green"} else None
     materials = {
         "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
         "variants": ["cards", "text", "sep"],
@@ -550,6 +560,44 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
             "divider": {"shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19},
             "main_color_hex": "#0066FF",
+            "text_box": {
+                "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
+                "margins_cm": {"left": 0.25, "right": 0.25, "top": 0.13, "bottom": 0.13},
+                "align": "left", "fill": "none",
+            },
+        }
+        materials["sample_deck_path"] = sample_deck_path
+    elif template_id == "garden_green":
+        materials["shape_and_color_samples"] = {
+            "card": {
+                "shape": "rounded_rectangle",
+                "fill_color_hex": "#FFFFFF",
+                "line_color_hex": "#27864A",
+                "line_width_pt": 4.5,
+                "corner_radius": 0.167,
+                "role": "basic_card_form",
+            },
+            "supplementary_elements": {
+                "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
+                "examples_not_requirements": True,
+                "divider_bars": {
+                    "orientation": ["vertical", "horizontal"],
+                    "shape": "rectangle",
+                    "color": "Choose to fit the template and page; no fixed color.",
+                    "width_cm": 0.19,
+                },
+                "contrasting_accent_shape": {
+                    "color": "Choose to fit the template and page; no fixed color.",
+                    "shape_example": "Angular and unoutlined beside rounded cards",
+                    "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
+                },
+                "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
+                "composition": "Choose a composition suited to each page's content.",
+                "master_branding": "This template contains no logos or copyright notices.",
+            },
+            "arrow": {"shape": "block_arrow", "fill_color_hex": "#27864A"},
+            "divider": {"shape": "rectangle", "color": "#27864A", "width_cm": 0.19},
+            "main_color_hex": "#27864A",
             "text_box": {
                 "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
                 "margins_cm": {"left": 0.25, "right": 0.25, "top": 0.13, "bottom": 0.13},

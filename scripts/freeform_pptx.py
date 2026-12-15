@@ -43,6 +43,10 @@ SEMANTIC_STYLES = {
         "accent": "#0066FF", "surface": "lt2", "outline": "#0066FF",
         "text": "dk1", "muted": "dk2", "white": "lt1",
     },
+    "garden_green": {
+        "accent": "#27864A", "surface": "lt2", "outline": "#27864A",
+        "text": "dk1", "muted": "dk2", "white": "lt1",
+    },
 }
 
 
