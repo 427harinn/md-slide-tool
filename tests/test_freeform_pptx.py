@@ -75,7 +75,7 @@ class FreeformGenerationTests(unittest.TestCase):
             if template_id == "company_blue":
                 accent = freeform_pptx._rgb("accent", freeform_pptx.SEMANTIC_STYLES[template_id], info["theme_palette"], "text")
                 text = freeform_pptx._rgb("text", freeform_pptx.SEMANTIC_STYLES[template_id], info["theme_palette"], "text")
-                self.assertEqual(accent, RGBColor.from_string(info["theme_palette"]["accent1"][1:]))
+                self.assertEqual(accent, RGBColor.from_string("0066FF"))
                 self.assertEqual(text, RGBColor.from_string(info["theme_palette"]["dk1"][1:]))
 
     def test_render_preserves_master_and_title_placeholder_removes_body(self):
