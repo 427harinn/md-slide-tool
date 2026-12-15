@@ -268,9 +268,9 @@ class McpServerUnitTests(unittest.TestCase):
             info["materials"]["shape_and_color_samples"],
             {
                 "card": {
-                    "shape": "rounded_rectangle", "fill": ["none", "white (bg1)"],
+                    "shape": "rounded_rectangle", "fill_color_hex": "#FFFFFF",
                     "line_color_hex": "#0066FF", "line_width_pt": 4.5,
-                    "line_width_variant_pt": 3.0, "corner_radius": 0.167,
+                    "corner_radius": 0.167,
                 },
                 "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
                 "divider": {"shape": "rectangle", "fill_color_hex": "#0066FF", "width_cm": 0.19},
@@ -345,22 +345,26 @@ class McpServerUnitTests(unittest.TestCase):
 
         page = sample.slides[2]
         cards = [shape for shape in page.shapes if shape.name.startswith("Card ")]
-        self.assertEqual(len(cards), 3)
-        for shape in cards:
-            self.assertEqual(shape.auto_shape_type, MSO_SHAPE.ROUNDED_RECTANGLE)
-            self.assertEqual(shape.line.color.rgb, RGBColor(0x00, 0x66, 0xFF))
-            self.assertAlmostEqual(shape.adjustments[0], 0.1667, places=3)
-            expected_bounds = {
-                "Card No Fill 4.5pt": (1.5, 2.5, 8.0, 3.25),
-                "Card White Fill 4.5pt": (10.5, 2.5, 8.0, 3.25),
-                "Card No Fill 3pt": (19.5, 2.5, 5.5, 3.25),
-            }[shape.name]
-            self.assertEqual(tuple(round(value / 360000, 2) for value in (shape.left, shape.top, shape.width, shape.height)), expected_bounds)
-        self.assertEqual({round(shape.line.width.pt, 1) for shape in cards}, {3.0, 4.5})
-        white_card = next(shape for shape in cards if shape.name == "Card White Fill 4.5pt")
-        self.assertEqual(white_card.fill.fore_color.rgb, RGBColor(0xFF, 0xFF, 0xFF))
-        no_fill_card = next(shape for shape in cards if shape.name == "Card No Fill 4.5pt")
-        self.assertEqual(no_fill_card.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card.name, "Card White Fill 4.5pt")
+        self.assertEqual(card.auto_shape_type, MSO_SHAPE.ROUNDED_RECTANGLE)
+        self.assertEqual(card.line.color.rgb, RGBColor(0x00, 0x66, 0xFF))
+        self.assertAlmostEqual(card.line.width.pt, 4.5)
+        self.assertAlmostEqual(card.adjustments[0], 0.1667, places=3)
+        self.assertEqual(tuple(round(value / 360000, 2) for value in (card.left, card.top, card.width, card.height)), (12.93, 2.5, 8.0, 3.25))
+        self.assertEqual(card.fill.fore_color.rgb, RGBColor(0xFF, 0xFF, 0xFF))
+        heading = next(shape for shape in page.shapes if shape.name == "TextBox 2")
+        self.assertEqual(heading.text, "\u89d2\u4e38\u30ab\u30fc\u30c9")
+        self.assertLess(heading.top + heading.height, card.top)
+        card_caption = next(shape for shape in page.shapes if shape.name == "TextBox 6")
+        card_center = card.left + card.width / 2
+        self.assertAlmostEqual(heading.left + heading.width / 2, card_center, delta=3600)
+        self.assertAlmostEqual(card_caption.left + card_caption.width / 2, card_center, delta=3600)
+        self.assertEqual(heading.text_frame.paragraphs[0].alignment, PP_ALIGN.CENTER)
+        self.assertEqual(card_caption.text_frame.paragraphs[0].alignment, PP_ALIGN.CENTER)
+        self.assertFalse(any(shape.name in {"Card No Fill 4.5pt", "TextBox 4", "Card No Fill 3pt", "TextBox 8"} for shape in page.shapes))
+        self.assertEqual(card_caption.text, "\u767d\u5857\u308a\uff08bg1\uff09 / 4.5 pt")
         arrow = next(shape for shape in page.shapes if shape.name == "Blue Block Arrow")
         self.assertEqual(arrow.auto_shape_type, MSO_SHAPE.DOWN_ARROW)
         self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x00, 0x66, 0xFF))
