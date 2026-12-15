@@ -1,0 +1,325 @@
+# Slide Design Guide
+
+This guide describes general decisions for creating presentation slides. Follow the request and available template materials first; use this guide only where they leave room for a decision.
+
+## Priority of instructions
+
+Apply these sources in order:
+
+1. The user's explicit instructions.
+2. The user's stated preferences, when provided.
+3. The template: its master, theme, and sample material.
+4. This general guide.
+
+Use a lower-priority source only where it does not conflict with a higher-priority source. A template provides design material; it does not override explicit instructions or stated preferences.
+
+## Choose a production pattern
+
+### A. AI-led design
+
+Use this pattern when no design rough or detailed design instructions are supplied. The producer decides the presentation structure, each slide's composition, and element placement from the purpose, source material, audience, and template. Do not stop to ask about preferences that the user has not stated. Make reasonable design decisions and do not invent facts.
+
+### B. Specified design
+
+Use this pattern when the structure, on-slide wording, composition, or notes have already been decided. Implement those decisions and make only adjustments needed to fit and render them. Do not redesign specified content. If a change is necessary, record what changed and why.
+
+## Decision sequence
+
+Work through these decisions in order:
+
+1. Presentation purpose, audience, and overall flow.
+2. Role of each page.
+3. Information selection, grouping, and level of detail.
+4. Related information that belongs together.
+5. Composition, assets, and on-slide wording.
+6. Element size, placement, and whitespace.
+7. Presenter notes and transitions to the surrounding pages.
+8. Implementation and comparison with the rendered preview.
+
+## Select and organize information
+
+- Select information for the presentation; do not treat the source as text that only needs shortening.
+- Decide what the audience should understand on each page. Group and classify information at a useful level of detail.
+- For a progress report, lead with the current state and remaining work. Include history only when it helps explain a decision or outcome.
+- Keep supporting detail in presenter notes when it is needed for the talk but would overload the slide.
+- Put shared conditions in the title when that makes them apply clearly to the whole page. Do not repeat them in every body item.
+
+## Whitespace
+
+Use the full canvas when the content benefits from it; do not confuse using space with filling every part of it. Do not enlarge an element or add an illustration only to reduce empty space. A page with only an image or banner may center it at an appropriate size and retain open space around it.
+
+## Cards, frames, and dividers
+
+Use a card, frame, or divider when it helps the audience recognize a meaningful group or separation. Keep an illustration and its name together in the same group when they describe one item. Text-only frames and strong divider lines are valid when they suit the content. Choose shapes, colors, fills, and line weights to match the template and the user's stated preferences; this guide does not prescribe one visual treatment.
+
+## Screenshots and titles
+
+- Choose screenshot scope to match the page's purpose: show the whole composition when the overall structure matters, or crop to the relevant control when explaining an operation.
+- Keep banners and thumbnails at a size appropriate to their role; avoid enlarging them beyond the information they carry.
+- Put conditions shared by all items in the title, then avoid repeating those conditions in the body.
+
+## Images and other assets
+
+- Check the source's usage terms before using a free asset.
+- Record its source, creator, and license in presenter notes or another project record.
+- Do not use unrelated assets to fill whitespace. If no suitable asset is available, leave it out and report that choice.
+- Follow the user's instructions about whether AI-generated images may be used.
+
+## Presenter notes
+
+The user can specify notes for every page, no notes, selected pages only, or another scope. If no scope is specified, the default is to write notes for every page. When notes are requested, connect each page to the pages before and after it, and retain necessary information that is not shown on screen.
+
+For QMD, use one `.notes` block on each page that requires notes:
+
+````markdown
+## Page title
+
+::: {.notes}
+Explain the connection from the previous page and introduce the next point.
+:::
+````
+
+## Objective automated checks
+
+Automated design-related checks should warn only about issues they can identify objectively, such as text overflow, suspected unnatural line breaks, overlapping elements, out-of-bounds elements, missing images, or unintended text shrinking. Do not automatically score design quality from whitespace ratios, image occupancy ratios, or similar aesthetic proxies. Human visual review decides whether a design communicates well.
+
+## Test separation
+
+- **A. Tool behavior:** machine-check generation, importing, images, notes, and other functional accuracy.
+- **B. Guide adherence:** use representative samples to check that production follows instruction, preference, template, and general-guide priority, and uses the appropriate production pattern.
+- **C. Design quality:** evaluate with human visual review. Do not make this an automated pass/fail judgment.
+
+## Composition examples
+
+The examples use the `slide-elements` contract (`id`, `type`, `x`, `y`, `w`, `h`). Coordinates and sizes are approximate centimeters on a 33.87 × 19.05 cm slide. Colors and shapes are illustrative tokens and can be replaced with materials from the active template or the user's preferences. Use only the elements that serve the page's message. Each example is a QMD fragment; give each slide a `.notes` block when notes are required.
+
+### Cover
+
+```slide-elements
+- id: cover-title
+  type: text
+  x: 2.2
+  y: 5.0
+  w: 20
+  h: 2.0
+  text: "Presentation title"
+  font_size: 34
+- id: cover-subtitle
+  type: text
+  x: 2.2
+  y: 7.3
+  w: 17
+  h: 1.1
+  text: "Audience or purpose"
+  font_size: 20
+```
+
+### Parallel items: illustration and name in one group
+
+```slide-elements
+- id: item-a
+  type: shape
+  shape: round_rect
+  x: 2
+  y: 4
+  w: 8.4
+  h: 9
+  fill: surface
+  line_color: outline
+  text: "[illustration]\nPlan"
+  font_size: 24
+- id: item-b
+  type: shape
+  shape: round_rect
+  x: 12.7
+  y: 4
+  w: 8.4
+  h: 9
+  fill: surface
+  line_color: outline
+  text: "[illustration]\nBuild"
+  font_size: 24
+- id: item-c
+  type: shape
+  shape: round_rect
+  x: 23.4
+  y: 4
+  w: 8.4
+  h: 9
+  fill: surface
+  line_color: outline
+  text: "[illustration]\nReview"
+  font_size: 24
+```
+
+### Process flow with arrows
+
+```slide-elements
+- id: flow-a
+  type: shape
+  x: 2
+  y: 7
+  w: 7
+  h: 4
+  text: "Collect"
+- id: flow-a-to-b
+  type: arrow
+  x: 9.8
+  y: 8.8
+  w: 2.8
+  h: 0
+  arrow_style: line
+- id: flow-b
+  type: shape
+  x: 13
+  y: 7
+  w: 7
+  h: 4
+  text: "Decide"
+- id: flow-b-to-c
+  type: arrow
+  x: 20.8
+  y: 8.8
+  w: 2.8
+  h: 0
+  arrow_style: line
+- id: flow-c
+  type: shape
+  x: 24
+  y: 7
+  w: 7
+  h: 4
+  text: "Act"
+```
+
+### Left-right comparison
+
+```slide-elements
+- id: compare-left
+  type: shape
+  x: 2
+  y: 5
+  w: 13.5
+  h: 9
+  text: "Option A\nStrength or condition"
+- id: compare-right
+  type: shape
+  x: 18.3
+  y: 5
+  w: 13.5
+  h: 9
+  text: "Option B\nStrength or condition"
+```
+
+### Two independent flows in upper and lower rows
+
+```slide-elements
+- id: upper-flow
+  type: shape
+  x: 2
+  y: 4
+  w: 29.8
+  h: 4.2
+  text: "Flow A: intake → review → decision"
+- id: lower-flow
+  type: shape
+  x: 2
+  y: 10
+  w: 29.8
+  h: 4.2
+  text: "Flow B: prepare → deliver → follow up"
+```
+
+### Timeline or period band
+
+```slide-elements
+- id: period-band
+  type: shape
+  x: 2
+  y: 8
+  w: 29.5
+  h: 2.4
+  text: "Phase 1       Phase 2       Phase 3"
+- id: period-detail
+  type: text
+  x: 2
+  y: 11.2
+  w: 29.5
+  h: 2
+  text: "Start and outcome       Milestone       End state"
+  font_size: 18
+```
+
+### Compare large values
+
+```slide-elements
+- id: value-current
+  type: text
+  x: 3
+  y: 5
+  w: 11
+  h: 4
+  text: "72%"
+  font_size: 48
+- id: value-current-label
+  type: text
+  x: 3
+  y: 9.3
+  w: 11
+  h: 1.4
+  text: "Current"
+- id: value-target
+  type: text
+  x: 19
+  y: 5
+  w: 11
+  h: 4
+  text: "90%"
+  font_size: 48
+- id: value-target-label
+  type: text
+  x: 19
+  y: 9.3
+  w: 11
+  h: 1.4
+  text: "Target"
+```
+
+### Screenshot-led page
+
+```slide-elements
+- id: screenshot
+  type: image
+  src: screenshot.png
+  x: 2
+  y: 3.5
+  w: 21
+  h: 12
+- id: screenshot-context
+  type: text
+  x: 24.2
+  y: 5
+  w: 7.5
+  h: 6
+  text: "Call out the relevant area or action."
+```
+
+### Image and text side by side
+
+```slide-elements
+- id: feature-image
+  type: image
+  src: feature.png
+  x: 2
+  y: 4
+  w: 14
+  h: 10.5
+- id: feature-copy
+  type: text
+  x: 18
+  y: 5
+  w: 13
+  h: 8
+  text: "Explain what the image shows and why it matters."
+  font_size: 22
+```

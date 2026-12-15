@@ -1028,6 +1028,13 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+def get_creation_guide() -> dict[str, str]:
+    """Return the general slide design guide from docs/SLIDE_DESIGN_GUIDE.md."""
+    guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
+    return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
+
+
+@mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy") -> list[TextContent | ImageContent]:
     """Create one deck from complete QMD content; pass generation_mode='freeform'.
 
@@ -1044,7 +1051,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     in presenter notes. For status reports, prioritize current state and remaining work over history. Use whitespace
     intentionally; do not enlarge elements or add illustrations only to fill empty space. Use cards and borders to group
     related information, keep an item's illustration and name together, and use arrows or dividers only for real grouping,
-    order, direction, or continuity. A long horizontal block arrow may carry the name of ongoing work. By default, use
+    order, direction, or continuity. Choose element shapes and styling to match the template and stated preferences. By default, use
     slide-elements rather than ordinary Markdown bullets or tables for designed slides; preserve a list or table when the
     requester explicitly specifies it. Match screenshots
     to their purpose and keep titles concise without repeating shared information in the body.
@@ -1062,13 +1069,14 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
     This creates one deck_id. For every later content or design revision, call deck_update with that same deck_id;
     deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
-    Use slide-elements shapes/cards for designed layouts and .notes on every slide. After rendering, call deck_get_qmd
+    Use slide-elements for designed layouts. Follow the requested notes scope; when none is stated, include .notes on every slide. After rendering, call deck_get_qmd
     and inspect every returned preview against the production instructions. Check missing or overflowing text, unnatural
     Japanese word breaks, whether visible annotations and supplemental conditions are near their related text or shapes,
     whether shapes/images express the required grouping and relationships, unspecified decoration, and image presence,
-    aspect ratio, and crop. If a problem remains,
+    aspect ratio, and crop. Check that presenter_notes.slides matches the requested notes scope. Require
+    presenter_notes.complete=true when notes are expected on every slide (the default). If a problem remains,
     fix it with deck_update on the same deck_id and inspect every page again; report any unresolved page number, issue,
-    and reason. Require presenter_notes.complete=true before completion.
+    and reason.
     Never report completion for starter or placeholder-only content. Do not use computer-use or GUI operations.
     After changing MCP tool descriptions, reconnect or refresh the client and retrieve the tool list again.
     """
@@ -1095,9 +1103,10 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
                 text=(
                     "Use the same deck_id for all revisions: call deck_update to write complete content and regenerate; "
                     "do not create another deck for the same material. Use generation_mode='freeform' and freeform "
-                    "slide-elements shapes/cards, and "
-                    "put a .notes block on every slide. Before completion, call deck_get_qmd, inspect every returned "
-                    "preview image, and require presenter_notes.complete=true. If notes are missing or content is "
+                    "slide-elements, and follow the requested notes scope (default: a .notes block on every slide). "
+                    "Before completion, call deck_get_qmd, inspect every returned "
+                    "preview image, and verify note coverage matches the requested scope (default: every slide; "
+                    "presenter_notes.complete=true for that default). If required notes are missing or content is "
                     "incomplete, including placeholder-only slides, update this deck_id and check again. Do not use GUI/computer-use or create a separate PPTX."
                 ),
             ))
@@ -1115,8 +1124,8 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     the presentation's purpose, audience, and flow. Select information for the talk,
     reconsider grouping and explanation granularity, consolidate related concrete tasks when appropriate, and move
     detail to presenter notes. For status reports, emphasize current state and remaining work. Use whitespace without
-    filling it needlessly; group related information in cards when useful, keep an item's illustration with its name,
-    and use arrows/dividers only to show actual relationships. Keep titles concise and match screenshot scope to purpose.
+    filling it needlessly; group related information when useful, keep an item's illustration with its name,
+    and use arrows/dividers only to show actual relationships. Match element styling to the template and stated preferences. Keep titles concise and match screenshot scope to purpose.
 
     By default, use freeform slide-elements instead of ordinary Markdown bullets or tables for designed slides; preserve
     a list or table if the requester explicitly specified it. If an initial QMD references an image not yet uploaded,
@@ -1124,10 +1133,11 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     render it. An initial missing-image warning is intermediate and must be resolved before completion.
 
     Treat requester-specified structure, wording, shapes, images, placement, and notes as binding instructions. Do not
-    redesign them or add unspecified cards, borders, copy, or decoration. Make only needed implementation adjustments;
+    redesign them or add unspecified groupings, borders, copy, or decoration. Make only needed implementation adjustments;
     record any required deviations and reasons, and compare the result with the instructions. Without a design rough,
-    the producer remains responsible for the design. Use generation_mode='freeform', design with slide-elements, and
-    include .notes on every slide, with transitions and omitted timing, conditions, or owners captured for oral delivery.
+    the producer remains responsible for the design. Use generation_mode='freeform' and design with slide-elements.
+    Follow the requested notes scope; when none is stated, include .notes on every slide, connecting transitions and
+    retaining omitted timing, conditions, or owners for oral delivery.
     For a new deck, place the intended image element and its planned filename as src in the initial QMD. After deck_render
     returns deck_id, upload the PNG with deck_upload_image and call deck_update with the complete QMD; the returned src
     should match the planned filename. Resolve any initial missing-image warning before final review.
@@ -1135,9 +1145,10 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     unless explicitly changed. Before completion, call deck_get_qmd and inspect every returned preview against the
     production instructions. Check missing/overflowing text, unnatural Japanese word breaks, whether visible annotations
     and supplemental conditions sit near their related targets, grouping and relationships, unspecified decoration, and
-    image presence, aspect ratio, and crop. Fix issues with this same
-    deck_id and inspect all pages again; report unresolved page numbers, issues, and reasons. Require
-    presenter_notes.complete=true. Do not report completion while placeholder content remains. Do not use computer-use/GUI
+    image presence, aspect ratio, and crop. Verify presenter_notes.slides matches the requested notes scope. Require
+    presenter_notes.complete=true when notes are expected on every slide (the default). Fix issues with this same
+    deck_id and inspect all pages again; report unresolved page numbers, issues, and reasons. Do not report completion
+    while placeholder content remains. Do not use computer-use/GUI
     or generate a separate PPTX. After changing MCP tool descriptions, reconnect or refresh the client and retrieve the
     tool list again.
     """

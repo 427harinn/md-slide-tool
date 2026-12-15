@@ -26,6 +26,12 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_get_creation_guide_returns_canonical_document(self):
+        result = server.get_creation_guide()
+        self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
+        self.assertIn("Priority of instructions", result["content"])
+        self.assertIn("Composition examples", result["content"])
+
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
         for tool in (server.deck_render, server.deck_update):
             with self.subTest(tool=tool.__name__):
@@ -35,11 +41,13 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("deck_update", server.deck_render.__doc__)
         self.assertIn("generation_mode='freeform'", server.deck_render.__doc__)
         self.assertIn("same deck_id", server.deck_render.__doc__)
+        self.assertIn("stated preferences", server.deck_render.__doc__)
         self.assertIn("slide-elements", server.deck_update.__doc__)
         self.assertIn(".notes", server.deck_update.__doc__)
         self.assertIn("deck_upload_image", server.deck_update.__doc__)
         self.assertIn("computer-use", server.deck_update.__doc__)
         self.assertIn("presenter_notes.complete=true", server.deck_update.__doc__)
+        self.assertIn("matches the requested notes scope", server.deck_update.__doc__)
         for tool in (server.deck_render, server.deck_update):
             description = " ".join(tool.__doc__.split())
             self.assertIn("purpose, audience, and flow", description)
@@ -50,7 +58,7 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertIn("reconnect or refresh", description)
             self.assertIn("retrieve the tool list again", description)
         self.assertIn("current state and remaining work", " ".join(server.deck_update.__doc__.split()))
-        self.assertIn("unspecified cards", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("unspecified groupings", " ".join(server.deck_update.__doc__.split()))
         self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
         self.assertIn("visible annotations", " ".join(server.deck_preview.__doc__.split()))
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
@@ -241,12 +249,10 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertIn("slide-elements", info["element_contract"]["fence"])
 
     def test_templates_list_includes_all_registered_templates(self):
+        listed = server.templates_list()["templates"]
         self.assertEqual(
-            server.templates_list(),
-            {"templates": [
-                {"id": "company_blue", "name": "Company Blue"},
-                {"id": "waves_blue", "name": "Waves Blue"},
-            ]},
+            {template["id"]: template["name"] for template in listed},
+            server._template_registry(),
         )
 
     def test_templates_list_discovers_complete_user_template_folders(self):

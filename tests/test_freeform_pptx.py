@@ -102,6 +102,29 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn(f'<a:buFont typeface="{body_style["bullet_font"]}"', body.text_frame.paragraphs[0]._p.xml)
         self.assertTrue(any(rel.reltype.endswith("/slideLayout") for rel in slide.part.rels.values()))
 
+    def test_slide_design_guide_examples_generate_with_freeform_contract(self):
+        from PIL import Image
+
+        guide = (ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md").read_text(encoding="utf-8")
+        examples = re.findall(r"```slide-elements\n(.*?)\n```", guide, re.DOTALL)
+        self.assertEqual(len(examples), 9)
+        image_dir = self.root / "images"
+        image_dir.mkdir()
+        Image.new("RGB", (32, 18), "white").save(image_dir / "screenshot.png")
+        Image.new("RGB", (32, 18), "white").save(image_dir / "feature.png")
+        qmd_body = "\n\n".join(
+            f"## Example {index}\n\n::: {{.notes}}\nSample note.\n:::\n\n```slide-elements\n{example}\n```"
+            for index, example in enumerate(examples, 1)
+        )
+        self._write(qmd_body)
+
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+
+        self.assertEqual(warnings, [])
+        prs = Presentation(str(self.output))
+        self.assertEqual(len(prs.slides), 9)
+        self.assertEqual(sum(1 for slide in prs.slides for shape in slide.shapes if shape.shape_type == 13), 2)
+
     def test_freeform_body_cards_and_default_arrow_reach_pptx_with_template_colors(self):
         self._write(
             "## Slide\n\nA paragraph that must remain visible.\n\n"
