@@ -380,6 +380,14 @@ def _validate_records(
     styles: dict[str, str], palette: dict[str, str],
 ) -> list[str]:
     warnings = []
+    common_keys = {"id", "type", "x", "y", "w", "h", "width", "height"}
+    type_keys = {
+        "shape": {"shape", "fill", "line_color", "line_width", "width_pt", "text", "font_size", "color", "bold", "align", "bullet"},
+        "text": {"text", "font_size", "color", "bold", "align", "bullet"},
+        "image": {"src"},
+        "line": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt"},
+        "arrow": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt", "arrow_style", "thickness_cm"},
+    }
     for index, item in enumerate(records):
         if not isinstance(item, dict):
             raise FreeformError(f"slide {slide_number}: element {index + 1} must be a mapping")
@@ -392,6 +400,15 @@ def _validate_records(
         if item.get("type") not in {"shape", "text", "image", "line", "arrow"}:
             raise FreeformError(f"slide {slide_number}: {element_id} has unknown type {item.get('type')!r}")
         kind = item["type"]
+        allowed_keys = common_keys | type_keys[kind]
+        for key in item:
+            if key not in allowed_keys:
+                warnings.append(f"slide {slide_number}: element {element_id} has unknown key {key!r}; ignored")
+        if kind in {"shape", "line", "arrow"}:
+            if "line_width" in item and "width_pt" in item:
+                warnings.append(f"slide {slide_number}: element {element_id} has both line_width and width_pt; line_width takes precedence")
+            elif "width_pt" in item:
+                item["line_width"] = item["width_pt"]
         if kind in {"line", "arrow"} and any(key in item for key in ("x1", "y1", "x2", "y2")):
             endpoint_keys = ("x1", "y1", "x2", "y2")
             if any(key not in item for key in endpoint_keys):
@@ -415,7 +432,7 @@ def _validate_records(
         if kind in {"line", "arrow"}:
             if w == 0 and h == 0:
                 raise FreeformError(f"slide {slide_number}: {element_id} line endpoints must not be identical")
-            line_width = item.get("width_pt", item.get("line_width", 2))
+            line_width = item.get("line_width", 2)
             if isinstance(line_width, bool) or not isinstance(line_width, (int, float)) or not math.isfinite(line_width) or line_width <= 0:
                 raise FreeformError(f"slide {slide_number}: {element_id} line width must be a positive number")
             if kind == "arrow" and arrow_style == "block":
@@ -596,7 +613,7 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
             xfrm.set("flipV", "1")
         connector.name = f"mdst-freeform-{element_id}"
         _line(connector, item.get("color"), styles, palette, "accent")
-        connector.line.width = Pt(float(item.get("width_pt", item.get("line_width", 2))))
+        connector.line.width = Pt(float(item.get("line_width", 2)))
         if kind == "arrow":
             connector.line._get_or_add_ln().append(parse_xml(f'<a:tailEnd type="triangle" w="med" len="med" {nsdecls("a")}/>'))
     return warnings

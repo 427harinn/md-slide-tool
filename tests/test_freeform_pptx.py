@@ -147,6 +147,38 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x25, 0x63, 0xEB))
         self.assertEqual(warnings, [])
 
+    def test_width_pt_alias_sets_shape_line_width_and_unknown_keys_warn(self):
+        self._write(
+            "## Slide\n\n```slide-elements\n"
+            "- id: outline-card\n  type: shape\n  x: 2\n  y: 4\n  w: 8\n  h: 5\n"
+            "  line_width: 3.25\n  width_pt: 4.5\n  mystery: ignored\n"
+            "```\n"
+        )
+
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        card = next(shape for shape in Presentation(str(self.output)).slides[0].shapes
+                    if shape.name == "mdst-freeform-outline-card")
+
+        self.assertAlmostEqual(card.line.width.pt, 3.25)
+        self.assertTrue(any("outline-card" in warning and "mystery" in warning and "unknown key" in warning
+                            for warning in warnings), warnings)
+        self.assertTrue(any("outline-card" in warning and "line_width takes precedence" in warning
+                            for warning in warnings), warnings)
+
+    def test_width_pt_alias_is_used_when_line_width_is_absent(self):
+        self._write(
+            "## Slide\n\n```slide-elements\n"
+            "- id: outline-card\n  type: shape\n  x: 2\n  y: 4\n  w: 8\n  h: 5\n"
+            "  width_pt: 4.5\n```\n"
+        )
+
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        card = next(shape for shape in Presentation(str(self.output)).slides[0].shapes
+                    if shape.name == "mdst-freeform-outline-card")
+
+        self.assertAlmostEqual(card.line.width.pt, 4.5)
+        self.assertEqual(warnings, [])
+
     def test_render_persists_missing_slide_ids_once_without_changing_notes_or_code(self):
         self._write("## First\n\n::: {.notes}\nkeep note\n:::\n\n```text\n## Not a slide\n```\n\n## Second {custom=\"keep\"}\n")
         freeform_pptx.generate(self.output, self.qmd)

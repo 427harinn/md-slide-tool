@@ -75,6 +75,12 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertIn("template, and requester preference", description)
             self.assertIn("reconnect or refresh", description)
             self.assertIn("retrieve the tool list again", description)
+            self.assertIn("reviewer other than the producer", description)
+            self.assertIn("inspect every page", description)
+            self.assertIn("monotony", description)
+            self.assertIn("docs/SLIDE_DESIGN_GUIDE.md", description)
+            self.assertIn("text hierarchy", description)
+            self.assertIn("choose alignment by element role", description)
         self.assertIn("current state and remaining work", " ".join(server.deck_update.__doc__.split()))
         self.assertIn("unspecified groupings", " ".join(server.deck_update.__doc__.split()))
         self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
@@ -84,7 +90,11 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("aspect ratio and crop", server.deck_upload_image.__doc__)
         self.assertIn("filename alone", server.deck_upload_image.__doc__)
         self.assertIn("qmd_path", server.deck_render.__doc__)
+        self.assertIn("pptx_path", server.deck_render.__doc__)
+        self.assertIn("first JSON text block", server.deck_render.__doc__)
         self.assertIn("thick block arrow", server.deck_update.__doc__)
+        self.assertIn("qmd_path", server.deck_update.__doc__)
+        self.assertIn("pptx_path", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
 
     def test_new_deck_response_requires_content_update_and_qmd_check(self):
@@ -114,6 +124,36 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("computer-use", guidance)
         self.assertIn("GUI", guidance)
 
+    def test_render_and_update_preserve_structured_paths_for_legacy_and_freeform(self):
+        template = Path(__file__).parents[1] / "mcp" / "templates" / "waves_blue"
+        freeform_body = "## Page\n\n```slide-elements\n[]\n```\n"
+
+        def render_with_paths(deck_id):
+            deck_dir, _metadata, qmd = server._read_deck(deck_id)
+            pptx_path = qmd.with_suffix(".pptx")
+            pptx_path.touch()
+            return [server.TextContent(type="text", text=json.dumps({
+                "deck_id": deck_id,
+                "qmd_path": str(qmd.resolve()),
+                "pptx_path": str(pptx_path.resolve()),
+            }))]
+
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(server, "DECKS_ROOT", Path(temporary)), \
+             patch.object(server, "_template_dir", return_value=template), \
+             patch.object(server, "_run_render", side_effect=render_with_paths):
+            for mode in ("legacy", "freeform"):
+                with self.subTest(mode=mode):
+                    body = freeform_body if mode == "freeform" else "## Page\n\nText\n"
+                    created = server.deck_render("waves_blue", f"Paths {mode}", "Title", "Subtitle", body, mode)
+                    created_summary = json.loads(created[0].text)
+                    self.assertTrue(Path(created_summary["qmd_path"]).is_absolute())
+                    self.assertTrue(Path(created_summary["pptx_path"]).is_absolute())
+                    updated = server.deck_update(created_summary["deck_id"], body)
+                    updated_summary = json.loads(updated[0].text)
+                    self.assertTrue(Path(updated_summary["qmd_path"]).is_absolute())
+                    self.assertTrue(Path(updated_summary["pptx_path"]).is_absolute())
+
     def test_render_summary_reports_notes_coverage_for_every_slide(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -139,6 +179,8 @@ class McpServerUnitTests(unittest.TestCase):
                 complete_result = server._render_deck("a" * 32)
 
         summary = json.loads(result[0].text)
+        self.assertEqual(summary["qmd_path"], str(qmd.resolve()))
+        self.assertEqual(summary["pptx_path"], str(pptx_path.resolve()))
         self.assertEqual(summary["presenter_notes"], {
             "slides_with_notes": 1,
             "slide_count": 2,
