@@ -298,8 +298,111 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("flowv", info["materials"]["blocks"])
         self.assertIn("auto", info["materials"]["sizes"])
 
+    def test_garden_green_is_listed_and_info_exposes_green_materials(self):
+        listed = {item["id"]: item["name"] for item in server.templates_list()["templates"]}
+        self.assertEqual(listed["garden_green"], "Garden Green")
+
+        info = server._template_info("garden_green")
+        self.assertEqual(info["standard_card_outline"]["color_hex"], "#27864A")
+        self.assertEqual(info["standard_card_outline"]["width_pt"], 4.5)
+        self.assertEqual(info["semantic_styles"]["accent"], "#27864A")
+        self.assertEqual(info["semantic_styles"]["outline"], "#27864A")
+        self.assertEqual(info["theme_palette"]["accent1"], "#27864A")
+        self.assertEqual(info["sample_deck_path"], "mcp/templates/garden_green/sample_template.pptx")
+        self.assertEqual(info["materials"]["sample_deck_path"], info["sample_deck_path"])
+        samples = info["materials"]["shape_and_color_samples"]
+        self.assertEqual(samples["card"], {
+            "shape": "rounded_rectangle", "fill_color_hex": "#FFFFFF",
+            "line_color_hex": "#27864A", "line_width_pt": 4.5,
+            "corner_radius": 0.167, "role": "basic_card_form",
+        })
+        self.assertEqual(samples["arrow"], {"shape": "block_arrow", "fill_color_hex": "#27864A"})
+        self.assertEqual(samples["divider"]["shape"], "rectangle")
+        self.assertEqual(samples["divider"]["color"], "#27864A")
+        self.assertEqual(samples["main_color_hex"], "#27864A")
+        self.assertEqual(samples["text_box"]["font"], "Noto Sans JP")
+        self.assertTrue(samples["supplementary_elements"]["examples_not_requirements"])
+        self.assertIn("no logos or copyright notices", samples["supplementary_elements"]["master_branding"])
+
+    def test_garden_green_sample_deck_and_template_are_green_and_unbranded(self):
+        folder = server.TEMPLATE_ROOT / "garden_green"
+        sample_path = folder / "sample_template.pptx"
+        self.assertTrue((folder / "template.pptx").is_file())
+        self.assertTrue(sample_path.is_file())
+        template = Presentation(str(folder / "template.pptx"))
+        sample = Presentation(str(sample_path))
+        self.assertEqual(len(sample.slides), 4)
+
+        for slide_number, slide in enumerate(sample.slides, start=1):
+            for shape in slide.shapes:
+                if shape.has_text_frame and (
+                    shape.is_placeholder or shape.shape_type == MSO_SHAPE_TYPE.TEXT_BOX
+                ):
+                    self.assertEqual(
+                        shape.line.fill.type,
+                        MSO_FILL_TYPE.BACKGROUND,
+                        f"slide {slide_number}, {shape.name} should not have a text-box outline",
+                    )
+
+        card = next(shape for shape in sample.slides[2].shapes if shape.name.startswith("Card "))
+        self.assertEqual(card.fill.fore_color.rgb, RGBColor(0xFF, 0xFF, 0xFF))
+        self.assertEqual(card.line.color.rgb, RGBColor(0x27, 0x86, 0x4A))
+        self.assertAlmostEqual(card.line.width.pt, 4.5)
+        self.assertAlmostEqual(card.adjustments[0], 0.167, places=3)
+        accent = next(shape for shape in sample.slides[2].shapes if shape.name == "Accent Angular Example")
+        self.assertEqual(accent.fill.fore_color.rgb, RGBColor(0xF4, 0xB7, 0x40))
+        self.assertEqual(accent.shape_type, MSO_SHAPE_TYPE.AUTO_SHAPE)
+        vertical_divider = next(shape for shape in sample.slides[2].shapes if shape.name == "Green Divider")
+        horizontal_divider = next(shape for shape in sample.slides[2].shapes if shape.name == "Horizontal Divider Example")
+        self.assertEqual(vertical_divider.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
+        self.assertEqual(horizontal_divider.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
+        accent_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Accent Example Caption")
+        divider_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Divider Example Caption")
+        self.assertEqual(accent_caption.text, "単調な時だけの追加例")
+        self.assertEqual(divider_caption.text, "仕切り棒")
+        self.assertGreaterEqual(accent_caption.top, accent.top + accent.height)
+        self.assertGreaterEqual(divider_caption.top, horizontal_divider.top + horizontal_divider.height)
+        self.assertLess(accent_caption.left + accent_caption.width, card.left)
+        self.assertLess(divider_caption.left + divider_caption.width, card.left)
+        self.assertLess(accent_caption.top + accent_caption.height, divider_caption.top)
+        white_fill_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "TextBox 6")
+        self.assertLess(accent_caption.left + accent_caption.width, white_fill_caption.left)
+        self.assertEqual(accent_caption.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        self.assertEqual(divider_caption.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        arrow = next(shape for shape in sample.slides[2].shapes if shape.name == "Green Block Arrow")
+        self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
+        self.assertEqual(arrow.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        self.assertFalse(any(shape.shape_type == 13 for shape in template.slide_masters[0].shapes))
+        self.assertFalse(any(shape.shape_type == 13 for shape in sample.slide_masters[0].shapes))
+        self.assertEqual(template.core_properties.author, "")
+        self.assertEqual(sample.core_properties.author, "")
+
+        with ZipFile(folder / "template.pptx") as template_zip, ZipFile(sample_path) as sample_zip:
+            for archive in (template_zip, sample_zip):
+                for name in archive.namelist():
+                    if name.endswith((".xml", ".rels")):
+                        payload = archive.read(name).lower()
+                        self.assertNotIn(b"0066ff", payload)
+                        self.assertNotIn(b"bond", payload)
+                        self.assertNotIn(b"copyright", payload)
+                        self.assertNotIn("有限会社".encode(), payload)
+                        self.assertNotIn("受賞歴".encode(), payload)
+                        self.assertNotIn("唐川".encode(), payload)
+
+    def test_garden_green_semantic_colors_resolve_in_freeform_generator(self):
+        generator_path = Path(__file__).parents[1] / "scripts" / "freeform_pptx.py"
+        spec = importlib.util.spec_from_file_location("freeform_pptx_for_garden_green_test", generator_path)
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        generator_info = generator.template_info("garden_green", server.TEMPLATE_ROOT / "garden_green" / "template.pptx")
+        for token in ("accent", "outline"):
+            resolved = generator._resolve_color(
+                token, generator_info["semantic_styles"], generator_info["theme_palette"], "green-sample",
+            )
+            self.assertEqual(resolved, RGBColor(0x27, 0x86, 0x4A))
+
     def test_template_info_exposes_freeform_contract_for_both_templates(self):
-        for template_id in ("waves_blue", "company_blue"):
+        for template_id in ("waves_blue", "company_blue", "garden_green"):
             with self.subTest(template_id=template_id):
                 info = server._template_info(template_id)
                 self.assertTrue(info["layouts"])
@@ -309,7 +412,8 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertGreater(info["text_box_defaults"]["font_size_pt"], 0)
                 self.assertTrue(info["text_box_defaults"]["bullet_font"])
                 self.assertIn("left_indent_cm", info["text_box_defaults"])
-                self.assertEqual(info["semantic_styles"]["accent"], "#0066FF" if template_id == "company_blue" else "#2563EB")
+                expected_accent = {"company_blue": "#0066FF", "garden_green": "#27864A"}.get(template_id, "#2563EB")
+                self.assertEqual(info["semantic_styles"]["accent"], expected_accent)
                 self.assertEqual(info["element_contract"]["unit"], "cm")
                 self.assertIn("line_endpoints", info["element_contract"])
                 self.assertIn("slide-elements", info["element_contract"]["fence"])
@@ -489,7 +593,7 @@ class McpServerUnitTests(unittest.TestCase):
     def test_templates_list_discovers_complete_user_template_folders(self):
         with tempfile.TemporaryDirectory() as temporary:
             template_root = Path(temporary)
-            for template_id in ("company_blue", "waves_blue", "product_green", "_sample"):
+            for template_id in ("company_blue", "garden_green", "waves_blue", "product_green", "_sample"):
                 folder = template_root / template_id
                 folder.mkdir()
                 (folder / "template.pptx").write_bytes(b"fixture")
@@ -507,6 +611,7 @@ class McpServerUnitTests(unittest.TestCase):
                     server.templates_list(),
                     {"templates": [
                         {"id": "company_blue", "name": "Company Blue"},
+                        {"id": "garden_green", "name": "Garden Green"},
                         {"id": "waves_blue", "name": "Waves Blue"},
                         {"id": "product_green", "name": "Product Green"},
                     ]},
