@@ -1335,15 +1335,19 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def get_creation_guide() -> dict[str, str]:
-    """First step for slide creation or revision. Return the canonical design guide and workflow; follow them before writing QMD."""
+def get_creation_guide(include_examples: bool = False) -> dict[str, str]:
+    """First step for slide creation or revision. Return the canonical design guide and workflow. Set include_examples=True only when optional composition/QMD examples are needed."""
     guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
-    return {
+    result = {
         "path": "docs/SLIDE_DESIGN_GUIDE.md",
         "content": guide_path.read_text(encoding="utf-8"),
         "workflow_path": "docs/AI_DECK_WORKFLOW.md",
         "workflow": (ROOT / "docs" / "AI_DECK_WORKFLOW.md").read_text(encoding="utf-8"),
     }
+    if include_examples:
+        result["examples_path"] = "docs/SLIDE_COMPOSITION_EXAMPLES.md"
+        result["examples"] = (ROOT / result["examples_path"]).read_text(encoding="utf-8")
+    return result
 
 
 def _decode_image_payloads(images: list[dict[str, str]] | None) -> list[tuple[str, bytes]]:
