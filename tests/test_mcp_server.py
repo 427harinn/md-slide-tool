@@ -30,6 +30,20 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_creation_guide_optional_composition_examples(self):
+        default = server.get_creation_guide()
+        self.assertNotIn("examples", default)
+        self.assertNotIn("examples_path", default)
+        for key in ("content", "workflow"):
+            self.assertIn("SLIDE_COMPOSITION_EXAMPLES.md", default[key])
+            self.assertIn("get_creation_guide(include_examples=True)", default[key])
+        extended = server.get_creation_guide(include_examples=True)
+        self.assertEqual(extended["examples_path"], "docs/SLIDE_COMPOSITION_EXAMPLES.md")
+        self.assertEqual(extended["examples"], (server.ROOT / extended["examples_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(extended["examples"].count("```slide-elements\n"), 9)
+        for key, value in default.items():
+            self.assertEqual(extended[key], value)
+
     def test_get_creation_guide_returns_canonical_document(self):
         result = server.get_creation_guide()
         for path_key, content_key in (("path", "content"), ("workflow_path", "workflow")):
