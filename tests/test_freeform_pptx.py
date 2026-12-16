@@ -66,6 +66,13 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertTrue(freeform_pptx.is_freeform_qmd(self.qmd))
         self.qmd.write_text("---\ntitle: Test\n---\n\n## Slide\n", encoding="utf-8")
         self.assertFalse(freeform_pptx.is_freeform_qmd(self.qmd))
+
+    def test_freeform_keeps_ordinary_bullet_body_when_elements_are_absent(self):
+        self._write("## Decisions\n\n- Keep the current API\n- Add a clear warning\n")
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        slide = Presentation(str(self.output)).slides[0]
+        body = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-body")
+        self.assertEqual([paragraph.text for paragraph in body.text_frame.paragraphs], ["Keep the current API", "Add a clear warning"])
         self.qmd.write_text("---\ntitle: Test\n---\n\n```yaml\nmd-slide-tool-format: freeform-v1\n```\n", encoding="utf-8")
         self.assertFalse(freeform_pptx.is_freeform_qmd(self.qmd))
 
