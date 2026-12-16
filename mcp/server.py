@@ -180,7 +180,8 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-mcp = FastMCP("md-slide-tool", instructions="For slide creation, call get_creation_guide, templates_list, and template_info; decide each slide composition, then call deck_render with freeform. You own the design when no rough is given; do not use bullet-only slides.", host="127.0.0.1", port=8765)
+MCP_INSTRUCTIONS = "For slide creation, always call get_creation_guide then templates_list then template_info in that order before designing. Inspect template_info materials and the sample deck, then decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Select card, shape, arrow, divider, and accent forms and colors from the materials and state them explicitly in QMD properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, and allow purposeful departures. You own the design when no rough is given; reproduce an explicitly decided design without redesigning it; do not use bullet-only slides."
+mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
 class DeckError(ValueError):
@@ -460,6 +461,26 @@ def _template_body_text_style(pptx_path: Path) -> dict[str, Any]:
     return defaults
 
 
+def shape_and_color_samples(template_id: str) -> dict[str, Any]:
+    """Return inline representative shape and color samples for a template."""
+    colors = {"waves_blue": "#2563EB", "company_blue": "#0066FF", "garden_green": "#27864A"}
+    card = {"shape": "rounded_rectangle"}
+    if template_id in colors:
+        card.update({"fill_color_hex": "#FFFFFF", "line_color_hex": colors[template_id], "line_width_pt": 4.5})
+    arrow = {"shape": "block_arrow"}
+    if template_id in colors:
+        arrow["fill_color_hex"] = colors[template_id]
+    return {"card": card, "arrow": arrow}
+
+
+HOW_TO_DESIGN_WITH_THIS_TEMPLATE = [
+    "Before designing, inspect palette, theme_palette, semantic_styles, standard_card_outline, materials.shape_and_color_samples, fonts, text_box_defaults, and sample_deck_path; use the sample deck's appearance as evidence when available.",
+    "Choose card, shape, arrow, divider, and accent forms and colors from these materials, then state them explicitly in QMD element properties such as fill, line_color, line_width, arrow_style, and color. Renderer fallbacks are neutral and are not design decisions.",
+    "Use the materials flexibly for each page's role and content instead of applying them mechanically to every element. When a needed form or color is not listed, infer it reasonably from the master, theme, and sample deck. Use accents with a purpose when they help avoid monotony.",
+    "Before writing QMD, decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and the meaning of placement.",
+]
+
+
 def _template_info(template_id: str) -> dict[str, Any]:
     folder = _template_dir(template_id)
     presentation = Presentation(str(folder / "template.pptx"))
@@ -526,27 +547,15 @@ def _template_info(template_id: str) -> dict[str, Any]:
     }
     if template_id == "waves_blue":
         materials["shape_and_color_samples"] = {
-            "card": {
-                "shape": "rounded_rectangle",
-                "fill_color_hex": "#FFFFFF",
-                "line_color_hex": outline["color_hex"],
-                "line_width_pt": outline["width_pt"],
-            },
-            "arrow": {"shape": "block_arrow", "fill_color_hex": "#2563EB"},
+            **shape_and_color_samples(template_id),
             "main_color_hex": "#2563EB",
             "accent_color_hex": "#0E2954",
         }
         materials["sample_deck_path"] = sample_deck_path
     elif template_id == "company_blue":
         materials["shape_and_color_samples"] = {
-            "card": {
-                "shape": "rounded_rectangle",
-                "fill_color_hex": "#FFFFFF",
-                "line_color_hex": "#0066FF",
-                "line_width_pt": 4.5,
-                "corner_radius": 0.167,
-                "role": "basic_card_form",
-            },
+            **shape_and_color_samples(template_id),
+            "card": {**shape_and_color_samples(template_id)["card"], "corner_radius": 0.167, "role": "basic_card_form"},
             "supplementary_elements": {
                 "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
                 "examples_not_requirements": True,
@@ -565,7 +574,6 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "composition": "Choose a composition suited to each page's content.",
                 "master_branding": "Do not cover or hide template logos or copyright notices with white shapes or other overlays.",
             },
-            "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
             "divider": {"shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19},
             "main_color_hex": "#0066FF",
             "text_box": {
@@ -577,14 +585,8 @@ def _template_info(template_id: str) -> dict[str, Any]:
         materials["sample_deck_path"] = sample_deck_path
     elif template_id == "garden_green":
         materials["shape_and_color_samples"] = {
-            "card": {
-                "shape": "rounded_rectangle",
-                "fill_color_hex": "#FFFFFF",
-                "line_color_hex": "#27864A",
-                "line_width_pt": 4.5,
-                "corner_radius": 0.167,
-                "role": "basic_card_form",
-            },
+            **shape_and_color_samples(template_id),
+            "card": {**shape_and_color_samples(template_id)["card"], "corner_radius": 0.167, "role": "basic_card_form"},
             "supplementary_elements": {
                 "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
                 "examples_not_requirements": True,
@@ -603,7 +605,6 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "composition": "Choose a composition suited to each page's content.",
                 "master_branding": "This template contains no logos or copyright notices.",
             },
-            "arrow": {"shape": "block_arrow", "fill_color_hex": "#27864A"},
             "divider": {"shape": "rectangle", "color": "#27864A", "width_cm": 0.19},
             "main_color_hex": "#27864A",
             "text_box": {
@@ -615,6 +616,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
         materials["sample_deck_path"] = sample_deck_path
     return {
         "design_default": materials["design_default"],
+        "how_to_design_with_this_template": HOW_TO_DESIGN_WITH_THIS_TEMPLATE,
         "template_id": template_id,
         "name": _template_registry()[template_id],
         "slide_size_cm": {
@@ -1316,7 +1318,7 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
 
 @mcp.tool()
 def templates_list() -> dict[str, Any]:
-    """List the available deck templates."""
+    """List available deck templates before designing; use template_info to inspect materials for the selected template."""
     registered_templates = _template_registry()
     for template_id in registered_templates:
         _template_dir(template_id)
@@ -1330,13 +1332,13 @@ def templates_list() -> dict[str, Any]:
 
 @mcp.tool()
 def template_info(template_id: str) -> dict[str, Any]:
-    """Return a catalog of the template's dimensions, colors, and QMD materials."""
+    """Required before designing: inspect the returned template materials, shape and color samples, fonts, and sample deck; decide the design and state selected forms and colors explicitly in QMD elements."""
     return _template_info(template_id)
 
 
 @mcp.tool()
 def get_creation_guide() -> dict[str, str]:
-    """REQUIRED FIRST STEP before deck_render or deck_update: read this guide, then inspect templates_list and template_info."""
+    """REQUIRED FIRST STEP before deck_render or deck_update: read this guide, then call templates_list then template_info to inspect materials and the sample deck before deciding the design and writing QMD."""
     guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
     return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
 
@@ -1403,8 +1405,9 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
     """Before calling: get_creation_guide → templates_list → template_info.
-    Then decide each slide's composition before writing QMD.
+    Then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
     You own the design when no design rough is given; do not fall back to bullet-only slides.
+    Select forms and colors from template_info materials and state them explicitly in QMD element properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, with purposeful departures allowed. Give main and supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and size regions by their message and importance.
     Default generation_mode='freeform' with slide-elements; explicit legacy remains available. Keep revisions on the same deck_id with deck_update.
     For images, put the filename in an image element src and pass {filename, content_base64} in images; filename and images/filename src forms work. Check missing_images.
     Include .notes on every slide unless another scope is requested. Review deck_get_qmd and every page from deck_preview; repair using the same deck_id.
@@ -1450,8 +1453,9 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Before updating: get_creation_guide → templates_list → template_info, then decide each slide's composition.
+    """Before updating: get_creation_guide → templates_list → template_info, then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
     You own the design when no rough is given. Use freeform slide-elements by default for new decks, while preserving this deck's existing mode.
+    Select forms and colors from template_info materials and state them explicitly in QMD element properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, with purposeful departures allowed. Give main/supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and make placement communicate each region's role and importance.
     Keep the same deck_id. Redesign only if no explicit, decided design was supplied. Preserve requested presenter notes; default to .notes on each slide.
     Check missing_images and deck_get_qmd plus every page from deck_preview. Use image src filename or images/filename and pass {filename, content_base64}, or upload via deck_upload_image; PNG/JPG/JPEG only. Never use GUI/computer-use.
     Read qmd_path and pptx_path from the render response.

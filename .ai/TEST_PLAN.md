@@ -506,3 +506,11 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - MCP tests: template_info contract for both templates; old-deck render stays legacy; freeform deck_render/update route uses direct generator; image upload rejects invalid deck id/name/base64, traversal, non-PNG and invalid PNG, and saves a valid PNG to `images/`.
 - Render fixtures: waves_blue chronology (large year, small explanation, shape) and four-box deck, render each via the explicit freeform marker; export / inspect PNGs for master wave, title position and font. Missing-image fixture must report a warning.
 - Run focused Python tests, `python -m py_compile`, `git diff --check`, and Dev Container `npm test`; record unavailable real-render / human visual checks as HUMAN_REQUIRED, never PASS. Recheck legacy render and DOCX regression.
+
+## Template materials and design-first authoring follow-up (2026-12-16)
+
+- Test `template_info.how_to_design_with_this_template` and preserve card/arrow samples, standard outline values, and `sample_deck_path`.
+- Test saved and reopened PPTX output: explicitly declared card fill, outline color/width, arrow style, and arrow color are preserved; omitted card properties do not receive the material-specific white fill or `4.5 pt` width. The existing semantic `outline` fallback may resolve to the template theme color.
+- Test MCP instructions and `templates_list`, `template_info`, `get_creation_guide`, `deck_render`, and `deck_update` descriptions for required sequence, design-first decisions, explicit QMD styling, flexible material use, typography hierarchy, and role-based alignment; ensure no `template_warning` or `design_warnings` references remain.
+- Test both design guides and checklist retain design-first composition, text hierarchy, role-based alignment, and meaningful placement while describing materials as evidence rather than automatic renderer defaults.
+- Run focused `tests.test_mcp_server` and freeform generation checks, all Python tests, VS Code extension tests where available, `py_compile`, and `git diff --check`. Run legacy render/DOCX regressions where the environment supports them and report unavailable visual checks as HUMAN_REQUIRED.

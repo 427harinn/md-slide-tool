@@ -92,3 +92,11 @@ if __name__ == "__main__":
 - **AC-FREEFORM-07:** PARTIAL. Template master/theme/body-style inspection, focused tests, and PPTX fixture generation pass. PowerPoint PNG export could not run because no COM server is registered; Dev Container `npm test` and visual PNG check remain pending.
 - **Template inheritance finding:** New text boxes do not inherit font name, size, or bullet formatting from either supplied template. The generator therefore resolves them from each master `bodyStyle` and emits explicit run font, bullet character and hanging indent. Company Blue semantic tokens resolve through its PPTX theme palette (`accent` → `accent1`, `text` → `dk1`).
 - **Independent Test / Review / Architecture:** pending Root Agent gates.
+
+## Template materials and design hierarchy follow-up (2026-12-16)
+
+- **AC-FREEFORM-08:** Freeform rendering preserves styles explicitly set in QMD and does not automatically apply template shape and color samples to omitted element properties; renderer fallbacks remain neutral.
+- **AC-FREEFORM-09:** `template_info` returns `how_to_design_with_this_template` alongside its existing template materials, including shape and color samples and `sample_deck_path` where available.
+- **AC-FREEFORM-10:** MCP instructions, tool descriptions, and guides direct the author to inspect template materials and the sample deck, decide the design, then state chosen element styles explicitly in QMD without relying on renderer fallbacks.
+- **AC-FREEFORM-11:** Design guidance asks authors to use materials flexibly by page role and content, infer unlisted needs from the master, theme, and sample, and make any departure purposeful.
+- **AC-FREEFORM-12:** Design-first composition, text hierarchy, role-based alignment, meaningful placement, and the all-page review checklist remain in place.

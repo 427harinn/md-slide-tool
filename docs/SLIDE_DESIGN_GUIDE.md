@@ -29,12 +29,13 @@ Work through these decisions in order:
 
 1. Presentation purpose, audience, and overall flow.
 2. Role of each page.
-3. Information selection, grouping, and level of detail.
-4. Related information that belongs together.
-5. Composition, assets, and on-slide wording.
-6. Element size, placement, and whitespace.
-7. Presenter notes and transitions to the surrounding pages.
-8. Implementation and comparison with the rendered preview.
+3. For each page, decide the composition, main element, text hierarchy (bold and size), alignment, and what the placement communicates.
+4. Information selection, grouping, and level of detail.
+5. Related information that belongs together.
+6. Assets and on-slide wording.
+7. Element size, placement, and whitespace.
+8. Presenter notes and transitions to the surrounding pages.
+9. Write QMD from these decisions, then compare it with the rendered preview. Do not decide the design ad hoc while arranging elements.
 
 ## Select and organize information
 
@@ -61,7 +62,7 @@ Use the full canvas when the content benefits from it; do not confuse using spac
 
 Use a card, frame, or divider when it helps the audience recognize a meaningful group or separation. Keep an illustration and its name together in the same group when they describe one item. Text-only frames and strong divider lines are valid when they suit the content. Choose shapes, colors, fills, and line weights to match the template and the user's stated preferences; this guide does not prescribe one visual treatment.
 
-Use the template's base colors as the default, and follow its specified shapes, colors, and accents first. Add an accent color or shape only when a page would otherwise be monotonous and there is a clear reason for it, such as marking a key point or separating groups; do not scatter accent shapes across pages as decoration without a purpose. If the template provides little relevant material for a page, a divider bar or an accent shape that differs from the main forms may be added on that basis; an angular, unoutlined shape beside rounded cards is one possible example. Choose colors and forms to fit the template, content, and user's preferences rather than fixing a color or shape as a general rule. Keep the composition suited to each page, and never cover master logos or notices with shapes.
+Review the template's colors, shapes, and accents as design evidence, then choose what suits each page's content and role. Use accents when they clarify a key point, separate groups, or keep a page from becoming monotonous; do not scatter them as decoration without a purpose. When the template offers little relevant material, infer suitable forms and colors from its master, theme, and sample. Keep the composition suited to each page, and never cover master logos or notices with shapes.
 
 ## Screenshots and titles
 
@@ -357,3 +358,11 @@ The examples use the `slide-elements` contract (`id`, `type`, `x`, `y`, `w`, `h`
   text: "Explain what the image shows and why it matters."
   font_size: 22
 ```
+
+## Template materials and composition
+
+Before designing, inspect `template_info` materials: `palette`, `theme_palette`, `semantic_styles`, `standard_card_outline`, `materials.shape_and_color_samples`, `fonts`, `text_box_defaults`, and `sample_deck_path`. Use the sample deck's appearance as evidence when available.
+
+Choose card, shape, arrow, divider, and accent forms and colors from these materials, then state them explicitly in QMD element properties such as `fill`, `line_color`, `line_width`, `arrow_style`, and `color`. Renderer fallbacks are neutral and are not design decisions. Use materials flexibly for each page's role and content instead of applying them mechanically to every element. If a needed form or color is not listed, infer it reasonably from the master, theme, and sample deck. Use accents with a purpose when they help avoid monotony.
+
+Before writing QMD, decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and the meaning of placement. Create hierarchy between the main point and supporting details with font weight and size. Make headings, key numbers, and important keywords bold when they carry emphasis. Choose alignment by role: centered alignment can help headings, numbers, and short card labels, while longer explanations are usually easier to scan left aligned. Give each region a clear role such as main point, context, flow, or comparison. Size and place regions according to their importance and information amount instead of distributing every part evenly.

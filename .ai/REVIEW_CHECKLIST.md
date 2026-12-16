@@ -59,3 +59,12 @@
 - 完了条件ごとの結果がPR本文に記載されているか。
 - テスト結果とGUI確認結果が記載されているか。
 - 未解決事項と既知の制限が記載されているか。
+
+## Freeform template material and design hierarchy follow-up (2026-12-16)
+
+- Inspect `template_info` materials and the sample deck, choose relevant forms and colors, state them in QMD, and give any departure a clear purpose.
+- Verify bold hierarchy, role-based alignment, meaningful composition, and template material choices on every page.
+- [ ] **Typography hierarchy:** Are main points and supporting details distinguished by size/weight, with headings, key numbers, or keywords bold where emphasis is needed?
+- [ ] **Role-based alignment:** Is alignment chosen for each element's role and length, rather than using left alignment everywhere?
+- [ ] **Meaningful composition:** Does each region communicate a role such as main point, context, flow, or comparison, with area and scale reflecting importance and information amount?
+- [ ] **Template materials:** Do freeform shapes use forms and colors chosen from `template_info` and the sample deck, with a clear purpose for departures?
