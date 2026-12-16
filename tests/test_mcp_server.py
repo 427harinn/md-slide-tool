@@ -35,9 +35,12 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
         self.assertIn("Priority of instructions", result["content"])
         self.assertIn("Composition examples", result["content"])
-        self.assertIn("Renderer fallbacks are neutral and are not design decisions", result["content"])
+        self.assertIn("Do not delegate an available material choice to renderer defaults", result["content"])
         self.assertIn("do not scatter them as decoration without a purpose", result["content"])
-        self.assertIn("infer suitable forms and colors from its master, theme, and sample", result["content"])
+        self.assertIn("record the resulting inventory before writing pages", result["content"])
+        self.assertIn("Add only a missing role", result["content"])
+        self.assertIn("A departure is permitted only for a named purpose", result["content"])
+        self.assertIn("the reviewer must independently retrieve", result["content"])
         self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", result["content"])
         self.assertIn("Decide what to show to explain the point before deciding what to write", result["content"])
         self.assertIn("short noun phrase", result["content"])
@@ -48,32 +51,28 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("Do not decide the design ad hoc", result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
-        self.assertTrue(server.get_creation_guide.__doc__.startswith("REQUIRED FIRST STEP before deck_render or deck_update"))
+        self.assertTrue(server.get_creation_guide.__doc__.startswith("REQUIRED FIRST STEP before QMD"))
         self.assertIn("templates_list", server.get_creation_guide.__doc__)
         self.assertIn("template_info", server.get_creation_guide.__doc__)
-        self.assertIn("materials", server.templates_list.__doc__)
-        self.assertIn("explicitly in QMD", server.template_info.__doc__)
+        self.assertIn("before QMD", server.templates_list.__doc__)
+        self.assertIn("before authoring", server.template_info.__doc__)
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         description = " ".join(server.deck_render.__doc__.split())
         self.assertTrue(description.startswith("Before calling: get_creation_guide → templates_list → template_info."))
-        self.assertIn("Then decide the overall flow and page roles", description)
-        self.assertIn("before writing QMD", description)
-        self.assertIn("Reproduce an explicitly decided design", description)
-        self.assertIn("You own the design when no design rough is given", description)
-        self.assertIn("do not fall back to bullet-only slides", description)
-        self.assertIn("state them explicitly in QMD", description)
-        self.assertIn("do not rely on renderer fallbacks", description)
-        self.assertIn("flexibly by page role and content", description)
-        self.assertIn("text hierarchy", description)
-        self.assertIn("alignment by role", description)
+        self.assertIn("Before QMD, record card fill/outline/width/corners", description)
+        self.assertIn("state selected values in supported QMD properties", description)
+        self.assertIn("Add only a missing role", description)
+        self.assertIn("Depart only for a named purpose", description)
+        self.assertIn("A separate reviewer must independently fetch", description)
         self.assertIn("same deck_id", description)
         self.assertIn("missing_images", description)
         update_description = " ".join(server.deck_update.__doc__.split())
         self.assertIn("overall flow and page roles", update_description)
-        self.assertIn("text hierarchy", update_description)
-        self.assertIn("state them explicitly in QMD", update_description)
-        self.assertIn("do not rely on renderer fallbacks", update_description)
-        self.assertIn("flexibly by page role and content", update_description)
+        self.assertIn("state selected values in supported QMD properties", update_description)
+        self.assertIn("Do not rely on renderer defaults", update_description)
+        self.assertIn("Add only a missing role", update_description)
+        self.assertIn("Depart only for a named purpose", update_description)
+        self.assertIn("separate reviewer independently fetches", update_description)
         self.assertIn("Reproduce an explicitly decided design", update_description)
         self.assertIn("deck_upload_image", update_description)
         self.assertIn("preserving this deck's existing mode", update_description)
@@ -84,7 +83,7 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("generation_mode='freeform'", server.deck_render.__doc__)
         self.assertIn("same deck_id", update_description)
         self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
-        self.assertIn("visible annotations", " ".join(server.deck_preview.__doc__.split()))
+        self.assertIn("role-based alignment", " ".join(server.deck_preview.__doc__.split()))
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         self.assertIn("aspect ratio and crop", server.deck_upload_image.__doc__)
@@ -448,14 +447,14 @@ class McpServerUnitTests(unittest.TestCase):
                     "role": "basic_card_form",
                 },
                 "supplementary_elements": {
-                    "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
+                    "priority": "Use template materials first. Add an accent only for a needed role absent from the template's materials; infer its value from the master, theme, and sample deck and match the nearest material. Name the purpose and use only what is needed; do not scatter accents as decoration.",
                     "examples_not_requirements": True,
                     "divider_bars": {
                         "orientation": ["vertical", "horizontal"],
-                        "shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19,
+                        "shape": "rectangle", "color": "No fixed material value; add only if a needed divider role is absent, then match the master, theme, sample deck, and nearest material.", "width_cm": 0.19,
                     },
                     "contrasting_accent_shape": {
-                        "color": "Choose to fit the template and page; no fixed color.",
+                        "color": "No fixed material value; add only if a needed accent role is absent, then match the master, theme, sample deck, and nearest material.",
                         "shape_example": "Angular and unoutlined beside rounded cards",
                         "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
                     },
@@ -464,7 +463,7 @@ class McpServerUnitTests(unittest.TestCase):
                     "master_branding": "Do not cover or hide template logos or copyright notices with white shapes or other overlays.",
                 },
                 "arrow": {"shape": "block_arrow", "fill_color_hex": "#0066FF"},
-                "divider": {"shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19},
+                "divider": {"shape": "rectangle", "color": "No fixed material value; add only if a needed divider role is absent, then match the master, theme, sample deck, and nearest material.", "width_cm": 0.19},
                 "main_color_hex": "#0066FF",
                 "text_box": {
                     "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
@@ -883,7 +882,7 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(next(iter(info)), "design_default")
         self.assertIn("how_to_design_with_this_template", info)
         guidance = " ".join(info["how_to_design_with_this_template"])
-        for phrase in ("sample deck", "state them explicitly in QMD", "flexibly", "overall flow", "text hierarchy"):
+        for phrase in ("sample deck", "state chosen values explicitly in supported QMD properties", "only for a role the template lacks", "overall flow", "text hierarchy"):
             self.assertIn(phrase, guidance)
         materials = info["materials"]["shape_and_color_samples"]
         self.assertEqual(materials["card"]["fill_color_hex"], "#FFFFFF")
@@ -930,13 +929,17 @@ class McpServerUnitTests(unittest.TestCase):
 
     def test_mcp_authoring_surfaces_have_design_first_material_guidance_without_warning_contract(self):
         instruction = server.MCP_INSTRUCTIONS
-        for phrase in ("get_creation_guide then templates_list then template_info", "sample deck", "state them explicitly in QMD", "flexibly by page role and content", "text hierarchy", "alignment"):
+        for phrase in ("get_creation_guide then templates_list then template_info", "sample deck when provided", "record the deck's material choices", "state selected values explicitly in QMD", "Add a material only for a role the template lacks", "Depart only for a named purpose", "separate reviewer must independently fetch", "recheck all pages on the same deck_id"):
             self.assertIn(phrase, instruction)
         combined_sequence_descriptions = server.get_creation_guide.__doc__ + server.templates_list.__doc__ + server.template_info.__doc__
         self.assertLess(combined_sequence_descriptions.index("templates_list"), combined_sequence_descriptions.index("template_info"))
         descriptions = " ".join((server.templates_list.__doc__, server.template_info.__doc__, server.get_creation_guide.__doc__, server.deck_render.__doc__, server.deck_update.__doc__))
-        self.assertIn("do not rely on renderer fallbacks", descriptions)
+        self.assertIn("Do not rely on renderer defaults", descriptions)
         self.assertIn("bold", descriptions)
+        self.assertIn("only a missing role", descriptions)
+        self.assertIn("independently fetches", descriptions)
+        self.assertIn("actual state", server.deck_preview.__doc__)
+        self.assertIn("after repair", server.deck_preview.__doc__)
         self.assertNotIn("template_warning", descriptions)
         self.assertNotIn("design_warnings", descriptions)
         self.assertNotIn("_freeform_design_warnings", server.__dict__)

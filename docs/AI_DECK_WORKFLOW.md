@@ -13,12 +13,14 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 - 見本やテンプレートを参照するときは、色・フォント・余白・図形・配置など、参考にする属性を明確にします。
 - デザインするスライドは通常QMDの箇条書き・表だけで構成せず、`slide-elements` の図形・テキスト・矢印・画像で自由配置します。依頼者が箇条書きや表を明示した場合は、その構造を保ちます。
 
-1. `get_creation_guide`、`templates_list`、対象テンプレートの `template_info` を順に呼び、制作ガイドとサイズ、配色、フォント、図形、要素の指定方法を確認します。
-2. 発表全体の流れと各ページの役割、構図・主役・文字の強弱・揃え・配置の意味を決めてから、設計に基づいてQMDを書きます。決定済みデザインが明示されている場合は再設計せず再現します。
-3. **新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、既定の `generation_mode='freeform'` を使います。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
-4. 画像を使う場合、QMDの `src` には `hero.png` または `images/hero.png` を指定できます。PNG/JPG/JPEG の画像バイト列を `deck_render` の任意 `images` 引数（`{filename, content_base64}` の配列）に含めれば、初回レンダーからデッキ内に保存されます。既存デッキでは `deck_upload_image` で登録し、返された `src` をQMDで使う方法もあります。SVGはPNGへ変換してください。ローカル絶対パスで画像を参照しません。
-5. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
-6. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、再度確認します。
+1. QMDを書く前に `get_creation_guide` → `templates_list` → 対象テンプレートの `template_info` をこの順に取得し、返された `sample_deck_path` があれば見本デッキも確認します。サイズ、palette、theme palette、semantic styles、standard card outline、shape/color samples、fonts、text box defaults、要素指定方法を確認します。
+2. ページ設計の前に、このデッキで使う素材一覧を固定します。カードの塗り・枠線色・枠線太さ・角の処理、矢印、区切り線、色と文字の役割を含めます。素材が少ない場合は、マスター・テーマ・見本デッキから不足する役割だけを判断し、一覧へ記録します。
+3. 原則として、スライド図形と文字スタイルはテンプレート材料から選び、対応する `shape`、`fill`、`line_color`、`line_width`、`arrow_style`、`color`、`font_family`、`font_size`、`bold` などの値をQMD要素に明示します。角の処理は対応済みの `shape` 値で示し、未対応プロパティを追加しません。材料にある項目を描画既定値や推測した意味色に任せません。必要な役割の素材が無い場合だけ不足分を追加し、色の役割・線幅・角の処理・文字の扱いを既存素材に寄せます。材料で足りる部分は置き換えません。逸脱は階層、コントラスト、単調さの解消、決定済みデザインの再現など目的を名指しできる場合だけ、必要範囲に限ります。目的のない逸脱は監査不合格です。
+4. 発表全体の流れと各ページの役割、構図・主役・文字の強弱・揃え・配置の意味を決めてから、設計に基づいてQMDを書きます。決定済みデザインが明示されている場合は再設計せず再現します。
+5. **新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、既定の `generation_mode='freeform'` を使います。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
+6. 画像を使う場合、QMDの `src` には `hero.png` または `images/hero.png` を指定できます。PNG/JPG/JPEG の画像バイト列を `deck_render` の任意 `images` 引数（`{filename, content_base64}` の配列）に含めれば、初回レンダーからデッキ内に保存されます。既存デッキでは `deck_upload_image` で登録し、返された `src` をQMDで使う方法もあります。SVGはPNGへ変換してください。ローカル絶対パスで画像を参照しません。
+7. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
+8. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、別確認者が同じ監査表で全ページを再確認します。
 
 画像がQMDで参照されているのに見つからない場合、`deck_render` / `deck_update` は `missing_images` にスライド、要素またはスロット、`src`、理由を返します。完成前にこの配列が空であることを確認してください。
 
@@ -26,7 +28,7 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 
 デザイン判断の優先順位、AIお任せ／決定済みの制作パターン、情報選択、余白、素材、ノートの一般ルールは [`SLIDE_DESIGN_GUIDE.md`](SLIDE_DESIGN_GUIDE.md) を正本として参照します。QMDの要素例は `slide-elements` fenced block を使い、実装の要素スキーマは `template_info` と `FREEFORM_MANUAL_IMPORT.md` で確認します。
 
-文字の強弱は主役と補足の役割に応じて太さ・サイズ・色を使い分け、揃えも見出し・短いラベル・説明文の役割で選びます。完成後は制作側と別の確認者が全ページを点検します。点検項目と指摘後の再確認は [`SLIDE_DESIGN_GUIDE.md`](SLIDE_DESIGN_GUIDE.md) に従います。
+文字の強弱は主役と補足の役割に応じて太さ・サイズ・色を使い分け、揃えも見出し・短いラベル・説明文の役割で選びます。完成後は制作側と別の確認者が全ページを点検します。確認者は監査開始時に自分で `template_info` と見本デッキ、`get_creation_guide` の返却、[`SLIDE_DESIGN_GUIDE.md`](SLIDE_DESIGN_GUIDE.md)、本書を参照し、作成者の自己申告を証拠にしません。監査資料・項目・指摘形式・同じ `deck_id` での修正後再監査は [`SLIDE_DESIGN_GUIDE.md`](SLIDE_DESIGN_GUIDE.md) に従います。
 
 この文書ではMCP制作手順として、既定のfreeformを使い、QMDの各ページを `slide-elements` で実装します。形、位置、幅、高さ、色、文字を要素ごとに指定し、カードや構成図など内容に合ったレイアウトを組みます。依頼者が箇条書きや表を指定した場合は、その構造を保ちます。
 - 画像の縦横比は変えず、枠に合わせる場合は引き伸ばさずトリミングで調整します。
@@ -82,4 +84,4 @@ MCPサーバーのツール説明を変更したら、利用側でMCP接続を�
 
 ## Template materials, typography, and composition
 
-Use the required sequence `get_creation_guide` then `templates_list` then `template_info`, then inspect the returned palette, theme palette, semantic styles, standard card outline, shape and color samples, fonts, text box defaults, and sample deck. Decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and the meaning of placement before writing QMD. Choose card, shape, arrow, divider, and accent forms and colors from the materials and state them explicitly in QMD element properties such as `fill`, `line_color`, `line_width`, `arrow_style`, and `color`; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content instead of applying them mechanically to every element. Infer unlisted materials reasonably from the master, theme, and sample deck, and use accents with a purpose. Give main points and supporting details different visual weight through size and bold. Bold headings, important numbers, and keywords. Choose alignment by element role: center headings, numbers, and short labels where useful; left-align longer explanations. Arrange regions to communicate roles such as main point, context, flow, or comparison, and size them according to their importance and information amount rather than making every region equal.
+Use the required sequence `get_creation_guide` then `templates_list` then `template_info`, then inspect the returned palette, theme palette, semantic styles, standard card outline, shape and color samples, fonts, text box defaults, and sample deck. Before writing QMD, record the materials selected for this deck: card fill, outline color and width, corner treatment, arrows, dividers, color roles, fonts, and text roles. For sparse materials, use the master, theme, and sample deck to decide only missing roles and include those decisions in the inventory. Build slide shapes and text styles from template materials by default, and state selected values explicitly in supported QMD properties such as `shape`, `fill`, `line_color`, `line_width`, `arrow_style`, `color`, `font_family`, `font_size`, and `bold`. Use supported shape values for corner treatment; do not invent unsupported properties. Do not rely on renderer defaults or guessed semantic colors when materials define the property. Add only a role missing from the materials, matching its color role, line weight, corner treatment, and typography to the nearest existing material. Retain materials wherever they fit. Deviate only for a named purpose such as hierarchy, contrast, relief from monotony, or reproduction of a decided design, and only as much as that purpose requires. Decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and the meaning of placement before authoring pages. Give main points and supporting details different visual weight through size and bold. Choose alignment by role and size regions by their importance and information amount.
