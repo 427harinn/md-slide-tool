@@ -180,7 +180,7 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-MCP_INSTRUCTIONS = "Before QMD, call get_creation_guide then templates_list then template_info, inspect the sample deck when provided, and record the deck's material choices: card fill/outline/width/corners, arrows, dividers, color roles, fonts, and text roles. Use template materials by default and state selected values explicitly in QMD; do not rely on renderer defaults or guessed semantic colors. Add a material only for a role the template lacks, matching its closest color, line, corner, and typography treatment. Depart only for a named purpose and only as needed. Before completion, a separate reviewer must independently fetch template_info, the sample, creation guide, and design documents, then compare saved QMD and every preview page with them; after fixes, recheck all pages on the same deck_id. You own the design when no rough is given; reproduce an explicitly decided design without redesigning it; do not use bullet-only slides."
+MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Follow the returned workflow and design guide through design, QMD generation, and independent review."
 mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
@@ -474,11 +474,8 @@ def shape_and_color_samples(template_id: str) -> dict[str, Any]:
 
 
 HOW_TO_DESIGN_WITH_THIS_TEMPLATE = [
-    "Before QMD, call get_creation_guide, templates_list, then template_info in order. Inspect palette, theme_palette, semantic_styles, standard_card_outline, shape/color samples, fonts, text_box_defaults, and sample_deck_path; inspect the sample deck when provided.",
-    "Record selected card fills, outline colors/widths, corner treatments, arrows, dividers, color roles, fonts, and text roles before authoring pages. For sparse materials, decide only missing roles from the master, theme, and sample deck and add them to the inventory.",
-    "Build slide shapes and text styles from template materials by default and state chosen values explicitly in supported QMD properties including shape, fill, line_color, line_width, arrow_style, color, font_family, font_size, and bold. Use supported shape values for corner treatment; do not invent unsupported properties. Do not rely on renderer defaults or guessed semantic colors when a material defines the property.",
-    "Add material only for a role the template lacks; match the nearest material's color role, line weight, corner treatment, and typography, and retain materials that already fit. Depart only for a named purpose (hierarchy, contrast, monotony relief, or decided-design fidelity) and only as needed.",
-    "Before writing QMD, decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and the meaning of placement.",
+    "Inspect the returned material values and sample deck when available. Use the Template materials section of the design guide returned by get_creation_guide.",
+    "Map selected materials to supported QMD properties: shape, fill, line_color, line_width, arrow_style, color, font_family, font_size, and bold. Corner treatment uses supported shape values; do not invent properties.",
 ]
 
 
@@ -537,7 +534,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
     )
     sample_deck_path = f"mcp/templates/{template_id}/sample_template.pptx" if template_id in {"waves_blue", "company_blue", "garden_green"} else None
     materials = {
-        "design_default": "freeform slide-elements; ordinary_qmd only when explicitly asked",
+        "design_default": "freeform slide-elements for new decks; see the creation guide",
         "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
         "variants": ["cards", "text", "sep"],
         "slots": {"fields": ["name", "x", "y", "w", "h"], "unit": "cm"},
@@ -1319,7 +1316,7 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
 
 @mcp.tool()
 def templates_list() -> dict[str, Any]:
-    """First design step after get_creation_guide: list templates, then call template_info for the selected template before QMD or design decisions."""
+    """List available template IDs and names."""
     registered_templates = _template_registry()
     for template_id in registered_templates:
         _template_dir(template_id)
@@ -1333,15 +1330,20 @@ def templates_list() -> dict[str, Any]:
 
 @mcp.tool()
 def template_info(template_id: str) -> dict[str, Any]:
-    """Required before QMD: inspect palette, styles, outlines, shape/color samples, fonts, text defaults, and sample_deck_path. Inspect the sample when provided, then inventory selected materials before authoring."""
+    """Return template materials, sample deck path, and QMD element specification for the selected template."""
     return _template_info(template_id)
 
 
 @mcp.tool()
 def get_creation_guide() -> dict[str, str]:
-    """REQUIRED FIRST STEP before QMD: read this guide, then call templates_list then template_info in order. Inspect the sample deck when provided and record selected template materials before designing or writing QMD."""
+    """First step for slide creation or revision. Return the canonical design guide and workflow; follow them before writing QMD."""
     guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
-    return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
+    return {
+        "path": "docs/SLIDE_DESIGN_GUIDE.md",
+        "content": guide_path.read_text(encoding="utf-8"),
+        "workflow_path": "docs/AI_DECK_WORKFLOW.md",
+        "workflow": (ROOT / "docs" / "AI_DECK_WORKFLOW.md").read_text(encoding="utf-8"),
+    }
 
 
 def _decode_image_payloads(images: list[dict[str, str]] | None) -> list[tuple[str, bytes]]:
@@ -1405,16 +1407,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Before calling: get_creation_guide → templates_list → template_info.
-    Then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
-    You own the design when no design rough is given; do not fall back to bullet-only slides.
-    Before QMD, record card fill/outline/width/corners, arrow, divider, color roles, fonts, and text roles from template_info and its sample. Use materials by default and state selected values in supported QMD properties; use shape values for corner treatment and do not invent unsupported properties. Do not rely on renderer defaults or guessed semantic colors. Add only a missing role, matching the nearest material's color role, line, corner, and typography. Depart only for a named purpose (hierarchy, contrast, monotony relief, or decided-design fidelity), and only as needed. Give main and supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and size regions by their message and importance.
-    Default generation_mode='freeform' with slide-elements; explicit legacy remains available. Keep revisions on the same deck_id with deck_update.
-    For images, put the filename in an image element src and pass {filename, content_base64} in images; filename and images/filename src forms work. Check missing_images.
-    Include .notes on every slide unless another scope is requested. A separate reviewer must independently fetch template_info, its sample, get_creation_guide output, and design documents; audit saved QMD and every deck_preview page against the material inventory and checklist. Report slide, element, evidence/rule, actual state, and fix; repair and re-audit all pages using the same deck_id.
-    Read qmd_path and pptx_path from the first JSON text block; retrieve the file from the returned deck folder.
-    Redesign only when no explicit, decided design was supplied. Never use GUI or computer-use.
-    """
+    """Create a new deck from complete QMD. Follow get_creation_guide first. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews."""
     decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1440,13 +1433,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
                 text=(
                     f"Saved files: QMD {qmd.resolve()}; PPTX {qmd.with_suffix('.pptx').resolve()}. "
                     "Read deck.pptx directly from the deck folder for file retrieval. "
-                    "Use the same deck_id for all revisions: call deck_update to write complete content and regenerate; "
-                    "do not create another deck for the same material. Use generation_mode='freeform' and freeform "
-                    "slide-elements, and follow the requested notes scope (default: a .notes block on every slide). "
-                    "Before completion, call deck_get_qmd, inspect every returned "
-                    "preview image, and verify note coverage matches the requested scope (default: every slide; "
-                    "presenter_notes.complete=true for that default). If required notes are missing or content is "
-                    "incomplete, including placeholder-only slides, update this deck_id and check again. Do not use GUI/computer-use or create a separate PPTX."
+                    "For revisions and completion checks, follow get_creation_guide using the same deck_id."
                 ),
             ))
     return result
@@ -1454,13 +1441,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Before updating: get_creation_guide → templates_list → template_info, then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
-    You own the design when no rough is given. Use freeform slide-elements by default for new decks, while preserving this deck's existing mode.
-    Before QMD, record card fill/outline/width/corners, arrow, divider, color roles, fonts, and text roles from template_info and its sample. Use materials by default and state selected values in supported QMD properties; use shape values for corner treatment and do not invent unsupported properties. Do not rely on renderer defaults or guessed semantic colors. Add only a missing role, matching the nearest material's color role, line, corner, and typography. Depart only for a named purpose (hierarchy, contrast, monotony relief, or decided-design fidelity), and only as needed. Give main/supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and make placement communicate each region's role and importance.
-    Keep the same deck_id. Redesign only if no explicit, decided design was supplied. Preserve requested presenter notes; default to .notes on each slide.
-    Check missing_images and deck_get_qmd plus every page from deck_preview. A separate reviewer independently fetches template_info, its sample, creation guide output, and design documents; compare QMD and each preview with the material inventory, and re-audit all pages on this same deck_id after fixes. Use image src filename or images/filename and pass {filename, content_base64}, or upload via deck_upload_image; PNG/JPG/JPEG only. Never use GUI/computer-use.
-    Read qmd_path and pptx_path from the render response.
-    """
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
@@ -1557,7 +1538,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
-    """Return every slide preview and presenter notes coverage. A separate reviewer must inspect every page and saved QMD against independently fetched template_info, sample deck, creation guide, and design guide/workflow. Check material values vs actual values and purpose of differences; hierarchy, role-based alignment, placement, monotony, whitespace balance, images, overlap, overflow, line breaks, shrinking, master visibility, titles/notes, and repeated supplementary text. Report slide, element, evidence, actual state, and correction; after repair, recheck all pages on the same deck_id."""
+    """Return every slide preview and presenter notes coverage for the verification steps in get_creation_guide."""
     return _render_deck(deck_id)
 
 
