@@ -134,10 +134,10 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn(f'<a:buFont typeface="{body_style["bullet_font"]}"', body.text_frame.paragraphs[0]._p.xml)
         self.assertTrue(any(rel.reltype.endswith("/slideLayout") for rel in slide.part.rels.values()))
 
-    def test_slide_design_guide_examples_generate_with_freeform_contract(self):
+    def test_slide_composition_examples_generate_with_freeform_contract(self):
         from PIL import Image
 
-        guide = (ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs" / "SLIDE_COMPOSITION_EXAMPLES.md").read_text(encoding="utf-8")
         examples = re.findall(r"```slide-elements\n(.*?)\n```", guide, re.DOTALL)
         self.assertEqual(len(examples), 9)
         image_dir = self.root / "images"

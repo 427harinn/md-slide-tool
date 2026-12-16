@@ -30,70 +30,38 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_creation_guide_optional_composition_examples(self):
+        default = server.get_creation_guide()
+        self.assertNotIn("examples", default)
+        self.assertNotIn("examples_path", default)
+        for key in ("content", "workflow"):
+            self.assertIn("SLIDE_COMPOSITION_EXAMPLES.md", default[key])
+            self.assertIn("get_creation_guide(include_examples=True)", default[key])
+        extended = server.get_creation_guide(include_examples=True)
+        self.assertEqual(extended["examples_path"], "docs/SLIDE_COMPOSITION_EXAMPLES.md")
+        self.assertEqual(extended["examples"], (server.ROOT / extended["examples_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(extended["examples"].count("```slide-elements\n"), 9)
+        for key, value in default.items():
+            self.assertEqual(extended[key], value)
+
     def test_get_creation_guide_returns_canonical_document(self):
         result = server.get_creation_guide()
-        self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
-        self.assertIn("Priority of instructions", result["content"])
-        self.assertIn("Composition examples", result["content"])
-        self.assertIn("Do not delegate an available material choice to renderer defaults", result["content"])
-        self.assertIn("do not scatter them as decoration without a purpose", result["content"])
-        self.assertIn("record the resulting inventory before writing pages", result["content"])
-        self.assertIn("Add only a missing role", result["content"])
-        self.assertIn("A departure is permitted only for a named purpose", result["content"])
-        self.assertIn("the reviewer must independently retrieve", result["content"])
-        self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", result["content"])
-        self.assertIn("Decide what to show to explain the point before deciding what to write", result["content"])
-        self.assertIn("short noun phrase", result["content"])
-        self.assertIn("detailed reasons, sources, and calculation conditions", result["content"])
-        self.assertIn("never cover master logos or notices", result["content"])
-        self.assertIn("overall flow", result["content"])
-        self.assertIn("text hierarchy", result["content"])
-        self.assertIn("Do not decide the design ad hoc", result["content"])
+        for path_key, content_key in (("path", "content"), ("workflow_path", "workflow")):
+            self.assertEqual(result[content_key], (server.ROOT / result[path_key]).read_text(encoding="utf-8"))
+        for phrase in ("Priority of instructions", "Decision sequence", "Template materials", "Final visual review", "Do not delegate an available material choice to renderer defaults", "Add only a missing role", "A departure is permitted only for a named purpose", "the reviewer must independently retrieve"):
+            self.assertIn(phrase, result["content"])
+        for phrase in ("get_creation_guide → templates_list → template_info", "deck_get_qmd", "deck_preview", "presenter_notes.complete", "missing_images", "deck_id"):
+            self.assertIn(phrase, result["workflow"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
-        self.assertTrue(server.get_creation_guide.__doc__.startswith("REQUIRED FIRST STEP before QMD"))
-        self.assertIn("templates_list", server.get_creation_guide.__doc__)
-        self.assertIn("template_info", server.get_creation_guide.__doc__)
-        self.assertIn("before QMD", server.templates_list.__doc__)
-        self.assertIn("before authoring", server.template_info.__doc__)
+        self.assertIn("get_creation_guide", server.MCP_INSTRUCTIONS)
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
-        description = " ".join(server.deck_render.__doc__.split())
-        self.assertTrue(description.startswith("Before calling: get_creation_guide → templates_list → template_info."))
-        self.assertIn("Before QMD, record card fill/outline/width/corners", description)
-        self.assertIn("state selected values in supported QMD properties", description)
-        self.assertIn("Add only a missing role", description)
-        self.assertIn("Depart only for a named purpose", description)
-        self.assertIn("A separate reviewer must independently fetch", description)
-        self.assertIn("same deck_id", description)
-        self.assertIn("missing_images", description)
-        update_description = " ".join(server.deck_update.__doc__.split())
-        self.assertIn("overall flow and page roles", update_description)
-        self.assertIn("state selected values in supported QMD properties", update_description)
-        self.assertIn("Do not rely on renderer defaults", update_description)
-        self.assertIn("Add only a missing role", update_description)
-        self.assertIn("Depart only for a named purpose", update_description)
-        self.assertIn("separate reviewer independently fetches", update_description)
-        self.assertIn("Reproduce an explicitly decided design", update_description)
-        self.assertIn("deck_upload_image", update_description)
-        self.assertIn("preserving this deck's existing mode", update_description)
         for tool in (server.deck_render, server.deck_update):
-            text = " ".join(tool.__doc__.split())
-            for required in ("slide-elements", "filename, content_base64", "deck_preview", ".notes", "computer-use"):
-                self.assertIn(required, text)
-        self.assertIn("generation_mode='freeform'", server.deck_render.__doc__)
-        self.assertIn("same deck_id", update_description)
-        self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
-        self.assertIn("role-based alignment", " ".join(server.deck_preview.__doc__.split()))
-        self.assertIn("returned `src`", server.deck_upload_image.__doc__)
-        self.assertIn("returned `src`", server.deck_upload_image.__doc__)
-        self.assertIn("aspect ratio and crop", server.deck_upload_image.__doc__)
-        self.assertIn("PNG, JPG, or JPEG", server.deck_upload_image.__doc__)
-        self.assertIn("qmd_path", server.deck_render.__doc__)
-        self.assertIn("pptx_path", server.deck_render.__doc__)
-        self.assertIn("first JSON text block", server.deck_render.__doc__)
-        self.assertIn("qmd_path", server.deck_update.__doc__)
-        self.assertIn("pptx_path", server.deck_update.__doc__)
+            for required in ("get_creation_guide", "filename, content_base64", "missing_images", "qmd_path", "pptx_path"):
+                self.assertIn(required, tool.__doc__)
+        self.assertIn("same deck_id", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
+        self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         for tool_name in ("deck_render", "deck_update"):
             schema = server.mcp._tool_manager.get_tool(tool_name).parameters
             image_schema = schema["$defs"]["ImagePayload"]
@@ -116,18 +84,11 @@ class McpServerUnitTests(unittest.TestCase):
 
         self.assertEqual(json.loads(response[0].text)["slide_count"], 1)
         guidance = response[-1].text
-        self.assertIn("deck_update", guidance)
-        self.assertIn("deck_get_qmd", guidance)
-        self.assertIn("placeholder", guidance)
-        self.assertIn("separate PPTX", guidance)
+        self.assertIn("get_creation_guide", guidance)
         self.assertIn("same deck_id", guidance)
         self.assertIn("Saved files: QMD", guidance)
-        self.assertIn("PPTX", guidance)
         self.assertIn("Read deck.pptx directly from the deck folder", guidance)
-        self.assertIn("generation_mode='freeform'", guidance)
-        self.assertIn("presenter_notes.complete=true", guidance)
-        self.assertIn("computer-use", guidance)
-        self.assertIn("GUI", guidance)
+        self.assertNotIn("generation_mode='freeform'", guidance)
 
     def test_render_and_update_preserve_structured_paths_for_legacy_and_freeform(self):
         template = Path(__file__).parents[1] / "mcp" / "templates" / "waves_blue"
@@ -873,7 +834,7 @@ class McpServerUnitTests(unittest.TestCase):
     def test_template_info_design_default_is_first_key(self):
         info = server.template_info("company_blue")
         self.assertEqual(next(iter(info)), "design_default")
-        self.assertEqual(info["design_default"], "freeform slide-elements; ordinary_qmd only when explicitly asked")
+        self.assertEqual(info["design_default"], "freeform slide-elements for new decks; see the creation guide")
         self.assertEqual(info["materials"]["shape_and_color_samples"]["card"]["line_width_pt"], 4.5)
         self.assertEqual(info["materials"]["shape_and_color_samples"]["arrow"]["shape"], "block_arrow")
 
@@ -882,7 +843,7 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(next(iter(info)), "design_default")
         self.assertIn("how_to_design_with_this_template", info)
         guidance = " ".join(info["how_to_design_with_this_template"])
-        for phrase in ("sample deck", "state chosen values explicitly in supported QMD properties", "only for a role the template lacks", "overall flow", "text hierarchy"):
+        for phrase in ("sample deck", "get_creation_guide", "supported QMD properties", "line_width", "arrow_style"):
             self.assertIn(phrase, guidance)
         materials = info["materials"]["shape_and_color_samples"]
         self.assertEqual(materials["card"]["fill_color_hex"], "#FFFFFF")
@@ -928,18 +889,8 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertEqual(arrow.line.color.rgb, RGBColor(0, 0, 255))
 
     def test_mcp_authoring_surfaces_have_design_first_material_guidance_without_warning_contract(self):
-        instruction = server.MCP_INSTRUCTIONS
-        for phrase in ("get_creation_guide then templates_list then template_info", "sample deck when provided", "record the deck's material choices", "state selected values explicitly in QMD", "Add a material only for a role the template lacks", "Depart only for a named purpose", "separate reviewer must independently fetch", "recheck all pages on the same deck_id"):
-            self.assertIn(phrase, instruction)
-        combined_sequence_descriptions = server.get_creation_guide.__doc__ + server.templates_list.__doc__ + server.template_info.__doc__
-        self.assertLess(combined_sequence_descriptions.index("templates_list"), combined_sequence_descriptions.index("template_info"))
+        self.assertIn("get_creation_guide", server.MCP_INSTRUCTIONS)
         descriptions = " ".join((server.templates_list.__doc__, server.template_info.__doc__, server.get_creation_guide.__doc__, server.deck_render.__doc__, server.deck_update.__doc__))
-        self.assertIn("Do not rely on renderer defaults", descriptions)
-        self.assertIn("bold", descriptions)
-        self.assertIn("only a missing role", descriptions)
-        self.assertIn("independently fetches", descriptions)
-        self.assertIn("actual state", server.deck_preview.__doc__)
-        self.assertIn("after repair", server.deck_preview.__doc__)
         self.assertNotIn("template_warning", descriptions)
         self.assertNotIn("design_warnings", descriptions)
         self.assertNotIn("_freeform_design_warnings", server.__dict__)

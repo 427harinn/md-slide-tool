@@ -2,7 +2,7 @@
 
 ## Stronger template material and independent visual audit (2026-12-16)
 
-- Assert MCP instructions require `get_creation_guide` → `templates_list` → `template_info`, sample inspection when provided, and a pre-QMD inventory.
+- Assert MCP instructions direct the producer to get_creation_guide, which returns both canonical documents; assert the workflow defines the ordered retrieval and pre-QMD design/material inventory.
 - Assert selected material values are explicit, additions fill only missing roles and match nearest materials, and deviations require a named purpose.
 - Assert independent source acquisition, every-page QMD/preview review, PPTX style inspection when needed, checklist coverage, finding format, same-deck repair, and full re-audit are documented.
 - Run focused `tests.test_mcp_server`, applicable `tests.test_freeform_pptx`, full Python and VS Code extension suites when available, `py_compile`, and `git diff --check`. Report unavailable environment gates as UNVERIFIED or HUMAN_REQUIRED.
