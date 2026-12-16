@@ -29,12 +29,13 @@ Work through these decisions in order:
 
 1. Presentation purpose, audience, and overall flow.
 2. Role of each page.
-3. Information selection, grouping, and level of detail.
-4. Related information that belongs together.
-5. Composition, assets, and on-slide wording.
-6. Element size, placement, and whitespace.
-7. Presenter notes and transitions to the surrounding pages.
-8. Implementation and comparison with the rendered preview.
+3. For each page, decide the composition, main element, text hierarchy (bold and size), alignment, and what the placement communicates.
+4. Information selection, grouping, and level of detail.
+5. Related information that belongs together.
+6. Assets and on-slide wording.
+7. Element size, placement, and whitespace.
+8. Presenter notes and transitions to the surrounding pages.
+9. Write QMD from these decisions, then compare it with the rendered preview. Do not decide the design ad hoc while arranging elements.
 
 ## Select and organize information
 
@@ -357,3 +358,9 @@ The examples use the `slide-elements` contract (`id`, `type`, `x`, `y`, `w`, `h`
   text: "Explain what the image shows and why it matters."
   font_size: 22
 ```
+
+## Template materials and composition
+
+Before drawing freeform elements, read `template_info` and use the reported shape and color samples as defaults for cards and arrows. Explicit element styling may override those defaults when it serves the message; keep such deviations intentional and limited. Review generated warnings as guidance, not as errors.
+
+Create hierarchy between the main point and supporting details with font weight and size. Make headings, key numbers, and important keywords bold when they carry emphasis. Choose alignment by role: centered alignment can help headings, numbers, and short card labels, while longer explanations are usually easier to scan left aligned. Give each region a clear role such as main point, context, flow, or comparison. Size and place regions according to their importance and information amount instead of distributing every part evenly.

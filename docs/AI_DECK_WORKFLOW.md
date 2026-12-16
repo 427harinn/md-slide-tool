@@ -9,14 +9,16 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 ## 制作側が決めるデザインと構図
 
 - デザインラフがない場合は、制作側（Codex）がデザイン担当として、素材にない事実を加えずに各ページの主題・構図・主要要素を決めます。デザイン要件を質問せず、素材と既定ガイドから合理的に判断します。
-- QMDを書く前に各ページの構図を決めます。見本やテンプレートを参照するときは、色・フォント・余白・図形・配置など、参考にする属性を明確にします。
+- `get_creation_guide` → `templates_list` → `template_info` の順に確認した後、QMDを書く前に発表全体の流れと各ページの役割を決めます。各ページの構図、主役、文字の強弱（太字・大きさ）、揃え（中央・左など）、配置の意味も先に決め、その設計に基づいてQMDを書きます。要素を並べながら場当たり的に決めません。決定済みデザインが明示されている場合は再設計せず再現します。
+- 見本やテンプレートを参照するときは、色・フォント・余白・図形・配置など、参考にする属性を明確にします。
 - デザインするスライドは通常QMDの箇条書き・表だけで構成せず、`slide-elements` の図形・テキスト・矢印・画像で自由配置します。依頼者が箇条書きや表を明示した場合は、その構造を保ちます。
 
-1. 制作前に `templates_list` と対象テンプレートの `template_info` を呼び、サイズ、配色、フォント、図形、要素の指定方法を確認します。
-2. 各ページの主題・構図・主要要素を決めた後、**新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、既定の `generation_mode='freeform'` を使います。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
-3. 画像を使う場合、QMDの `src` には `hero.png` または `images/hero.png` を指定できます。PNG/JPG/JPEG の画像バイト列を `deck_render` の任意 `images` 引数（`{filename, content_base64}` の配列）に含めれば、初回レンダーからデッキ内に保存されます。既存デッキでは `deck_upload_image` で登録し、返された `src` をQMDで使う方法もあります。SVGはPNGへ変換してください。ローカル絶対パスで画像を参照しません。
-4. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
-5. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、再度確認します。
+1. `get_creation_guide`、`templates_list`、対象テンプレートの `template_info` を順に呼び、制作ガイドとサイズ、配色、フォント、図形、要素の指定方法を確認します。
+2. 発表全体の流れと各ページの役割、構図・主役・文字の強弱・揃え・配置の意味を決めてから、設計に基づいてQMDを書きます。決定済みデザインが明示されている場合は再設計せず再現します。
+3. **新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、既定の `generation_mode='freeform'` を使います。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
+4. 画像を使う場合、QMDの `src` には `hero.png` または `images/hero.png` を指定できます。PNG/JPG/JPEG の画像バイト列を `deck_render` の任意 `images` 引数（`{filename, content_base64}` の配列）に含めれば、初回レンダーからデッキ内に保存されます。既存デッキでは `deck_upload_image` で登録し、返された `src` をQMDで使う方法もあります。SVGはPNGへ変換してください。ローカル絶対パスで画像を参照しません。
+5. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
+6. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、再度確認します。
 
 画像がQMDで参照されているのに見つからない場合、`deck_render` / `deck_update` は `missing_images` にスライド、要素またはスロット、`src`、理由を返します。完成前にこの配列が空であることを確認してください。
 
@@ -77,3 +79,7 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 ## MCP説明文を変更したとき
 
 MCPサーバーのツール説明を変更したら、利用側でMCP接続を更新または再接続し、ツール一覧を取り直します。説明文が更新される前の一覧を前提に作業を続けないでください。
+
+## Template materials, typography, and composition
+
+Use `template_info` materials as the defaults for freeform cards, shapes, and arrows. Preserve explicit element styling when the QMD specifies it; treat any resulting material mismatch as an advisory warning and use deviations only with a clear purpose. Give main points and supporting details different visual weight through size and bold. Bold headings, important numbers, and keywords. Choose alignment by element role: center headings, numbers, and short labels where useful; left-align longer explanations. Arrange regions to communicate roles such as main point, context, flow, or comparison, and size them according to their importance and information amount rather than making every region equal.

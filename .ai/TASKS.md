@@ -325,3 +325,12 @@ T-401〜T-410 は v1 前提のため本タスクリストから削除した。�
 - **unmet:** Dev Container `npm test` could not run because Docker daemon access is denied. Host `npm test` cannot launch the configured `python3` shim; extension tests lack `tsc` / `node_modules`. PNG export / visual inspection is HUMAN_REQUIRED (H-M7-FREEFORM-01): the host has no registered PowerPoint COM server.
 - **unmet:** GitHub issue API returned 404 for #123 and #139, so no issue status comments were posted from this session. Push / Draft PR and CI remain for Root Agent.
 - **next:** Draft PR #59 is open from `codex/freeform-generation` (`cc9b673`). Run Dev Container `npm test` when Docker is available; complete H-M7-FREEFORM-01 visual review on Windows. GitHub issue APIs returned 404 for #123 and #139, so no status comments were posted.
+
+## Freeform template materials and design hierarchy follow-up (2026-12-16)
+
+- **State:** In progress.
+- **Scope:** Apply active template materials as freeform drawing defaults; preserve explicit QMD styles; return advisory structured mismatch/design warnings; update design/workflow/MCP instructions and page review checklist.
+- **Boundary:** Preserve legacy render, DOCX, and existing explicitly styled QMD output. Do not fix color/weight preferences globally. Do not touch `.worktrees/`, `mcp/templates/blue-wave/`, `projects/garden-deck-repro-output/`, or `projects/progress-report-2026-12-15/`. No branch, commit, push, or PR in this workspace task.
+- **Acceptance:** AC-FREEFORM-08 through AC-FREEFORM-12 in `.ai/ACCEPTANCE_CRITERIA.md`.
+- **Verification:** `.ai/TEST_PLAN.md` follow-up section; focused tests, full Python tests, VS Code extension tests, compile and diff check, plus independent Test / Review / Architecture gates.
+- **Delivery:** Report Branch / Commit / PR / changed files / verification / unmet items. Branch, commit and PR are handled by the parent workflow.

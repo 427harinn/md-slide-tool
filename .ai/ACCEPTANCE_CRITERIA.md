@@ -92,3 +92,11 @@ if __name__ == "__main__":
 - **AC-FREEFORM-07:** PARTIAL. Template master/theme/body-style inspection, focused tests, and PPTX fixture generation pass. PowerPoint PNG export could not run because no COM server is registered; Dev Container `npm test` and visual PNG check remain pending.
 - **Template inheritance finding:** New text boxes do not inherit font name, size, or bullet formatting from either supplied template. The generator therefore resolves them from each master `bodyStyle` and emits explicit run font, bullet character and hanging indent. Company Blue semantic tokens resolve through its PPTX theme palette (`accent` → `accent1`, `text` → `dk1`).
 - **Independent Test / Review / Architecture:** pending Root Agent gates.
+
+## Template materials and design hierarchy follow-up (2026-12-16)
+
+- **AC-FREEFORM-08:** Freeform shape defaults use the active template's reported card materials (`shape_and_color_samples.card` / `standard_card_outline`) for fill, outline color, and outline width. Arrow defaults use the active template arrow material, including block style and fill color when present. Explicit QMD fields take precedence; absent material retains the existing fallback.
+- **AC-FREEFORM-09:** Successful freeform render/update responses include structured `template_warning` when repeated card or arrow styles materially depart from active template materials. Warnings identify affected slides/elements and differences, stay advisory, and allow intentional accents or explicit QMD choices.
+- **AC-FREEFORM-10:** Guides and MCP instructions say to use `template_info` materials as defaults; distinguish main/supporting text by weight/size, align by role, and compose areas by message and importance. The all-page review checklist checks bold hierarchy, role-based alignment, and meaningful composition.
+- **AC-FREEFORM-11:** Machine design warnings may report objective patterns such as no bold text or exclusively left-aligned freeform text. They remain advisory and do not judge composition quality.
+- **AC-FREEFORM-12:** Legacy rendering and QMD explicit styles retain their output. Tests inspect saved/reopened PPTX defaults and overrides, structured mismatch warnings, and continued generation for deviations.

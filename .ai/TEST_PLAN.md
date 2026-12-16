@@ -506,3 +506,12 @@ Unit coverage must verify the refresh poll decision for: unchanged disk/buffer (
 - MCP tests: template_info contract for both templates; old-deck render stays legacy; freeform deck_render/update route uses direct generator; image upload rejects invalid deck id/name/base64, traversal, non-PNG and invalid PNG, and saves a valid PNG to `images/`.
 - Render fixtures: waves_blue chronology (large year, small explanation, shape) and four-box deck, render each via the explicit freeform marker; export / inspect PNGs for master wave, title position and font. Missing-image fixture must report a warning.
 - Run focused Python tests, `python -m py_compile`, `git diff --check`, and Dev Container `npm test`; record unavailable real-render / human visual checks as HUMAN_REQUIRED, never PASS. Recheck legacy render and DOCX regression.
+
+## Template materials and design hierarchy follow-up (2026-12-16)
+
+- Test material-backed defaults with `company_blue`: round-rectangle card fill, line color, line width and arrow block style/fill must match `template_info` materials in saved/reopened PPTX.
+- Test explicit QMD fill, line color, line width, arrow style and arrow color override the corresponding material default.
+- Test structured `template_warning` in successful `deck_render` and `deck_update` responses when repeated material deviations occur; test advisory generation and no error for accents/variation.
+- Test objective design warnings for no bold text and all-left alignment, and that meaningful composition remains a human checklist item.
+- Assert guide, MCP descriptions and final review checklist include material defaults, weight hierarchy, role-based alignment and content-led composition.
+- Run focused freeform/MCP tests, all Python tests, VS Code extension tests, Python compile and diff check. Run legacy render/DOCX regression checks where the available environment supports them; record unavailable gates as HUMAN_REQUIRED.

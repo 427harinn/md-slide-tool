@@ -43,18 +43,26 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("short noun phrase", result["content"])
         self.assertIn("detailed reasons, sources, and calculation conditions", result["content"])
         self.assertIn("never cover master logos or notices", result["content"])
+        self.assertIn("overall flow", result["content"])
+        self.assertIn("text hierarchy", result["content"])
+        self.assertIn("Do not decide the design ad hoc", result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
         self.assertTrue(server.get_creation_guide.__doc__.startswith("REQUIRED FIRST STEP before deck_render or deck_update"))
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         description = " ".join(server.deck_render.__doc__.split())
         self.assertTrue(description.startswith("Before calling: get_creation_guide → templates_list → template_info."))
-        self.assertIn("Then decide each slide's composition before writing QMD", description)
+        self.assertIn("Then decide the overall flow and page roles", description)
+        self.assertIn("before writing QMD", description)
+        self.assertIn("Reproduce an explicitly decided design", description)
         self.assertIn("You own the design when no design rough is given", description)
         self.assertIn("do not fall back to bullet-only slides", description)
         self.assertIn("same deck_id", description)
         self.assertIn("missing_images", description)
         update_description = " ".join(server.deck_update.__doc__.split())
+        self.assertIn("overall flow and page roles", update_description)
+        self.assertIn("text hierarchy", update_description)
+        self.assertIn("Reproduce an explicitly decided design", update_description)
         self.assertIn("deck_upload_image", update_description)
         self.assertIn("preserving this deck's existing mode", update_description)
         for tool in (server.deck_render, server.deck_update):
@@ -853,6 +861,51 @@ class McpServerUnitTests(unittest.TestCase):
         info = server.template_info("company_blue")
         self.assertEqual(next(iter(info)), "design_default")
         self.assertEqual(info["design_default"], "freeform slide-elements; ordinary_qmd only when explicitly asked")
+        self.assertEqual(info["materials"]["shape_and_color_samples"]["card"]["line_width_pt"], 4.5)
+        self.assertEqual(info["materials"]["shape_and_color_samples"]["arrow"]["shape"], "block_arrow")
+
+    def test_freeform_structured_material_and_design_warnings_are_advisory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            qmd = Path(directory) / "deck.qmd"
+            template = server.TEMPLATE_ROOT / "company_blue" / "template.pptx"
+            qmd.write_text(
+                "---\nmd-slide-tool-format: freeform-v1\nreference-doc: " + str(template).replace("\\", "/") +
+                "\ntemplate-id: company_blue\n---\n\n## Slide\n\n```slide-elements\n" +
+                "\n".join(f"- id: c{i}\n  type: shape\n  shape: round_rect\n  x: {i}\n  y: 3\n  w: 3\n  h: 2\n  fill: surface" for i in range(3)) +
+                "\n- id: a1\n  type: arrow\n  x: 2\n  y: 8\n  w: 2\n  h: 0\n  arrow_style: line\n- id: a2\n  type: arrow\n  x: 5\n  y: 8\n  w: 2\n  h: 0\n  arrow_style: line\n- id: label\n  type: text\n  x: 2\n  y: 11\n  w: 6\n  h: 1\n  text: Example\n  align: left\n```\n",
+                encoding="utf-8",
+            )
+            template_warning, design_warnings = server._freeform_design_warnings(qmd, "company_blue")
+            self.assertIsNotNone(template_warning)
+            self.assertEqual({item["kind"] for item in template_warning["categories"]}, {"card_style", "arrow_style"})
+            self.assertEqual({item["kind"] for item in design_warnings}, {"no_bold_text", "all_left_aligned"})
+            self.assertNotIn("error", template_warning)
+
+    def test_deck_render_success_response_includes_structured_template_warning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = server.TEMPLATE_ROOT / "company_blue" / "template.pptx"
+
+            def render_summary(deck_id):
+                deck_dir, _metadata, qmd = server._read_deck(deck_id)
+                import shutil
+                shutil.copy2(template, qmd.with_suffix(".pptx"))
+                with patch.object(server, "_powerpoint_export", return_value=[]):
+                    return server._render_deck(deck_id)
+
+            body = "## Slide\n\n```slide-elements\n" + "\n".join(
+                f"- id: c{i}\n  type: shape\n  shape: round_rect\n  x: {i}\n  y: 3\n  w: 3\n  h: 2\n  fill: surface"
+                for i in range(3)
+            ) + "\n```\n"
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_run_render", side_effect=render_summary):
+                response = server.deck_render("company_blue", "Warn", "Title", "", body)
+            summary = json.loads(response[0].text)
+            self.assertEqual(summary["template_warning"]["categories"][0]["kind"], "card_style")
+
+    def test_tool_descriptions_explain_materials_and_design_hierarchy(self):
+        for description in (server.deck_render.__doc__, server.deck_update.__doc__):
+            self.assertIn("template_info materials", description)
+            self.assertIn("design_warnings", description)
 
     def test_freeform_import_tool_updates_paired_qmd_and_rejects_legacy_deck(self):
         import sys
