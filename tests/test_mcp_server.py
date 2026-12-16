@@ -45,44 +45,24 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("never cover master logos or notices", result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
+        self.assertTrue(server.get_creation_guide.__doc__.startswith("REQUIRED FIRST STEP before deck_render or deck_update"))
+        self.assertEqual(server.deck_render.__defaults__[0], "freeform")
+        description = " ".join(server.deck_render.__doc__.split())
+        self.assertTrue(description.startswith("Before calling: get_creation_guide → templates_list → template_info."))
+        self.assertIn("Then decide each slide's composition before writing QMD", description)
+        self.assertIn("You own the design when no design rough is given", description)
+        self.assertIn("do not fall back to bullet-only slides", description)
+        self.assertIn("same deck_id", description)
+        self.assertIn("missing_images", description)
+        update_description = " ".join(server.deck_update.__doc__.split())
+        self.assertIn("deck_upload_image", update_description)
+        self.assertIn("preserving this deck's existing mode", update_description)
         for tool in (server.deck_render, server.deck_update):
-            with self.subTest(tool=tool.__name__):
-                self.assertIn("deck_get_qmd", tool.__doc__)
-                self.assertIn("placeholder", tool.__doc__)
-                self.assertIn("separate PPTX", tool.__doc__)
-        self.assertIn("deck_update", server.deck_render.__doc__)
+            text = " ".join(tool.__doc__.split())
+            for required in ("slide-elements", "filename, content_base64", "deck_preview", ".notes", "computer-use"):
+                self.assertIn(required, text)
         self.assertIn("generation_mode='freeform'", server.deck_render.__doc__)
-        self.assertIn("same deck_id", server.deck_render.__doc__)
-        self.assertIn("stated preferences", server.deck_render.__doc__)
-        self.assertIn("slide-elements", server.deck_update.__doc__)
-        self.assertIn(".notes", server.deck_update.__doc__)
-        self.assertIn("deck_upload_image", server.deck_update.__doc__)
-        self.assertIn("computer-use", server.deck_update.__doc__)
-        self.assertIn("presenter_notes.complete=true", server.deck_update.__doc__)
-        self.assertIn("matches the requested notes scope", server.deck_update.__doc__)
-        for tool in (server.deck_render, server.deck_update):
-            description = " ".join(tool.__doc__.split())
-            self.assertIn("purpose, audience, and flow", description)
-            self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", description)
-            self.assertIn("Use base colors by default and follow template-specified accents first", description)
-            self.assertIn("only when a page would otherwise be monotonous and there is a clear reason", description)
-            self.assertIn("Put detailed reasons, sources, and calculation", description)
-            self.assertIn("binding", description)
-            self.assertIn("supplied production instructions take precedence", description)
-            self.assertIn("Japanese word breaks", description)
-            self.assertIn("aspect ratio", description)
-            self.assertIn("this implementation default is not a design preference", description)
-            self.assertIn("template, and requester preference", description)
-            self.assertIn("reconnect or refresh", description)
-            self.assertIn("retrieve the tool list again", description)
-            self.assertIn("reviewer other than the producer", description)
-            self.assertIn("inspect every page", description)
-            self.assertIn("monotony", description)
-            self.assertIn("docs/SLIDE_DESIGN_GUIDE.md", description)
-            self.assertIn("text hierarchy", description)
-            self.assertIn("choose alignment by element role", description)
-        self.assertIn("current state and remaining work", " ".join(server.deck_update.__doc__.split()))
-        self.assertIn("unspecified groupings", " ".join(server.deck_update.__doc__.split()))
+        self.assertIn("same deck_id", update_description)
         self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
         self.assertIn("visible annotations", " ".join(server.deck_preview.__doc__.split()))
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
@@ -92,7 +72,6 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("qmd_path", server.deck_render.__doc__)
         self.assertIn("pptx_path", server.deck_render.__doc__)
         self.assertIn("first JSON text block", server.deck_render.__doc__)
-        self.assertIn("thick block arrow", server.deck_update.__doc__)
         self.assertIn("qmd_path", server.deck_update.__doc__)
         self.assertIn("pptx_path", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
@@ -844,6 +823,36 @@ class McpServerUnitTests(unittest.TestCase):
                 server.deck_update(deck_id, "## Updated\n")
                 self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
                 self.assertIn("## Updated", qmd.read_text(encoding="utf-8"))
+
+    def test_default_mode_and_design_warning_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def render_summary(deck_id):
+                deck_dir, _metadata, qmd = server._read_deck(deck_id)
+                template = Path(__file__).parents[1] / "mcp" / "templates" / "company_blue" / "template.pptx"
+                import shutil
+                shutil.copy2(template, qmd.with_suffix(".pptx"))
+                with patch.object(server, "_powerpoint_export", return_value=[]):
+                    return server._render_deck(deck_id)
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_run_render", side_effect=render_summary):
+                response = server.deck_render("company_blue", "Default", "Title", "Subtitle", "## Slide\n\n- one\n- two\n")
+                summary = json.loads(response[0].text)
+                deck_dir = next(root.glob("mcp-Default--*"))
+                qmd = deck_dir / "deck.qmd"
+                self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
+                self.assertIn("design_warning", summary)
+
+                explicit_legacy = server.deck_render("company_blue", "Legacy", "Title", "Subtitle", "## Slide\n\nText", "legacy")
+                self.assertIn("design_warning", json.loads(explicit_legacy[0].text))
+
+                clean_body = "## Slide\n\n```slide-elements\n[]\n```\n"
+                clean = server.deck_render("company_blue", "Clean", "Title", "Subtitle", clean_body)
+                self.assertNotIn("design_warning", json.loads(clean[0].text))
+
+    def test_template_info_design_default_is_first_key(self):
+        info = server.template_info("company_blue")
+        self.assertEqual(next(iter(info)), "design_default")
+        self.assertEqual(info["design_default"], "freeform slide-elements; ordinary_qmd only when explicitly asked")
 
     def test_freeform_import_tool_updates_paired_qmd_and_rejects_legacy_deck(self):
         import sys

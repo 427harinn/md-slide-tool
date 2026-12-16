@@ -180,7 +180,7 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-mcp = FastMCP("md-slide-tool", host="127.0.0.1", port=8765)
+mcp = FastMCP("md-slide-tool", instructions="For slide creation, call get_creation_guide, templates_list, and template_info; decide each slide composition, then call deck_render with freeform. You own the design when no rough is given; do not use bullet-only slides.", host="127.0.0.1", port=8765)
 
 
 class DeckError(ValueError):
@@ -515,13 +515,14 @@ def _template_info(template_id: str) -> dict[str, Any]:
     )
     sample_deck_path = f"mcp/templates/{template_id}/sample_template.pptx" if template_id in {"waves_blue", "company_blue", "garden_green"} else None
     materials = {
+        "design_default": "freeform slide-elements; ordinary_qmd only when explicitly asked",
         "blocks": ["flowv", "flowh", "grid", "cols3h", "cols3v", "compare", "band"],
         "variants": ["cards", "text", "sep"],
         "slots": {"fields": ["name", "x", "y", "w", "h"], "unit": "cm"},
         "sizes": ["fill", "auto"],
         "card_image": "Specify an image filename in the third field of a card item.",
         "image_fill_note": "PNG/JPG/JPEG files referenced by QMD are stored under images/ and embedded on every render, including deck_update. deck_fill_images copies supported images into images/ and updates matching QMD slot or card references.",
-        "ordinary_qmd": ["headings", "bullet lists", "tables", "bold", "other standard QMD"],
+        "ordinary_qmd": "Use headings, bullet lists, tables, or other standard QMD only when explicitly requested.",
     }
     if template_id == "waves_blue":
         materials["shape_and_color_samples"] = {
@@ -613,6 +614,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
         }
         materials["sample_deck_path"] = sample_deck_path
     return {
+        "design_default": materials["design_default"],
         "template_id": template_id,
         "name": _template_registry()[template_id],
         "slide_size_cm": {
@@ -834,6 +836,9 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         "missing_images": _missing_images(qmd),
         "images": [p.name for p in images],
     }
+    warning = _design_warning(qmd, _qmd_generation_mode(qmd))
+    if warning:
+        summary["design_warning"] = warning
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
@@ -1331,7 +1336,7 @@ def template_info(template_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def get_creation_guide() -> dict[str, str]:
-    """Return the general slide design guide from docs/SLIDE_DESIGN_GUIDE.md."""
+    """REQUIRED FIRST STEP before deck_render or deck_update: read this guide, then inspect templates_list and template_info."""
     guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
     return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
 
@@ -1396,63 +1401,16 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 
 @mcp.tool()
-def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Create one deck from complete QMD content; pass generation_mode='freeform'.
-
-    If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
-    placement without asking for design requirements. Make reasonable choices from the source material and template,
-    but never invent facts. Decide each slide's subject, composition, and key elements before production, and state
-    which attributes (such as color, type, spacing, shapes, or placement) are borrowed from samples or templates.
-
-    The following information-selection and composition defaults apply only where the requester has not fixed the
-    content or structure; supplied production instructions take precedence.
-    First organize the presentation's purpose, audience, and flow; assign each slide a role and decide what the audience
-    should understand from it. Select and regroup source information for the talk rather than only shortening it. Review
-    the explanation granularity, consolidate related concrete tasks under one task name when appropriate, and put detail
-    in presenter notes. Decide what to show before what to write. Do not add a supplemental sentence, summary, or catchphrase
-    to every page. Use a short noun phrase that names the topic as the title. Put detailed reasons, sources, and calculation
-    conditions in presenter notes. For status reports, prioritize current state and remaining work over history. Use whitespace
-    intentionally; do not enlarge elements or add illustrations only to fill empty space. Use cards and borders to group
-    related information, keep an item's illustration and name together, and use arrows or dividers only for real grouping,
-    order, direction, or continuity. Use base colors by default and follow template-specified accents first; add an accent only when a page would
-    otherwise be monotonous and there is a clear reason for it, not as decoration on every page. Consider supplementary
-    shapes or dividers when the template provides little relevant material, and choose styling to fit the template and stated preferences. By default, use
-    slide-elements rather than ordinary Markdown bullets or tables for designed slides; preserve a list or table when the
-    requester explicitly specifies it. Match screenshots
-    to their purpose and keep titles concise without repeating shared information in the body.
-
-    For images, include the intended image element and filename in QMD src, then pass bytes in the optional images list
-    as {filename, content_base64}. Existing decks can use deck_upload_image. Both filename-only and images/filename src
-    forms are accepted. PNG/JPG/JPEG are supported; convert SVG to PNG first. Render responses include missing_images.
-    Preserve each image's original aspect ratio; crop it to fill its frame instead of stretching it.
-
-    If the requester has specified the structure, wording, shapes, images, placement, or notes, treat those as binding
-    production instructions and do not redesign them or add unspecified cards, borders, copy, or decoration. Make only
-    implementation adjustments such as dimensions, spacing, asset choice, or line breaks. Record any necessary deviation
-    and its reason, then compare the finished preview with the instructions. A design rough is not required; when none
-    is provided, the producer remains responsible for the design.
-
-    Successful render responses include absolute `qmd_path` and `pptx_path` fields in the first JSON text block for both
-    deck_render and deck_update, including freeform decks. Inspect these fields directly. This creates one deck_id. For
-    every later content or design revision, call deck_update with that same deck_id;
-    deck_update saves QMD and regenerates the deck. Do not create another deck for revisions or make a separate PPTX.
-    Use slide-elements for designed layouts. Follow the requested notes scope; when none is stated, include .notes on every slide. After rendering, call deck_get_qmd
-    and inspect every returned preview against the production instructions. Check missing or overflowing text, unnatural
-    Japanese word breaks, whether visible annotations and supplemental conditions are near their related text or shapes,
-    whether shapes/images express the required grouping and relationships, unspecified decoration, and image presence,
-    aspect ratio, and crop. Have a reviewer other than the producer inspect every page for monotony, whitespace, text hierarchy,
-    alignment, accent rationale, and overlap; fix issues and repeat the full review. Follow docs/SLIDE_DESIGN_GUIDE.md for
-    the canonical review and general typography/alignment guidance. Give main and supporting text appropriate contrast in
-    weight, size, or color, and choose alignment by element role rather than applying one treatment everywhere.
-    Check that presenter_notes.slides matches the requested notes scope. Require
-    presenter_notes.complete=true when notes are expected on every slide (the default). If a problem remains,
-    fix it with deck_update on the same deck_id and inspect every page again; report any unresolved page number, issue,
-    and reason.
-    Never report completion for starter or placeholder-only content. Do not use computer-use or GUI operations.
-    After changing MCP tool descriptions, reconnect or refresh the client and retrieve the tool list again.
-
-
-For images, use `hero.png` or `images/hero.png` in `src`, and include bytes in `images` as `{filename, content_base64}`. Existing decks can use `deck_upload_image`; its `src` works in QMD. PNG/JPG/JPEG are supported; convert SVG to PNG first. Check the structured `missing_images` response and final crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
+def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
+    """Before calling: get_creation_guide → templates_list → template_info.
+    Then decide each slide's composition before writing QMD.
+    You own the design when no design rough is given; do not fall back to bullet-only slides.
+    Default generation_mode='freeform' with slide-elements; explicit legacy remains available. Keep revisions on the same deck_id with deck_update.
+    For images, put the filename in an image element src and pass {filename, content_base64} in images; filename and images/filename src forms work. Check missing_images.
+    Include .notes on every slide unless another scope is requested. Review deck_get_qmd and every page from deck_preview; repair using the same deck_id.
+    Read qmd_path and pptx_path from the first JSON text block; retrieve the file from the returned deck folder.
+    Redesign only when no explicit, decided design was supplied. Never use GUI or computer-use.
+    """
     decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1492,54 +1450,12 @@ For images, use `hero.png` or `images/hero.png` in `src`, and include bytes in `
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Write revised QMD to this deck_id and regenerate it; keep using the same deck for the same material.
-
-    If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
-    placement without asking for design requirements; use reasonable choices and do not invent facts. Decide each
-    slide's role within the content and structure the requester has not specified. The following information-selection
-    defaults apply only to unspecified content or structure; supplied production instructions take precedence. Organize
-    the presentation's purpose, audience, and flow. Select information for the talk,
-    reconsider grouping and explanation granularity, consolidate related concrete tasks when appropriate, and move
-    detail to presenter notes. Decide what to show before what to write. Do not add a supplemental sentence, summary, or
-    catchphrase to every page. Use a short noun phrase that names the topic as the title. Put detailed reasons, sources,
-    and calculation conditions in presenter notes. For status reports, emphasize current state and remaining work. Use whitespace without
-    filling it needlessly; group related information when useful, keep an item's illustration with its name,
-    and use arrows/dividers only to show actual relationships. Use base colors by default and follow template-specified accents first; add an accent only when a page would
-    otherwise be monotonous and there is a clear reason for it, not as decoration on every page. Consider supplementary
-    shapes or dividers when the template provides little relevant material. Match styling to the template and stated preferences.
-    Keep titles concise and match screenshot scope to purpose.
-
-    By default, use freeform slide-elements instead of ordinary Markdown bullets or tables for designed slides; preserve
-    a list or table if the requester explicitly specified it. Pass image bytes in the optional images list or upload them
-    to the existing deck. Check the structured missing_images list in the render response.
-
-    Treat requester-specified structure, wording, shapes, images, placement, and notes as binding instructions. Do not
-    redesign them or add unspecified groupings, borders, copy, or decoration. Make only needed implementation adjustments;
-    record any required deviations and reasons, and compare the result with the instructions. Without a design rough,
-    the producer remains responsible for the design. Use generation_mode='freeform' and design with slide-elements.
-    Follow the requested notes scope; when none is stated, include .notes on every slide, connecting transitions and
-    retaining omitted timing, conditions, or owners for oral delivery.
-    For a new deck, place the intended image element and filename in QMD src and pass image bytes in deck_render's
-    optional images list. Existing decks can use deck_upload_image. PNG/JPG/JPEG are supported; convert SVG to PNG first.
-    Preserve each image's
-    original aspect ratio; crop it to fill its frame instead of stretching it.
-    This replaces the QMD body; the existing generation mode is preserved
-    unless explicitly changed. Before completion, call deck_get_qmd and inspect every returned preview against the
-    production instructions. Check missing/overflowing text, unnatural Japanese word breaks, whether visible annotations
-    and supplemental conditions sit near their related targets, grouping and relationships, unspecified decoration, and
-    image presence, aspect ratio, and crop. Have a reviewer other than the producer inspect every page for monotony,
-    whitespace, text hierarchy, alignment, accent rationale, and overlap; fix issues and repeat the full review. Follow
-    docs/SLIDE_DESIGN_GUIDE.md for the canonical review and general typography/alignment guidance. Give main and supporting
-    text appropriate contrast in weight, size, or color, and choose alignment by element role rather than applying one
-    treatment everywhere. Verify presenter_notes.slides matches the requested notes scope. Require
-    presenter_notes.complete=true when notes are expected on every slide (the default). Fix issues with this same
-    deck_id and inspect all pages again; report unresolved page numbers, issues, and reasons. Do not report completion
-    while placeholder content remains. Do not use computer-use/GUI
-    or generate a separate PPTX. After changing MCP tool descriptions, reconnect or refresh the client and retrieve the
-    tool list again.
-
-
-For images, use `hero.png` or `images/hero.png` in `src`, and include bytes in `images` as `{filename, content_base64}`. Existing decks can use `deck_upload_image`. PNG/JPG/JPEG are supported; convert SVG to PNG first. Check `missing_images` and inspect the final crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. Successful render responses include absolute `qmd_path` and `pptx_path` fields in the first JSON text block; retrieve the PowerPoint from `deck.pptx` in that folder."""
+    """Before updating: get_creation_guide → templates_list → template_info, then decide each slide's composition.
+    You own the design when no rough is given. Use freeform slide-elements by default for new decks, while preserving this deck's existing mode.
+    Keep the same deck_id. Redesign only if no explicit, decided design was supplied. Preserve requested presenter notes; default to .notes on each slide.
+    Check missing_images and deck_get_qmd plus every page from deck_preview. Use image src filename or images/filename and pass {filename, content_base64}, or upload via deck_upload_image; PNG/JPG/JPEG only. Never use GUI/computer-use.
+    Read qmd_path and pptx_path from the render response.
+    """
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
@@ -1589,6 +1505,16 @@ def _parse_qmd(text: str) -> tuple[str, str, str]:
     if body.startswith("\n"):
         body = body[1:]
     return values.get("title", ""), values.get("subtitle", ""), body
+
+
+def _design_warning(qmd: Path, mode: str) -> str | None:
+    if mode == "legacy":
+        return "Legacy layout is a design-light path; consider redesigning with freeform slide-elements."
+    body = _parse_qmd(qmd.read_text(encoding="utf-8"))[2]
+    slides = re.split(r"(?m)^#{1,6}\s+", body)[1:]
+    if any(not re.search(r"(?m)^```slide-elements\s*$", slide) for slide in slides):
+        return "Slides without slide-elements use a design-light path; consider designing their composition with freeform slide-elements."
+    return None
 
 
 def _qmd_generation_mode(qmd_path: Path) -> str:

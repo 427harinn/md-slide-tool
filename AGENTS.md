@@ -1,5 +1,9 @@
 # AGENTS.md
 
+## スライド制作タスク
+
+スライド制作・更新タスクでは、開発タスクの実行順ではなく、MCPの `get_creation_guide` と [`docs/AI_DECK_WORKFLOW.md`](docs/AI_DECK_WORKFLOW.md) 冒頭の制作手順に従ってください。ラフや決定済みの構図がない場合は、制作側がデザイン担当として各ページの構図を決めます。
+
 このリポジトリで作業する Codex は、作業開始前に以下を確認してください。
 
 1. `.ai/PROJECT_RULES.md`
