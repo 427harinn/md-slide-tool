@@ -4,6 +4,8 @@
 
 `slidegen render` で PPTX 向け QMD をレンダリングするとき、md-slide-tool は QMD 内の一部の Markdown 画像を前処理で抽出し、Quarto のレンダリング後に PPTX へ画像を後付け配置します。
 
+このページは標準 `slidegen render` の Markdown 画像後処理を説明します。MCPデッキ生成で使う `slide-elements`、`.slot`、カード画像の `src` 仕様は [`AI_DECK_WORKFLOW.md`](AI_DECK_WORKFLOW.md) と MCPツール説明を参照してください。MCPでは `filename` と `images/filename` の両表記を受け付け、PNG/JPG/JPEGをサポートします。
+
 この仕組みにより、Quarto の通常の画像レイアウトではなく、md-slide-tool 側の後処理によってスライド内の空き領域を推定し、画像とキャプションを自動配置します。
 
 大まかな流れは次のとおりです。

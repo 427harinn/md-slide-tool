@@ -594,17 +594,25 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
         if not isinstance(source, str) or not source.strip():
             warnings.append(f"image {element_id} has no src; skipped")
             return warnings
-        image_path = (qmd_dir / "images" / source).resolve()
+        relative_source = Path(source.replace("\\", "/"))
+        if relative_source.is_absolute():
+            warnings.append(f"image {element_id} path escapes deck images/: {source}; skipped")
+            return warnings
+        parts = relative_source.parts
+        if parts and parts[0].lower() == "images":
+            relative_source = Path(*parts[1:])
+        image_root = (qmd_dir / "images").resolve()
+        image_path = (image_root / relative_source).resolve()
         try:
-            image_path.relative_to((qmd_dir / "images").resolve())
+            image_path.relative_to(image_root)
         except ValueError:
             warnings.append(f"image {element_id} path escapes deck images/: {source}; skipped")
             return warnings
         if image_path.suffix.lower() == ".svg":
             warnings.append(f"SVG image cannot be embedded; convert to PNG: {source}")
             return warnings
-        if image_path.suffix.lower() != ".png" or not image_path.is_file():
-            warnings.append(f"image file missing or unsupported (PNG required): {source}")
+        if image_path.suffix.lower() not in {".png", ".jpg", ".jpeg"} or not image_path.is_file():
+            warnings.append(f"image file missing or unsupported (PNG/JPG required): {source}")
             return warnings
         try:
             shape = slide.shapes.add_picture(str(image_path), x, y, w, h)

@@ -161,6 +161,35 @@ class M7BlockRenderingTests(unittest.TestCase):
         self.slide = self.presentation.slides.add_slide(self.presentation.slide_layouts[6])
         self.accent = RGBColor(20, 80, 140)
 
+    def test_deck_image_resolution_accepts_both_src_forms_and_jpeg(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            deck = Path(temporary)
+            images = deck / "images"
+            images.mkdir()
+            photo = images / "photo.jpeg"
+            Image.new("RGB", (20, 10), "blue").save(photo, format="JPEG")
+            self.assertEqual(m7_generate._find_deck_image(deck, "photo.jpeg"), photo.resolve())
+            self.assertEqual(m7_generate._find_deck_image(deck, "images/photo.jpeg"), photo.resolve())
+            self.assertIsNone(m7_generate._find_deck_image(deck, "../photo.jpeg"))
+            self.assertIsNone(m7_generate._find_deck_image(deck, "images/photo.svg"))
+
+    def test_jpeg_card_image_renders_from_images_prefixed_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            deck = Path(temporary)
+            (deck / "images").mkdir()
+            Image.new("RGB", (40, 20), "green").save(deck / "images" / "photo.jpg", format="JPEG")
+            warnings = []
+            shapes = m7_generate._draw_block(
+                self.slide,
+                {"kind": "flowh", "attrs": {"variant": "cards", "size": "fill"},
+                 "content": ["- A | body | img:images/photo.jpg Caption", "- B | other"]},
+                self.accent, warnings, 1, deck_dir=deck,
+            )
+            pictures = [shape for shape in shapes if shape.shape_type == 13]
+            self.assertEqual(len(pictures), 1)
+            self.assertEqual(pictures[0].image.ext, "jpg")
+            self.assertEqual(warnings, [])
+
     @staticmethod
     def cards(shapes):
         return [shape for shape in shapes if shape.shape_type == 1 and shape.auto_shape_type == 5]

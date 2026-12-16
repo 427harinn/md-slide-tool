@@ -229,13 +229,20 @@ def _find_deck_image(deck_dir: Optional[Path], source: str, *, images_only: bool
     if deck_dir is None or not source:
         return None
     root = Path(deck_dir).resolve()
-    relative = Path(source)
-    if relative.is_absolute() or (images_only and (relative.name != source or source in {".", ".."})):
+    relative = Path(source.replace("\\", "/"))
+    if relative.is_absolute():
         return None
-    candidate = (root / "images" / relative if images_only else root / relative).resolve()
+    parts = relative.parts
+    if parts and parts[0].lower() == "images":
+        relative = Path(*parts[1:])
+    if not relative.parts or any(part in {".", ".."} for part in relative.parts):
+        return None
+    candidate = (root / "images" / relative).resolve()
     try:
-        candidate.relative_to(root)
+        candidate.relative_to((root / "images").resolve())
     except ValueError:
+        return None
+    if candidate.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
         return None
     return candidate if candidate.is_file() else None
 
