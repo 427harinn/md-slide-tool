@@ -121,4 +121,4 @@ For each failed item, report the slide number, element, evidence and applicable 
 
 ## Composition examples
 
-See the existing QMD fixtures under `tests/fixtures/freeform/` for syntax, not design prescriptions. Choose the actual layout and material values using this guide and the active template.
+See [SLIDE_COMPOSITION_EXAMPLES.md](SLIDE_COMPOSITION_EXAMPLES.md) for optional composition and QMD syntax examples. MCP clients can retrieve it with `get_creation_guide(include_examples=True)`.
