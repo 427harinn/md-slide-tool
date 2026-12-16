@@ -180,7 +180,7 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-MCP_INSTRUCTIONS = "For slide creation, always call get_creation_guide then templates_list then template_info in that order before designing. Inspect template_info materials and the sample deck, then decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Select card, shape, arrow, divider, and accent forms and colors from the materials and state them explicitly in QMD properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, and allow purposeful departures. You own the design when no rough is given; reproduce an explicitly decided design without redesigning it; do not use bullet-only slides."
+MCP_INSTRUCTIONS = "Before QMD, call get_creation_guide then templates_list then template_info, inspect the sample deck when provided, and record the deck's material choices: card fill/outline/width/corners, arrows, dividers, color roles, fonts, and text roles. Use template materials by default and state selected values explicitly in QMD; do not rely on renderer defaults or guessed semantic colors. Add a material only for a role the template lacks, matching its closest color, line, corner, and typography treatment. Depart only for a named purpose and only as needed. Before completion, a separate reviewer must independently fetch template_info, the sample, creation guide, and design documents, then compare saved QMD and every preview page with them; after fixes, recheck all pages on the same deck_id. You own the design when no rough is given; reproduce an explicitly decided design without redesigning it; do not use bullet-only slides."
 mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
@@ -474,9 +474,10 @@ def shape_and_color_samples(template_id: str) -> dict[str, Any]:
 
 
 HOW_TO_DESIGN_WITH_THIS_TEMPLATE = [
-    "Before designing, inspect palette, theme_palette, semantic_styles, standard_card_outline, materials.shape_and_color_samples, fonts, text_box_defaults, and sample_deck_path; use the sample deck's appearance as evidence when available.",
-    "Choose card, shape, arrow, divider, and accent forms and colors from these materials, then state them explicitly in QMD element properties such as fill, line_color, line_width, arrow_style, and color. Renderer fallbacks are neutral and are not design decisions.",
-    "Use the materials flexibly for each page's role and content instead of applying them mechanically to every element. When a needed form or color is not listed, infer it reasonably from the master, theme, and sample deck. Use accents with a purpose when they help avoid monotony.",
+    "Before QMD, call get_creation_guide, templates_list, then template_info in order. Inspect palette, theme_palette, semantic_styles, standard_card_outline, shape/color samples, fonts, text_box_defaults, and sample_deck_path; inspect the sample deck when provided.",
+    "Record selected card fills, outline colors/widths, corner treatments, arrows, dividers, color roles, fonts, and text roles before authoring pages. For sparse materials, decide only missing roles from the master, theme, and sample deck and add them to the inventory.",
+    "Build slide shapes and text styles from template materials by default and state chosen values explicitly in supported QMD properties including shape, fill, line_color, line_width, arrow_style, color, font_family, font_size, and bold. Use supported shape values for corner treatment; do not invent unsupported properties. Do not rely on renderer defaults or guessed semantic colors when a material defines the property.",
+    "Add material only for a role the template lacks; match the nearest material's color role, line weight, corner treatment, and typography, and retain materials that already fit. Depart only for a named purpose (hierarchy, contrast, monotony relief, or decided-design fidelity) and only as needed.",
     "Before writing QMD, decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and the meaning of placement.",
 ]
 
@@ -557,16 +558,16 @@ def _template_info(template_id: str) -> dict[str, Any]:
             **shape_and_color_samples(template_id),
             "card": {**shape_and_color_samples(template_id)["card"], "corner_radius": 0.167, "role": "basic_card_form"},
             "supplementary_elements": {
-                "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
+                "priority": "Use template materials first. Add an accent only for a needed role absent from the template's materials; infer its value from the master, theme, and sample deck and match the nearest material. Name the purpose and use only what is needed; do not scatter accents as decoration.",
                 "examples_not_requirements": True,
                 "divider_bars": {
                     "orientation": ["vertical", "horizontal"],
                     "shape": "rectangle",
-                    "color": "Choose to fit the template and page; no fixed color.",
+                    "color": "No fixed material value; add only if a needed divider role is absent, then match the master, theme, sample deck, and nearest material.",
                     "width_cm": 0.19,
                 },
                 "contrasting_accent_shape": {
-                    "color": "Choose to fit the template and page; no fixed color.",
+                    "color": "No fixed material value; add only if a needed accent role is absent, then match the master, theme, sample deck, and nearest material.",
                     "shape_example": "Angular and unoutlined beside rounded cards",
                     "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
                 },
@@ -574,7 +575,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "composition": "Choose a composition suited to each page's content.",
                 "master_branding": "Do not cover or hide template logos or copyright notices with white shapes or other overlays.",
             },
-            "divider": {"shape": "rectangle", "color": "Choose to fit the template and page; no fixed color.", "width_cm": 0.19},
+            "divider": {"shape": "rectangle", "color": "No fixed material value; add only if a needed divider role is absent, then match the master, theme, sample deck, and nearest material.", "width_cm": 0.19},
             "main_color_hex": "#0066FF",
             "text_box": {
                 "font": "Noto Sans JP", "auto_fit": "shape_to_fit_text", "word_wrap": True,
@@ -588,16 +589,16 @@ def _template_info(template_id: str) -> dict[str, Any]:
             **shape_and_color_samples(template_id),
             "card": {**shape_and_color_samples(template_id)["card"], "corner_radius": 0.167, "role": "basic_card_form"},
             "supplementary_elements": {
-                "priority": "Use base colors by default and follow template-specified accents first. Add an accent only when a page would otherwise be monotonous and there is a clear reason for it; do not scatter accent shapes as decoration without a purpose. Consider additions when the template provides little relevant accent material.",
+                "priority": "Use template materials first. Add an accent only for a needed role absent from the template's materials; infer its value from the master, theme, and sample deck and match the nearest material. Name the purpose and use only what is needed; do not scatter accents as decoration.",
                 "examples_not_requirements": True,
                 "divider_bars": {
                     "orientation": ["vertical", "horizontal"],
                     "shape": "rectangle",
-                    "color": "Choose to fit the template and page; no fixed color.",
+                    "color": "No fixed material value; add only if a needed divider role is absent, then match the master, theme, sample deck, and nearest material.",
                     "width_cm": 0.19,
                 },
                 "contrasting_accent_shape": {
-                    "color": "Choose to fit the template and page; no fixed color.",
+                    "color": "No fixed material value; add only if a needed accent role is absent, then match the master, theme, sample deck, and nearest material.",
                     "shape_example": "Angular and unoutlined beside rounded cards",
                     "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
                 },
@@ -1318,7 +1319,7 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
 
 @mcp.tool()
 def templates_list() -> dict[str, Any]:
-    """List available deck templates before designing; use template_info to inspect materials for the selected template."""
+    """First design step after get_creation_guide: list templates, then call template_info for the selected template before QMD or design decisions."""
     registered_templates = _template_registry()
     for template_id in registered_templates:
         _template_dir(template_id)
@@ -1332,13 +1333,13 @@ def templates_list() -> dict[str, Any]:
 
 @mcp.tool()
 def template_info(template_id: str) -> dict[str, Any]:
-    """Required before designing: inspect the returned template materials, shape and color samples, fonts, and sample deck; decide the design and state selected forms and colors explicitly in QMD elements."""
+    """Required before QMD: inspect palette, styles, outlines, shape/color samples, fonts, text defaults, and sample_deck_path. Inspect the sample when provided, then inventory selected materials before authoring."""
     return _template_info(template_id)
 
 
 @mcp.tool()
 def get_creation_guide() -> dict[str, str]:
-    """REQUIRED FIRST STEP before deck_render or deck_update: read this guide, then call templates_list then template_info to inspect materials and the sample deck before deciding the design and writing QMD."""
+    """REQUIRED FIRST STEP before QMD: read this guide, then call templates_list then template_info in order. Inspect the sample deck when provided and record selected template materials before designing or writing QMD."""
     guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
     return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
 
@@ -1407,10 +1408,10 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     """Before calling: get_creation_guide → templates_list → template_info.
     Then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
     You own the design when no design rough is given; do not fall back to bullet-only slides.
-    Select forms and colors from template_info materials and state them explicitly in QMD element properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, with purposeful departures allowed. Give main and supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and size regions by their message and importance.
+    Before QMD, record card fill/outline/width/corners, arrow, divider, color roles, fonts, and text roles from template_info and its sample. Use materials by default and state selected values in supported QMD properties; use shape values for corner treatment and do not invent unsupported properties. Do not rely on renderer defaults or guessed semantic colors. Add only a missing role, matching the nearest material's color role, line, corner, and typography. Depart only for a named purpose (hierarchy, contrast, monotony relief, or decided-design fidelity), and only as needed. Give main and supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and size regions by their message and importance.
     Default generation_mode='freeform' with slide-elements; explicit legacy remains available. Keep revisions on the same deck_id with deck_update.
     For images, put the filename in an image element src and pass {filename, content_base64} in images; filename and images/filename src forms work. Check missing_images.
-    Include .notes on every slide unless another scope is requested. Review deck_get_qmd and every page from deck_preview; repair using the same deck_id.
+    Include .notes on every slide unless another scope is requested. A separate reviewer must independently fetch template_info, its sample, get_creation_guide output, and design documents; audit saved QMD and every deck_preview page against the material inventory and checklist. Report slide, element, evidence/rule, actual state, and fix; repair and re-audit all pages using the same deck_id.
     Read qmd_path and pptx_path from the first JSON text block; retrieve the file from the returned deck folder.
     Redesign only when no explicit, decided design was supplied. Never use GUI or computer-use.
     """
@@ -1455,9 +1456,9 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
     """Before updating: get_creation_guide → templates_list → template_info, then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
     You own the design when no rough is given. Use freeform slide-elements by default for new decks, while preserving this deck's existing mode.
-    Select forms and colors from template_info materials and state them explicitly in QMD element properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, with purposeful departures allowed. Give main/supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and make placement communicate each region's role and importance.
+    Before QMD, record card fill/outline/width/corners, arrow, divider, color roles, fonts, and text roles from template_info and its sample. Use materials by default and state selected values in supported QMD properties; use shape values for corner treatment and do not invent unsupported properties. Do not rely on renderer defaults or guessed semantic colors. Add only a missing role, matching the nearest material's color role, line, corner, and typography. Depart only for a named purpose (hierarchy, contrast, monotony relief, or decided-design fidelity), and only as needed. Give main/supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and make placement communicate each region's role and importance.
     Keep the same deck_id. Redesign only if no explicit, decided design was supplied. Preserve requested presenter notes; default to .notes on each slide.
-    Check missing_images and deck_get_qmd plus every page from deck_preview. Use image src filename or images/filename and pass {filename, content_base64}, or upload via deck_upload_image; PNG/JPG/JPEG only. Never use GUI/computer-use.
+    Check missing_images and deck_get_qmd plus every page from deck_preview. A separate reviewer independently fetches template_info, its sample, creation guide output, and design documents; compare QMD and each preview with the material inventory, and re-audit all pages on this same deck_id after fixes. Use image src filename or images/filename and pass {filename, content_base64}, or upload via deck_upload_image; PNG/JPG/JPEG only. Never use GUI/computer-use.
     Read qmd_path and pptx_path from the render response.
     """
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
@@ -1556,7 +1557,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
-    """Return every rendered slide preview and presenter notes coverage. Inspect each page against its instructions for content, layout, Japanese line breaks, proximity of visible annotations, relationships, decoration, and image presence, aspect ratio, and crop."""
+    """Return every slide preview and presenter notes coverage. A separate reviewer must inspect every page and saved QMD against independently fetched template_info, sample deck, creation guide, and design guide/workflow. Check material values vs actual values and purpose of differences; hierarchy, role-based alignment, placement, monotony, whitespace balance, images, overlap, overflow, line breaks, shrinking, master visibility, titles/notes, and repeated supplementary text. Report slide, element, evidence, actual state, and correction; after repair, recheck all pages on the same deck_id."""
     return _render_deck(deck_id)
 
 
