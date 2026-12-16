@@ -35,9 +35,9 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(result["path"], "docs/SLIDE_DESIGN_GUIDE.md")
         self.assertIn("Priority of instructions", result["content"])
         self.assertIn("Composition examples", result["content"])
-        self.assertIn("Use the template's base colors as the default", result["content"])
-        self.assertIn("only when a page would otherwise be monotonous and there is a clear reason", result["content"])
-        self.assertIn("an angular, unoutlined shape", result["content"])
+        self.assertIn("Renderer fallbacks are neutral and are not design decisions", result["content"])
+        self.assertIn("do not scatter them as decoration without a purpose", result["content"])
+        self.assertIn("infer suitable forms and colors from its master, theme, and sample", result["content"])
         self.assertIn("Do not add a supplemental sentence, summary, or catchphrase to every page", result["content"])
         self.assertIn("Decide what to show to explain the point before deciding what to write", result["content"])
         self.assertIn("short noun phrase", result["content"])
@@ -49,6 +49,10 @@ class McpServerUnitTests(unittest.TestCase):
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
         self.assertTrue(server.get_creation_guide.__doc__.startswith("REQUIRED FIRST STEP before deck_render or deck_update"))
+        self.assertIn("templates_list", server.get_creation_guide.__doc__)
+        self.assertIn("template_info", server.get_creation_guide.__doc__)
+        self.assertIn("materials", server.templates_list.__doc__)
+        self.assertIn("explicitly in QMD", server.template_info.__doc__)
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         description = " ".join(server.deck_render.__doc__.split())
         self.assertTrue(description.startswith("Before calling: get_creation_guide → templates_list → template_info."))
@@ -57,11 +61,19 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("Reproduce an explicitly decided design", description)
         self.assertIn("You own the design when no design rough is given", description)
         self.assertIn("do not fall back to bullet-only slides", description)
+        self.assertIn("state them explicitly in QMD", description)
+        self.assertIn("do not rely on renderer fallbacks", description)
+        self.assertIn("flexibly by page role and content", description)
+        self.assertIn("text hierarchy", description)
+        self.assertIn("alignment by role", description)
         self.assertIn("same deck_id", description)
         self.assertIn("missing_images", description)
         update_description = " ".join(server.deck_update.__doc__.split())
         self.assertIn("overall flow and page roles", update_description)
         self.assertIn("text hierarchy", update_description)
+        self.assertIn("state them explicitly in QMD", update_description)
+        self.assertIn("do not rely on renderer fallbacks", update_description)
+        self.assertIn("flexibly by page role and content", update_description)
         self.assertIn("Reproduce an explicitly decided design", update_description)
         self.assertIn("deck_upload_image", update_description)
         self.assertIn("preserving this deck's existing mode", update_description)
@@ -845,6 +857,8 @@ class McpServerUnitTests(unittest.TestCase):
             with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_run_render", side_effect=render_summary):
                 response = server.deck_render("company_blue", "Default", "Title", "Subtitle", "## Slide\n\n- one\n- two\n")
                 summary = json.loads(response[0].text)
+                self.assertNotIn("template_warning", summary)
+                self.assertNotIn("design_warnings", summary)
                 deck_dir = next(root.glob("mcp-Default--*"))
                 qmd = deck_dir / "deck.qmd"
                 self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
@@ -864,48 +878,68 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(info["materials"]["shape_and_color_samples"]["card"]["line_width_pt"], 4.5)
         self.assertEqual(info["materials"]["shape_and_color_samples"]["arrow"]["shape"], "block_arrow")
 
-    def test_freeform_structured_material_and_design_warnings_are_advisory(self):
+    def test_template_info_exposes_design_guidance_and_existing_material_samples(self):
+        info = server.template_info("company_blue")
+        self.assertEqual(next(iter(info)), "design_default")
+        self.assertIn("how_to_design_with_this_template", info)
+        guidance = " ".join(info["how_to_design_with_this_template"])
+        for phrase in ("sample deck", "state them explicitly in QMD", "flexibly", "overall flow", "text hierarchy"):
+            self.assertIn(phrase, guidance)
+        materials = info["materials"]["shape_and_color_samples"]
+        self.assertEqual(materials["card"]["fill_color_hex"], "#FFFFFF")
+        self.assertEqual(materials["card"]["line_color_hex"], "#0066FF")
+        self.assertEqual(materials["card"]["line_width_pt"], 4.5)
+        self.assertEqual(materials["arrow"], {"shape": "block_arrow", "fill_color_hex": "#0066FF"})
+        self.assertEqual(info["sample_deck_path"], "mcp/templates/company_blue/sample_template.pptx")
+        self.assertEqual(info["materials"]["sample_deck_path"], info["sample_deck_path"])
+
+    def test_freeform_explicit_styles_survive_saved_pptx_reopen_without_material_injection(self):
+        import sys
+        scripts = str(Path(__file__).parents[1] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import freeform_pptx
+
+        template = server.TEMPLATE_ROOT / "company_blue" / "template.pptx"
         with tempfile.TemporaryDirectory() as directory:
-            qmd = Path(directory) / "deck.qmd"
-            template = server.TEMPLATE_ROOT / "company_blue" / "template.pptx"
+            root = Path(directory)
+            qmd = root / "deck.qmd"
             qmd.write_text(
                 "---\nmd-slide-tool-format: freeform-v1\nreference-doc: " + str(template).replace("\\", "/") +
                 "\ntemplate-id: company_blue\n---\n\n## Slide\n\n```slide-elements\n" +
-                "\n".join(f"- id: c{i}\n  type: shape\n  shape: round_rect\n  x: {i}\n  y: 3\n  w: 3\n  h: 2\n  fill: surface" for i in range(3)) +
-                "\n- id: a1\n  type: arrow\n  x: 2\n  y: 8\n  w: 2\n  h: 0\n  arrow_style: line\n- id: a2\n  type: arrow\n  x: 5\n  y: 8\n  w: 2\n  h: 0\n  arrow_style: line\n- id: label\n  type: text\n  x: 2\n  y: 11\n  w: 6\n  h: 1\n  text: Example\n  align: left\n```\n",
+                "- id: card-explicit\n  type: shape\n  shape: round_rect\n  x: 2\n  y: 3\n  w: 8\n  h: 4\n  fill: '#FF0000'\n  line_color: '#00FF00'\n  line_width: 2\n" +
+                "- id: card-omitted\n  type: shape\n  shape: round_rect\n  x: 12\n  y: 3\n  w: 8\n  h: 4\n" +
+                "- id: arrow-explicit\n  type: arrow\n  x: 2\n  y: 9\n  w: 4\n  h: 0\n  arrow_style: line\n  color: '#0000FF'\n```\n",
                 encoding="utf-8",
             )
-            template_warning, design_warnings = server._freeform_design_warnings(qmd, "company_blue")
-            self.assertIsNotNone(template_warning)
-            self.assertEqual({item["kind"] for item in template_warning["categories"]}, {"card_style", "arrow_style"})
-            self.assertEqual({item["kind"] for item in design_warnings}, {"no_bold_text", "all_left_aligned"})
-            self.assertNotIn("error", template_warning)
+            output = root / "deck.pptx"
+            freeform_pptx.generate(output, qmd)
+            prs = Presentation(str(output))
+            shapes = {shape.name: shape for shape in prs.slides[0].shapes if shape.name.startswith("mdst-freeform-")}
+            explicit = shapes["mdst-freeform-card-explicit"]
+            omitted = shapes["mdst-freeform-card-omitted"]
+            arrow = shapes["mdst-freeform-arrow-explicit"]
+            self.assertEqual(explicit.fill.fore_color.rgb, RGBColor(255, 0, 0))
+            self.assertEqual(explicit.line.color.rgb, RGBColor(0, 255, 0))
+            self.assertAlmostEqual(explicit.line.width.pt, 2)
+            self.assertNotEqual(omitted.fill.fore_color.rgb, RGBColor(255, 255, 255))
+            self.assertNotEqual(omitted.line.width.pt, 4.5)
+            self.assertAlmostEqual(omitted.line.width.pt, 1.5)
+            self.assertEqual(arrow.shape_type, 9)
+            self.assertEqual(arrow.line.color.rgb, RGBColor(0, 0, 255))
 
-    def test_deck_render_success_response_includes_structured_template_warning(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            template = server.TEMPLATE_ROOT / "company_blue" / "template.pptx"
-
-            def render_summary(deck_id):
-                deck_dir, _metadata, qmd = server._read_deck(deck_id)
-                import shutil
-                shutil.copy2(template, qmd.with_suffix(".pptx"))
-                with patch.object(server, "_powerpoint_export", return_value=[]):
-                    return server._render_deck(deck_id)
-
-            body = "## Slide\n\n```slide-elements\n" + "\n".join(
-                f"- id: c{i}\n  type: shape\n  shape: round_rect\n  x: {i}\n  y: 3\n  w: 3\n  h: 2\n  fill: surface"
-                for i in range(3)
-            ) + "\n```\n"
-            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_run_render", side_effect=render_summary):
-                response = server.deck_render("company_blue", "Warn", "Title", "", body)
-            summary = json.loads(response[0].text)
-            self.assertEqual(summary["template_warning"]["categories"][0]["kind"], "card_style")
-
-    def test_tool_descriptions_explain_materials_and_design_hierarchy(self):
-        for description in (server.deck_render.__doc__, server.deck_update.__doc__):
-            self.assertIn("template_info materials", description)
-            self.assertIn("design_warnings", description)
+    def test_mcp_authoring_surfaces_have_design_first_material_guidance_without_warning_contract(self):
+        instruction = server.MCP_INSTRUCTIONS
+        for phrase in ("get_creation_guide then templates_list then template_info", "sample deck", "state them explicitly in QMD", "flexibly by page role and content", "text hierarchy", "alignment"):
+            self.assertIn(phrase, instruction)
+        combined_sequence_descriptions = server.get_creation_guide.__doc__ + server.templates_list.__doc__ + server.template_info.__doc__
+        self.assertLess(combined_sequence_descriptions.index("templates_list"), combined_sequence_descriptions.index("template_info"))
+        descriptions = " ".join((server.templates_list.__doc__, server.template_info.__doc__, server.get_creation_guide.__doc__, server.deck_render.__doc__, server.deck_update.__doc__))
+        self.assertIn("do not rely on renderer fallbacks", descriptions)
+        self.assertIn("bold", descriptions)
+        self.assertNotIn("template_warning", descriptions)
+        self.assertNotIn("design_warnings", descriptions)
+        self.assertNotIn("_freeform_design_warnings", server.__dict__)
 
     def test_freeform_import_tool_updates_paired_qmd_and_rejects_legacy_deck(self):
         import sys

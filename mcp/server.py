@@ -27,10 +27,6 @@ from pptx import Presentation
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_PATH = str(ROOT / "scripts")
-if SCRIPTS_PATH not in sys.path:
-    sys.path.insert(0, SCRIPTS_PATH)
-from template_materials import freeform_defaults, shape_and_color_samples
 
 
 class ImagePayload(TypedDict):
@@ -184,7 +180,8 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-mcp = FastMCP("md-slide-tool", instructions="For slide creation, call get_creation_guide, templates_list, and template_info; then decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design. Use template_info materials as freeform defaults. You own the design when no rough is given; do not use bullet-only slides.", host="127.0.0.1", port=8765)
+MCP_INSTRUCTIONS = "For slide creation, always call get_creation_guide then templates_list then template_info in that order before designing. Inspect template_info materials and the sample deck, then decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Select card, shape, arrow, divider, and accent forms and colors from the materials and state them explicitly in QMD properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, and allow purposeful departures. You own the design when no rough is given; reproduce an explicitly decided design without redesigning it; do not use bullet-only slides."
+mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
 class DeckError(ValueError):
@@ -464,6 +461,26 @@ def _template_body_text_style(pptx_path: Path) -> dict[str, Any]:
     return defaults
 
 
+def shape_and_color_samples(template_id: str) -> dict[str, Any]:
+    """Return inline representative shape and color samples for a template."""
+    colors = {"waves_blue": "#2563EB", "company_blue": "#0066FF", "garden_green": "#27864A"}
+    card = {"shape": "rounded_rectangle"}
+    if template_id in colors:
+        card.update({"fill_color_hex": "#FFFFFF", "line_color_hex": colors[template_id], "line_width_pt": 4.5})
+    arrow = {"shape": "block_arrow"}
+    if template_id in colors:
+        arrow["fill_color_hex"] = colors[template_id]
+    return {"card": card, "arrow": arrow}
+
+
+HOW_TO_DESIGN_WITH_THIS_TEMPLATE = [
+    "Before designing, inspect palette, theme_palette, semantic_styles, standard_card_outline, materials.shape_and_color_samples, fonts, text_box_defaults, and sample_deck_path; use the sample deck's appearance as evidence when available.",
+    "Choose card, shape, arrow, divider, and accent forms and colors from these materials, then state them explicitly in QMD element properties such as fill, line_color, line_width, arrow_style, and color. Renderer fallbacks are neutral and are not design decisions.",
+    "Use the materials flexibly for each page's role and content instead of applying them mechanically to every element. When a needed form or color is not listed, infer it reasonably from the master, theme, and sample deck. Use accents with a purpose when they help avoid monotony.",
+    "Before writing QMD, decide the overall flow and each page's role, composition, main element, text hierarchy, alignment, and the meaning of placement.",
+]
+
+
 def _template_info(template_id: str) -> dict[str, Any]:
     folder = _template_dir(template_id)
     presentation = Presentation(str(folder / "template.pptx"))
@@ -599,6 +616,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
         materials["sample_deck_path"] = sample_deck_path
     return {
         "design_default": materials["design_default"],
+        "how_to_design_with_this_template": HOW_TO_DESIGN_WITH_THIS_TEMPLATE,
         "template_id": template_id,
         "name": _template_registry()[template_id],
         "slide_size_cm": {
@@ -820,11 +838,6 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         "missing_images": _missing_images(qmd),
         "images": [p.name for p in images],
     }
-    template_warning, design_warnings = _freeform_design_warnings(qmd, metadata.get("template_id", ""))
-    if template_warning:
-        summary["template_warning"] = template_warning
-    if design_warnings:
-        summary["design_warnings"] = design_warnings
     warning = _design_warning(qmd, _qmd_generation_mode(qmd))
     if warning:
         summary["design_warning"] = warning
@@ -832,89 +845,6 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
     return blocks
-
-
-def _freeform_design_warnings(qmd: Path, template_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Return advisory, objective style pattern warnings for a generated freeform deck."""
-    if _qmd_generation_mode(qmd) != "freeform":
-        return None, []
-    import yaml
-
-    text = qmd.read_text(encoding="utf-8")
-    defaults = freeform_defaults(template_id)
-    template_info = _template_info(template_id)
-    semantic_styles = template_info.get("semantic_styles", {})
-    palette = template_info.get("theme_palette", {})
-    card_mismatches: list[dict[str, Any]] = []
-    arrow_mismatches: list[dict[str, Any]] = []
-    text_records: list[dict[str, Any]] = []
-    card_count = arrow_count = 0
-
-    def color(value: Any) -> str | None:
-        if not isinstance(value, str):
-            return None
-        raw = value.strip()
-        if raw.startswith("#"):
-            return raw.upper()
-        lower = raw.lower()
-        semantic = semantic_styles.get(lower, raw)
-        if isinstance(semantic, str) and semantic.startswith("#"):
-            return semantic.upper()
-        return palette.get(str(semantic).lower(), str(semantic).upper())
-
-    for slide_number, match in enumerate(re.finditer(r"(?ms)^```slide-elements\s*\r?\n(.*?)^```\s*$", text), 1):
-        try:
-            records = yaml.safe_load(match.group(1)) or []
-        except yaml.YAMLError:
-            continue
-        if not isinstance(records, list):
-            continue
-        for item in records:
-            if not isinstance(item, dict):
-                continue
-            kind = item.get("type")
-            element_id = item.get("id", "")
-            if kind == "shape" and item.get("shape", "rectangle") in {"round_rect", "rounded_rectangle"}:
-                card_count += 1
-                differences = []
-                expected = defaults["card"]
-                if color(item.get("fill", expected["fill"])) != color(expected["fill"]):
-                    differences.append("fill")
-                if color(item.get("line_color", expected["line_color"])) != color(expected["line_color"]):
-                    differences.append("line_color")
-                width = item.get("line_width", item.get("width_pt", expected["line_width"]))
-                if isinstance(width, (int, float)) and abs(float(width) - float(expected["line_width"])) > 0.1:
-                    differences.append("line_width")
-                if differences:
-                    card_mismatches.append({"slide": slide_number, "element_id": element_id, "properties": differences})
-            elif kind == "arrow":
-                arrow_count += 1
-                differences = []
-                if item.get("arrow_style", defaults["arrow"]["arrow_style"]) != defaults["arrow"]["arrow_style"]:
-                    differences.append("arrow_style")
-                if color(item.get("color", defaults["arrow"]["color"])) != color(defaults["arrow"]["color"]):
-                    differences.append("color")
-                if differences:
-                    arrow_mismatches.append({"slide": slide_number, "element_id": element_id, "properties": differences})
-            if kind in {"shape", "text"} and isinstance(item.get("text"), str) and item["text"].strip():
-                text_records.append(item)
-
-    categories = []
-    if card_count >= 3 and len(card_mismatches) / card_count >= 0.5:
-        categories.append({"kind": "card_style", "count": len(card_mismatches), "total": card_count, "elements": card_mismatches})
-    if arrow_count >= 2 and len(arrow_mismatches) / arrow_count >= 0.5:
-        categories.append({"kind": "arrow_style", "count": len(arrow_mismatches), "total": arrow_count, "elements": arrow_mismatches})
-    template_warning = None
-    if categories:
-        template_warning = {"message": "Repeated freeform styles differ from template_info materials; review whether the variation is intentional.", "categories": categories}
-
-    design_warnings = []
-    if text_records and not any(record.get("bold") is True for record in text_records):
-        design_warnings.append({"kind": "no_bold_text", "message": "No freeform text element is bold; review whether the main point needs stronger typographic emphasis."})
-    alignments = [str(record.get("align", "left")).lower() for record in text_records]
-    if alignments and all(alignment in {"left", "l"} for alignment in alignments):
-        design_warnings.append({"kind": "all_left_aligned", "message": "All freeform text elements are left aligned; review alignment by element role."})
-    return template_warning, design_warnings
 
 
 def _missing_images(qmd: Path) -> list[dict[str, Any]]:
@@ -1388,7 +1318,7 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
 
 @mcp.tool()
 def templates_list() -> dict[str, Any]:
-    """List the available deck templates."""
+    """List available deck templates before designing; use template_info to inspect materials for the selected template."""
     registered_templates = _template_registry()
     for template_id in registered_templates:
         _template_dir(template_id)
@@ -1402,13 +1332,13 @@ def templates_list() -> dict[str, Any]:
 
 @mcp.tool()
 def template_info(template_id: str) -> dict[str, Any]:
-    """Return a catalog of the template's dimensions, colors, and QMD materials."""
+    """Required before designing: inspect the returned template materials, shape and color samples, fonts, and sample deck; decide the design and state selected forms and colors explicitly in QMD elements."""
     return _template_info(template_id)
 
 
 @mcp.tool()
 def get_creation_guide() -> dict[str, str]:
-    """REQUIRED FIRST STEP before deck_render or deck_update: read this guide, then inspect templates_list and template_info. Decide the overall flow and page designs before writing QMD; reproduce any explicitly decided design."""
+    """REQUIRED FIRST STEP before deck_render or deck_update: read this guide, then call templates_list then template_info to inspect materials and the sample deck before deciding the design and writing QMD."""
     guide_path = ROOT / "docs" / "SLIDE_DESIGN_GUIDE.md"
     return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
 
@@ -1477,12 +1407,12 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     """Before calling: get_creation_guide → templates_list → template_info.
     Then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
     You own the design when no design rough is given; do not fall back to bullet-only slides.
-    Use template_info materials (shape/color samples) as freeform defaults; explicit QMD styles take precedence. Give main and supporting text different weight/size, choose alignment by role, and size regions by their message and importance.
+    Select forms and colors from template_info materials and state them explicitly in QMD element properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, with purposeful departures allowed. Give main and supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and size regions by their message and importance.
     Default generation_mode='freeform' with slide-elements; explicit legacy remains available. Keep revisions on the same deck_id with deck_update.
     For images, put the filename in an image element src and pass {filename, content_base64} in images; filename and images/filename src forms work. Check missing_images.
     Include .notes on every slide unless another scope is requested. Review deck_get_qmd and every page from deck_preview; repair using the same deck_id.
     Read qmd_path and pptx_path from the first JSON text block; retrieve the file from the returned deck folder.
-    Review `template_warning` and `design_warnings` in the result as advisory checks. Redesign only when no explicit, decided design was supplied. Never use GUI or computer-use.
+    Redesign only when no explicit, decided design was supplied. Never use GUI or computer-use.
     """
     decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
@@ -1525,11 +1455,10 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
     """Before updating: get_creation_guide → templates_list → template_info, then decide the overall flow and page roles, composition, main element, text hierarchy, alignment, and meaningful placement before writing QMD. Reproduce an explicitly decided design.
     You own the design when no rough is given. Use freeform slide-elements by default for new decks, while preserving this deck's existing mode.
-    Use template_info materials as defaults and preserve explicit QMD styles. Give main/supporting text different weight/size, choose alignment by role, and make placement communicate each region's role and importance.
+    Select forms and colors from template_info materials and state them explicitly in QMD element properties; do not rely on renderer fallbacks for design decisions. Use materials flexibly by page role and content, with purposeful departures allowed. Give main/supporting text different weight/size; bold headings, key numbers, and keywords where emphasis is needed. Choose alignment by role and make placement communicate each region's role and importance.
     Keep the same deck_id. Redesign only if no explicit, decided design was supplied. Preserve requested presenter notes; default to .notes on each slide.
     Check missing_images and deck_get_qmd plus every page from deck_preview. Use image src filename or images/filename and pass {filename, content_base64}, or upload via deck_upload_image; PNG/JPG/JPEG only. Never use GUI/computer-use.
     Read qmd_path and pptx_path from the render response.
-    Review `template_warning` and `design_warnings` in the result as advisory checks.
     """
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]

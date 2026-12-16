@@ -95,8 +95,8 @@ if __name__ == "__main__":
 
 ## Template materials and design hierarchy follow-up (2026-12-16)
 
-- **AC-FREEFORM-08:** Freeform shape defaults use the active template's reported card materials (`shape_and_color_samples.card` / `standard_card_outline`) for fill, outline color, and outline width. Arrow defaults use the active template arrow material, including block style and fill color when present. Explicit QMD fields take precedence; absent material retains the existing fallback.
-- **AC-FREEFORM-09:** Successful freeform render/update responses include structured `template_warning` when repeated card or arrow styles materially depart from active template materials. Warnings identify affected slides/elements and differences, stay advisory, and allow intentional accents or explicit QMD choices.
-- **AC-FREEFORM-10:** Guides and MCP instructions say to use `template_info` materials as defaults; distinguish main/supporting text by weight/size, align by role, and compose areas by message and importance. The all-page review checklist checks bold hierarchy, role-based alignment, and meaningful composition.
-- **AC-FREEFORM-11:** Machine design warnings may report objective patterns such as no bold text or exclusively left-aligned freeform text. They remain advisory and do not judge composition quality.
-- **AC-FREEFORM-12:** Legacy rendering and QMD explicit styles retain their output. Tests inspect saved/reopened PPTX defaults and overrides, structured mismatch warnings, and continued generation for deviations.
+- **AC-FREEFORM-08:** Freeform rendering preserves styles explicitly set in QMD and does not automatically apply template shape and color samples to omitted element properties; renderer fallbacks remain neutral.
+- **AC-FREEFORM-09:** `template_info` returns `how_to_design_with_this_template` alongside its existing template materials, including shape and color samples and `sample_deck_path` where available.
+- **AC-FREEFORM-10:** MCP instructions, tool descriptions, and guides direct the author to inspect template materials and the sample deck, decide the design, then state chosen element styles explicitly in QMD without relying on renderer fallbacks.
+- **AC-FREEFORM-11:** Design guidance asks authors to use materials flexibly by page role and content, infer unlisted needs from the master, theme, and sample, and make any departure purposeful.
+- **AC-FREEFORM-12:** Design-first composition, text hierarchy, role-based alignment, meaningful placement, and the all-page review checklist remain in place.

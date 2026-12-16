@@ -62,9 +62,9 @@
 
 ## Freeform template material and design hierarchy follow-up (2026-12-16)
 
-- Use `template_info` materials as renderer defaults, preserving explicit QMD properties and keeping advisory mismatch warnings structured.
-- Verify bold hierarchy, role-based alignment, and meaningful composition on every page; machine checks may flag only objective absence/repetition patterns, while visual composition remains human-reviewed.
+- Inspect `template_info` materials and the sample deck, choose relevant forms and colors, state them in QMD, and give any departure a clear purpose.
+- Verify bold hierarchy, role-based alignment, meaningful composition, and template material choices on every page.
 - [ ] **Typography hierarchy:** Are main points and supporting details distinguished by size/weight, with headings, key numbers, or keywords bold where emphasis is needed?
 - [ ] **Role-based alignment:** Is alignment chosen for each element's role and length, rather than using left alignment everywhere?
 - [ ] **Meaningful composition:** Does each region communicate a role such as main point, context, flow, or comparison, with area and scale reflecting importance and information amount?
-- [ ] **Template materials:** Do freeform shapes use `template_info` materials as defaults, with any departures serving a clear purpose?
+- [ ] **Template materials:** Do freeform shapes use forms and colors chosen from `template_info` and the sample deck, with a clear purpose for departures?

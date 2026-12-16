@@ -22,7 +22,6 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import nsdecls
 from pptx.util import Cm, Pt
-from template_materials import freeform_defaults
 
 
 FORMAT_MARKER = "md-slide-tool-format"
@@ -661,18 +660,6 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
     return warnings
 
 
-def _apply_template_defaults(records: list[dict[str, Any]], template_id: str) -> None:
-    """Fill omitted card/arrow properties from the active template materials."""
-    defaults = freeform_defaults(template_id)
-    for item in records:
-        if item.get("type") == "shape" and item.get("shape", "rectangle") in {"round_rect", "rounded_rectangle"}:
-            for key, value in defaults["card"].items():
-                item.setdefault(key, value)
-        elif item.get("type") == "arrow":
-            for key, value in defaults["arrow"].items():
-                item.setdefault(key, value)
-
-
 def _remove_existing_slides(prs) -> None:
     slide_ids = prs.slides._sldIdLst
     for slide_id in list(slide_ids):
@@ -769,7 +756,6 @@ def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
     for index, spec in enumerate(slides, start=1):
         notes = _extract_notes(spec)
         lines, records = _extract_elements(spec["lines"], index)
-        _apply_template_defaults(records, template_id)
         warnings.extend(_validate_records(records, index, set(), slide_width, slide_height, styles, palette))
         slide = prs.slides.add_slide(layout)
         title = next((shape for shape in slide.shapes if getattr(shape, "is_placeholder", False) and int(shape.placeholder_format.type) in (1, 3)), None)
