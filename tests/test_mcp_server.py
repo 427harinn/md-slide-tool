@@ -86,9 +86,9 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("same deck_id", " ".join(server.deck_update.__doc__.split()))
         self.assertIn("visible annotations", " ".join(server.deck_preview.__doc__.split()))
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
-        self.assertIn("slide-elements", server.deck_upload_image.__doc__)
+        self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         self.assertIn("aspect ratio and crop", server.deck_upload_image.__doc__)
-        self.assertIn("filename alone", server.deck_upload_image.__doc__)
+        self.assertIn("PNG, JPG, or JPEG", server.deck_upload_image.__doc__)
         self.assertIn("qmd_path", server.deck_render.__doc__)
         self.assertIn("pptx_path", server.deck_render.__doc__)
         self.assertIn("first JSON text block", server.deck_render.__doc__)
@@ -96,6 +96,13 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("qmd_path", server.deck_update.__doc__)
         self.assertIn("pptx_path", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
+        for tool_name in ("deck_render", "deck_update"):
+            schema = server.mcp._tool_manager.get_tool(tool_name).parameters
+            image_schema = schema["$defs"]["ImagePayload"]
+            self.assertEqual(set(image_schema["properties"]), {"filename", "content_base64"})
+            self.assertEqual(set(image_schema["required"]), {"filename", "content_base64"})
+        upload_schema = server.mcp._tool_manager.get_tool("deck_upload_image").fn_metadata.output_schema
+        self.assertEqual(set(upload_schema["properties"]), {"src"})
 
     def test_new_deck_response_requires_content_update_and_qmd_check(self):
         template = Path(__file__).parents[1] / "mcp" / "templates" / "company_blue"
@@ -160,7 +167,11 @@ class McpServerUnitTests(unittest.TestCase):
             deck_dir = root / "deck"
             deck_dir.mkdir()
             qmd = deck_dir / "deck.qmd"
-            qmd.write_text("---\ntitle: Test\n---\n", encoding="utf-8")
+            qmd.write_text(
+                "---\ntitle: Test\n---\n\n## Visual\n```slide-elements\n"
+                "- id: missing-hero\n  type: image\n  src: images/absent.jpg\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n",
+                encoding="utf-8",
+            )
             pptx_path = qmd.with_suffix(".pptx")
             presentation = Presentation()
             with_notes = presentation.slides.add_slide(presentation.slide_layouts[6])
@@ -181,6 +192,9 @@ class McpServerUnitTests(unittest.TestCase):
         summary = json.loads(result[0].text)
         self.assertEqual(summary["qmd_path"], str(qmd.resolve()))
         self.assertEqual(summary["pptx_path"], str(pptx_path.resolve()))
+        self.assertEqual(summary["missing_images"], [{
+            "slide": 1, "element_id": "missing-hero", "src": "images/absent.jpg", "reason": "not_found",
+        }])
         self.assertEqual(summary["presenter_notes"], {
             "slides_with_notes": 1,
             "slide_count": 2,
@@ -191,6 +205,7 @@ class McpServerUnitTests(unittest.TestCase):
             ],
         })
         complete_summary = json.loads(complete_result[0].text)
+        self.assertEqual(complete_summary["missing_images"], summary["missing_images"])
         self.assertTrue(complete_summary["presenter_notes"]["complete"])
         self.assertEqual(complete_summary["presenter_notes"]["slides_with_notes"], 2)
 
@@ -1023,7 +1038,8 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
 
     def test_deck_fill_coordinate_slot_overlapping_card_keeps_card_and_clears_slot(self):
         report, pictures, rounded, texts, remaining_slots = self._fill_overlap_fixture(True, False)
-        self.assertEqual(report["status"], "success")
+        self.assertEqual(report["status"], "partial_success")
+        self.assertTrue(any("PPTX-only" in item["warning"] for item in report["warnings"]))
         self.assertEqual(remaining_slots, [])
         self.assertEqual(len(pictures), 1)
         self.assertEqual(tuple(round(getattr(pictures[0], edge) / 360000, 2) for edge in ("left", "top", "width", "height")), (20.0, 10.0, 12.0, 6.0))
@@ -1033,7 +1049,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
 
     def test_deck_fill_card_image_slot_alone_clears_slot_and_preserves_geometry(self):
         report, pictures, rounded, _texts, remaining_slots = self._fill_overlap_fixture(False, True)
-        self.assertEqual(report["status"], "success")
+        self.assertEqual(report["status"], "partial_success")
         self.assertEqual(remaining_slots, [])
         self.assertEqual(len(pictures), 1)
         self.assertEqual(tuple(round(getattr(pictures[0], edge) / 360000, 2) for edge in ("left", "top", "width", "height")), (2.15, 8.46, 8.77, 4.72))
@@ -1041,7 +1057,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
 
     def test_deck_fill_coordinate_and_card_slots_together_preserves_card_and_clears_both(self):
         report, pictures, rounded, texts, remaining_slots = self._fill_overlap_fixture(True, True)
-        self.assertEqual(report["status"], "success")
+        self.assertEqual(report["status"], "partial_success")
         self.assertEqual(remaining_slots, [])
         self.assertEqual(len(pictures), 2)
         geometry = [tuple(round(getattr(shape, edge) / 360000, 2) for edge in ("left", "top", "width", "height")) for shape in pictures]
@@ -1099,7 +1115,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             payload = base64.b64encode(image_bytes).decode("ascii")
             with patch.object(server, "DECKS_ROOT", root):
                 result = server.deck_upload_image("a" * 32, "hero.png", payload)
-            self.assertEqual(result["path"], "images/hero.png")
+            self.assertEqual(set(result), {"src"})
             self.assertEqual(result["src"], "hero.png")
             self.assertEqual((deck_dir / "images" / "hero.png").read_bytes(), image_bytes)
 
@@ -1130,6 +1146,85 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
                     with self.subTest(name=name, payload=payload[:12]), self.assertRaises(server.DeckError):
                         server.deck_upload_image("a" * 32, name, payload)
             self.assertFalse((root / "outside.png").exists())
+
+    def test_render_and_update_accept_image_payloads_and_report_missing_images(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            buffer = io.BytesIO()
+            Image.new("RGB", (5, 3), "red").save(buffer, format="JPEG")
+            payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+            template = Path(__file__).parents[1] / "mcp" / "templates" / "waves_blue"
+
+            def render_summary(deck_id):
+                folder, _metadata, qmd = server._read_deck(deck_id)
+                return [server.TextContent(type="text", text=json.dumps({
+                    "deck_id": deck_id, "qmd_path": str(qmd), "pptx_path": str(qmd.with_suffix(".pptx")),
+                    "missing_images": server._missing_images(qmd),
+                }))]
+
+            body = ('## Slide\n```slide-elements\n- id: hero\n  type: image\n  src: images/hero.jpg\n'
+                    '  x: 1\n  y: 1\n  w: 4\n  h: 2\n```\n')
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_template_dir", return_value=template), \
+                 patch.object(server, "_run_render", side_effect=render_summary):
+                result = server.deck_render("waves_blue", "Payload", "Title", "", body, "freeform", [
+                    {"filename": "hero.jpg", "content_base64": payload},
+                ])
+                summary = self._report(result)
+                deck_dir = Path(summary["qmd_path"]).parent
+                self.assertEqual(summary["missing_images"], [])
+                self.assertEqual((deck_dir / "images" / "hero.jpg").read_bytes(), buffer.getvalue())
+                uploaded = server.deck_upload_image(summary["deck_id"], "uploaded.jpeg", payload)
+                self.assertEqual(uploaded, {"src": "uploaded.jpeg"})
+                self.assertEqual((deck_dir / "images" / "uploaded.jpeg").read_bytes(), buffer.getvalue())
+
+                updated = server.deck_update(summary["deck_id"], body, images=[
+                    {"filename": "later.jpeg", "content_base64": payload},
+                ])
+                self.assertTrue((deck_dir / "images" / "later.jpeg").is_file())
+
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text(body.replace("images/hero.jpg", "../outside.svg"), encoding="utf-8")
+            missing = server._missing_images(qmd)
+            self.assertEqual(missing, [{"slide": 1, "element_id": "hero", "src": "../outside.svg", "reason": "unsafe_path"}])
+
+    def test_invalid_update_payload_leaves_qmd_and_images_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder, qmd, _pptx = self._deck(root, slots=False)
+            original = qmd.read_bytes()
+            payload = base64.b64encode(self._png(root, "valid.png").read_bytes()).decode("ascii")
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3], self.assertRaises(server.DeckError):
+                server.deck_update("a" * 32, "## Changed", images=[
+                    {"filename": "valid.png", "content_base64": payload},
+                    {"filename": "broken.jpg", "content_base64": "not-base64"},
+                ])
+            self.assertEqual(qmd.read_bytes(), original)
+            self.assertFalse((folder / "images").exists())
+
+    def test_missing_image_report_ignores_unsupported_markdown_and_text_variant_card_directives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            qmd = Path(directory) / "deck.qmd"
+            qmd.write_text(
+                "## Slide\n\n![legacy](missing.png)\n\n"
+                "::: {.flowh variant=\"text\"}\n- A | Body | img:missing.jpg Caption\n:::\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(server._missing_images(qmd), [])
+
+    def test_missing_image_report_uses_qmd_pptx_slide_level(self):
+        with tempfile.TemporaryDirectory() as directory:
+            qmd = Path(directory) / "deck.qmd"
+            qmd.write_text(
+                "---\nformat:\n  pptx:\n    slide-level: 3\n---\n\n"
+                "### First\n\n### Second\n```slide-elements\n"
+                "- id: second-image\n  type: image\n  src: absent.jpg\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(server._missing_images(qmd), [{
+                "slide": 2, "element_id": "second-image", "src": "absent.jpg", "reason": "not_found",
+            }])
 
     def _report(self, result):
         return json.loads(result[0].text)
@@ -1308,6 +1403,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             ])
 
     def test_deck_fill_images_replaces_both_slot_types_preserves_geometry_and_records_metadata(self):
+        from PIL import Image
         from pptx import Presentation
         from pptx.enum.shapes import MSO_SHAPE_TYPE
 
@@ -1316,7 +1412,13 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             projects = root / "projects"
             projects.mkdir()
             folder, _qmd, pptx_path = self._deck(projects, slots=True)
-            hero = self._png(root, "hero.png", (300, 100))
+            _qmd.write_text(
+                '## Slide\n::: {.slot name="hero" src="" x="1" y="1" w="2" h="1"}\n:::\n'
+                '::: {.flowh variant="cards"}\n- A | body | img:portrait.png Portrait\n:::\n',
+                encoding="utf-8",
+            )
+            hero = root / "hero.jpg"
+            Image.new("RGB", (300, 100), "orange").save(hero, format="JPEG")
             portrait = self._png(root, "portrait.png", (100, 300))
             exported = folder / "images" / "slide-0001.png"
             exported.parent.mkdir()
@@ -1343,8 +1445,20 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             self.assertTrue(all(shape.crop_left > 0 and shape.crop_right > 0 or shape.crop_top > 0 and shape.crop_bottom > 0 for shape in pictures))
             metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
             self.assertEqual(set(metadata["image_fills"]), {"hero", "portrait.png"})
-            self.assertEqual(Path(metadata["image_fills"]["hero"]["path"]), hero.resolve())
+            persisted_src_match = re.search(r'src="(images/[^"]+)"', _qmd.read_text(encoding="utf-8"))
+            self.assertIsNotNone(persisted_src_match)
+            persisted_src = persisted_src_match.group(1)
+            self.assertTrue(persisted_src.endswith(".jpg"))
+            self.assertEqual(Path(metadata["image_fills"]["hero"]["path"]), (folder / persisted_src).resolve())
             self.assertTrue(metadata["image_fills"]["hero"]["filled_at"])
+            self.assertTrue((folder / persisted_src).is_file())
+            updated_body = f'## Slide\n::: {{.slot name="hero" src="{persisted_src}" x="1" y="1" w="2" h="1"}}\n:::\n'
+            with roots[0], roots[1], roots[2], roots[3], patch.object(server, "_run_render", return_value=[
+                server.TextContent(type="text", text=json.dumps({"deck_id": "a" * 32}))
+            ]):
+                server.deck_update("a" * 32, updated_body)
+            self.assertIn(f'src="{persisted_src}"', _qmd.read_text(encoding="utf-8"))
+            self.assertTrue((folder / persisted_src).is_file())
 
     def test_capture_timeout_kills_grandchild_holding_output_pipes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1437,12 +1551,12 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             self.assertEqual(report["ambiguous_slots"], [{"slot": "same", "slide_numbers": [1, 1]}])
             self.assertEqual(hashlib.sha256(pptx_path.read_bytes()).hexdigest(), before)
 
-    def test_template_and_tool_descriptions_warn_that_update_removes_fills(self):
+    def test_template_and_tool_descriptions_explain_persistent_fills(self):
         info = server._template_info("company_blue")
         self.assertIn("deck_update", info["materials"]["image_fill_note"])
         self.assertTrue(any("deck_update" in item for item in info["notes"]))
-        self.assertIn("deck_update", server.deck_fill_images.__doc__)
-        self.assertIn("removes images filled into PPTX slots", server.deck_update.__doc__)
+        self.assertIn("matching QMD", server.deck_fill_images.__doc__)
+        self.assertIn("missing_images", server.deck_update.__doc__)
 
     def test_image_fill_and_update_respect_shared_render_lock(self):
         class Locked:

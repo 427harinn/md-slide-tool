@@ -77,6 +77,7 @@ Use the template's base colors as the default, and follow its specified shapes, 
 - Do not use unrelated assets to fill whitespace. If no suitable asset is available, leave it out and report that choice.
 - Follow the user's instructions about whether AI-generated images may be used.
 - Keep each image's original aspect ratio; crop it to fill a frame instead of stretching it.
+- For MCP deck generation, `src` accepts either `hero.png` or `images/hero.png`; image payloads and uploads support PNG, JPG, and JPEG. Convert SVG to PNG before use.
 
 ## Presenter notes
 

@@ -19,7 +19,7 @@ import sys
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
@@ -27,6 +27,15 @@ from pptx import Presentation
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class ImagePayload(TypedDict):
+    filename: str
+    content_base64: str
+
+
+class ImageUploadResult(TypedDict):
+    src: str
 
 
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
@@ -286,36 +295,34 @@ def _read_deck(deck_id: str) -> tuple[Path, dict[str, Any], Path]:
 
 
 @mcp.tool()
-def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> dict[str, str]:
-    """Upload a PNG to an existing deck after deck_render returns its deck_id. Use returned `src` in the `slide-elements` image element already included in the initial QMD, then call deck_update with the complete QMD to embed and render it. An initial missing-image warning is intermediate, not completion. Check displayed aspect ratio and crop in every preview.
-
-The returned `src` is the filename alone (for example `hero.png`), not the `path` value `images/hero.png`. The renderer resolves it relative to the deck QMD's images/ directory; warn if the PNG cannot be embedded."""
+def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> ImageUploadResult:
+    """Upload a PNG, JPG, or JPEG to an existing deck's images directory. Use the returned `src` in QMD, regenerate with deck_update, then verify the image aspect ratio and crop in previews."""
     from PIL import Image, UnidentifiedImageError
 
     _deck, _metadata, _qmd = _read_deck(deck_id)
     if not isinstance(filename, str) or not filename or filename in {".", ".."}:
-        raise DeckError("filename must be a safe .png filename")
+        raise DeckError("filename must be a safe .png, .jpg, or .jpeg filename")
     if filename != Path(filename).name or WINDOWS_INVALID_FILENAME_RE.search(filename):
         raise DeckError("filename must not contain path separators or invalid filename characters")
     if WINDOWS_RESERVED_NAME_RE.fullmatch(filename):
         raise DeckError("filename is a reserved device name")
-    if Path(filename).suffix.lower() != ".png":
-        raise DeckError("Only PNG image uploads are supported")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg"}:
+        raise DeckError("Only PNG, JPG, and JPEG images are supported. Convert SVG to PNG first.")
     if not isinstance(image_data_base64, str):
         raise DeckError("image_data_base64 must be a base64 string")
     try:
         image_bytes = base64.b64decode(image_data_base64, validate=True)
     except (ValueError, base64.binascii.Error) as exc:
         raise DeckError("image_data_base64 is not valid base64") from exc
-    if not image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise DeckError("Uploaded image data is not a PNG file")
     try:
         with Image.open(io.BytesIO(image_bytes)) as image:
-            if image.format != "PNG":
-                raise DeckError("Uploaded image data is not a PNG file")
+            expected = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}[suffix]
+            if image.format != expected:
+                raise DeckError(f"Uploaded image data does not match {suffix}")
             image.verify()
     except (OSError, UnidentifiedImageError) as exc:
-        raise DeckError("Uploaded PNG image is unreadable or corrupt") from exc
+        raise DeckError("Uploaded image is unreadable or corrupt") from exc
 
     deck_dir, _metadata, _qmd = _read_deck(deck_id)
     image_dir = deck_dir / "images"
@@ -334,7 +341,7 @@ The returned `src` is the filename alone (for example `hero.png`), not the `path
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
-    return {"deck_id": deck_id, "filename": filename, "path": f"images/{filename}", "src": filename}
+    return {"src": filename}
 
 
 def _template_palette(pptx_path: Path) -> list[dict[str, str]]:
@@ -513,7 +520,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
         "slots": {"fields": ["name", "x", "y", "w", "h"], "unit": "cm"},
         "sizes": ["fill", "auto"],
         "card_image": "Specify an image filename in the third field of a card item.",
-        "image_fill_note": "QMD slot src and card img files under images/ are embedded on every render. Images added separately with deck_fill_images must be filled after the final deck_update, which removes those PPTX-only fills.",
+        "image_fill_note": "PNG/JPG/JPEG files referenced by QMD are stored under images/ and embedded on every render, including deck_update. deck_fill_images copies supported images into images/ and updates matching QMD slot or card references.",
         "ordinary_qmd": ["headings", "bullet lists", "tables", "bold", "other standard QMD"],
     }
     if template_id == "waves_blue":
@@ -635,8 +642,9 @@ def _template_info(template_id: str) -> dict[str, Any]:
         "materials": materials,
         "density": "Use only the elements needed to communicate the content; retain open space where it helps readability.",
         "notes": [
-            "For slot images, use a deck-relative src path; for card images, use a filename found under images/.",
-            "QMD image directives are embedded on each deck_update; separate deck_fill_images replacements are removed by the next deck_update.",
+            "For slot and card images, use either a filename or images/filename src; PNG/JPG/JPEG files are supported.",
+            "deck_fill_images persists supported fills into images/ and matching QMD references; fills without a matching reference are reported with a warning.",
+            "deck_update regenerates from saved QMD and retains images referenced from images/.",
             "Do not put ordinary Markdown image syntax in the body; it remains unsupported.",
             "Content without a block directive is rendered as ordinary body content.",
         ],
@@ -823,12 +831,104 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
             "slides": notes_by_slide,
         },
         "warnings": warnings,
+        "missing_images": _missing_images(qmd),
         "images": [p.name for p in images],
     }
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
     return blocks
+
+
+def _missing_images(qmd: Path) -> list[dict[str, Any]]:
+    """Return structured missing/unsupported references for QMD image mechanisms."""
+    import yaml
+
+    text = qmd.read_text(encoding="utf-8")
+    slide_level = 2
+    if text.startswith("---\n") and "\n---\n" in text[4:]:
+        try:
+            front = yaml.safe_load(text[4:text.index("\n---\n", 4)]) or {}
+            if isinstance(front, dict):
+                fmt = front.get("format", {})
+                pptx = fmt.get("pptx", {}) if isinstance(fmt, dict) else {}
+                level = pptx.get("slide-level") if isinstance(pptx, dict) else None
+                if isinstance(level, int) and 1 <= level <= 6:
+                    slide_level = level
+        except yaml.YAMLError:
+            pass
+    records: list[tuple[int, str, str, str]] = []
+    image_fence = re.compile(r"(?ms)^```slide-elements\s*\r?\n(.*?)^```\s*$")
+    for match in image_fence.finditer(text):
+        slide = len(re.findall(rf"(?m)^#{{{slide_level}}}\s+", text[:match.start()])) or 1
+        try:
+            elements = yaml.safe_load(match.group(1)) or []
+        except yaml.YAMLError:
+            elements = []
+        if isinstance(elements, list):
+            for item in elements:
+                if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("src"), str):
+                    records.append((slide, "element_id", str(item.get("id", "")), item["src"]))
+    lines = text.splitlines()
+    slide = 0
+    in_fence = False
+    block_kind = ""
+    for line in lines:
+        if re.match(r"^\s*(```+|~~~+)", line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if re.match(rf"^#{{{slide_level}}}\s+", line):
+            slide += 1
+        if re.match(r"^\s*:::\s*\{[^}]*\.slot\b", line):
+            attrs = {key: next((value for value in groups if value is not None), "")
+                     for key, *groups in re.findall(r"([\w-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s}]+))", line)}
+            if attrs.get("src"):
+                records.append((max(1, slide), "slot", attrs.get("name", ""), attrs["src"]))
+        if re.match(r"^\s*:::\s*\{", line):
+            variant = re.search(r"\bvariant\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s}]+))", line)
+            variant_value = next((value for value in variant.groups() if value is not None), "cards") if variant else "cards"
+            block_kind = "cards" if re.search(r"\.(?:flowh|cols3h)\b", line) and variant_value != "text" else ""
+        elif line.strip() == ":::":
+            block_kind = ""
+        elif block_kind == "cards":
+            card_image = re.search(r"\|\s*img:(?P<src>[^|\s]+)", line)
+            if card_image:
+                records.append((max(1, slide), "slot", Path(card_image.group("src")).name, card_image.group("src")))
+
+    missing = []
+    image_root = (qmd.parent / "images").resolve()
+    for slide_no, owner_key, owner, source in records:
+        normalized = source.replace("\\", "/")
+        relative = Path(normalized)
+        if relative.is_absolute():
+            reason = "unsafe_path"
+        else:
+            parts = relative.parts
+            if parts and parts[0].lower() == "images":
+                relative = Path(*parts[1:])
+            candidate = (image_root / relative).resolve()
+            try:
+                candidate.relative_to(image_root)
+            except ValueError:
+                reason = "unsafe_path"
+            else:
+                if candidate.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+                    reason = "unsupported_format"
+                elif not candidate.is_file():
+                    reason = "not_found"
+                else:
+                    try:
+                        from PIL import Image
+                        with Image.open(candidate) as image:
+                            image.verify()
+                    except Exception:
+                        reason = "unreadable"
+                    else:
+                        continue
+        missing.append({"slide": slide_no, owner_key: owner, "src": source, "reason": reason})
+    return missing
 
 
 def _slot_shapes(presentation) -> dict[str, list[dict[str, Any]]]:
@@ -943,8 +1043,69 @@ def _image_fill_report(deck_id: str) -> dict[str, Any]:
         "ambiguous_slots": [],
         "missing_files": [],
         "errors": [],
+        "warnings": [],
         "images": [],
     }
+
+
+def _persist_fill_reference(qmd: Path, deck_dir: Path, slot_name: str, source: Path) -> tuple[Path | None, str | None]:
+    """Copy a filled image into the deck and bind it to a QMD slot/card reference."""
+    suffix = source.suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg"}:
+        return None, "Only PNG, JPG, and JPEG are supported; convert SVG to PNG first"
+    image_dir = deck_dir / "images"
+    image_dir.mkdir(exist_ok=True)
+    if image_dir.is_symlink() or image_dir.resolve().parent != deck_dir.resolve():
+        return None, "deck images directory is not a safe deck subdirectory"
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(slot_name).name).strip("._") or "filled-image"
+    if Path(safe_name).suffix.lower() != suffix:
+        safe_name = Path(safe_name).stem + suffix
+    safe_name = f"{Path(safe_name).stem}-{uuid.uuid4().hex[:8]}{suffix}"
+    destination = image_dir / safe_name
+    try:
+        from PIL import Image
+        with Image.open(source) as image:
+            image.verify()
+            expected = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}[suffix]
+            if image.format != expected:
+                return None, f"Image content does not match {suffix}"
+        shutil.copy2(source, destination)
+        text = qmd.read_text(encoding="utf-8")
+        blocks = re.compile(r"(?ms)(^\s*:::\s*\{[^\n]*\.slot[^\n]*\}[^\n]*\n.*?^\s*:::\s*$)")
+        updated = False
+        for match in blocks.finditer(text):
+            block = match.group(1)
+            name_match = re.search(r"\bname\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s}]+))", block.splitlines()[0])
+            name = next((value for value in name_match.groups() if value is not None), "") if name_match else ""
+            if name != slot_name:
+                continue
+            src_match = re.search(r"\bsrc\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s}]+)", block.splitlines()[0])
+            if src_match:
+                replacement = f'src="images/{safe_name}"'
+                new_first = block.splitlines()[0][:src_match.start()] + replacement + block.splitlines()[0][src_match.end():]
+            else:
+                lines = block.splitlines()
+                lines[0] = lines[0].rstrip(" }\t") + f' src="images/{safe_name}"' + ("}" if "{" in lines[0] else "")
+                new_first = lines[0]
+            replacement_block = "\n".join([new_first, *block.splitlines()[1:]])
+            text = text[:match.start(1)] + replacement_block + text[match.end(1):]
+            updated = True
+            break
+        if not updated:
+            # Card image placeholders already carry their source filename in img:: QMD syntax.
+            card_source = Path(slot_name).name
+            image_ref = re.compile(r"(?<![\w.-])img:" + re.escape(card_source) + r"(?![\w.-])")
+            if image_ref.search(text):
+                text = image_ref.sub("img:" + safe_name, text)
+                destination = image_dir / safe_name
+                shutil.copy2(source, destination)
+                updated = True
+        if not updated:
+            return destination, "No matching QMD .slot name or card img: reference; this fill remains PPTX-only and may be removed by deck_update"
+        qmd.write_text(text, encoding="utf-8")
+        return destination, None
+    except Exception as exc:
+        return None, f"Could not persist image/QMD reference: {exc}"
 
 
 @mcp.tool()
@@ -968,7 +1129,7 @@ def deck_slots(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_fill_images(deck_id: str, images: list[dict[str, str]]) -> list[TextContent | ImageContent]:
-    """Replace named placeholder slots using the existing fit/crop behavior; call after deck_update for external images, while QMD src/img directives are re-embedded on each regeneration."""
+    """Fill named image placeholders and persist supported images in deck images/ with matching QMD slot or card references. Unmatched references are reported as warnings."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         result = _image_fill_report(deck_id)
         result["status"] = "error"
@@ -1005,6 +1166,9 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
         requests.setdefault(item["slot"], []).append(item)
 
     valid: list[tuple[str, Path, dict[str, Any]]] = []
+    original_qmd = qmd.read_bytes()
+    image_dir = deck_dir / "images"
+    existing_images = set(image_dir.iterdir()) if image_dir.is_dir() else set()
     for slot_name, items in requests.items():
         candidates = slots.get(slot_name, [])
         if len(items) > 1:
@@ -1039,7 +1203,13 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
         except Exception as exc:
             report["errors"].append({"slot": slot_name, "path": str(image_path), "error": f"invalid image: {exc}"})
             continue
-        valid.append((slot_name, image_path, candidate))
+        persisted_path, persist_error = _persist_fill_reference(qmd, deck_dir, slot_name, image_path)
+        if persisted_path is None:
+            report["warnings"].append({"slot": slot_name, "path": str(image_path), "warning": persist_error})
+            continue
+        if persist_error:
+            report["warnings"].append({"slot": slot_name, "path": str(image_path), "warning": persist_error})
+        valid.append((slot_name, persisted_path, candidate))
 
     if valid:
         temp_pptx = None
@@ -1083,6 +1253,11 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
         except Exception as exc:
             report["errors"].append(f"Could not complete image fill: {exc}")
             report["filled"] = []
+            qmd.write_bytes(original_qmd)
+            if image_dir.is_dir():
+                for path in image_dir.iterdir():
+                    if path not in existing_images and path.is_file():
+                        path.unlink(missing_ok=True)
             if not committed and backup_pptx is not None and backup_pptx.exists():
                 with suppress(OSError):
                     if pptx_path.exists():
@@ -1104,7 +1279,7 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
         image_path = deck_dir / "images" / image_name
         if image_path.is_file():
             blocks.append(ImageContent(type="image", data=base64.b64encode(image_path.read_bytes()).decode("ascii"), mimeType="image/png"))
-    failed = bool(report["not_found"] or report["ambiguous_slots"] or report["missing_files"] or report["errors"])
+    failed = bool(report["not_found"] or report["ambiguous_slots"] or report["missing_files"] or report["errors"] or report["warnings"])
     report["partial_success"] = bool(report["filled"] and failed)
     report["status"] = "partial_success" if report["partial_success"] else "success" if report["filled"] else "error" if failed else "no_op"
     blocks[0] = TextContent(type="text", text=json.dumps(report, ensure_ascii=False))
@@ -1161,8 +1336,67 @@ def get_creation_guide() -> dict[str, str]:
     return {"path": "docs/SLIDE_DESIGN_GUIDE.md", "content": guide_path.read_text(encoding="utf-8")}
 
 
+def _decode_image_payloads(images: list[dict[str, str]] | None) -> list[tuple[str, bytes]]:
+    """Validate every image before any deck state is changed."""
+    if images is None:
+        return []
+    if not isinstance(images, list):
+        raise DeckError("images must be a list of {filename, content_base64} objects")
+    from PIL import Image, UnidentifiedImageError
+
+    seen: set[str] = set()
+    decoded: list[tuple[str, bytes]] = []
+    for item in images:
+        if not isinstance(item, dict):
+            raise DeckError("each image requires filename and content_base64")
+        filename = item.get("filename")
+        payload = item.get("content_base64")
+        if not isinstance(filename, str) or not filename or filename != Path(filename).name or WINDOWS_INVALID_FILENAME_RE.search(filename):
+            raise DeckError("image filename must be a safe filename without path separators")
+        if WINDOWS_RESERVED_NAME_RE.fullmatch(filename):
+            raise DeckError("image filename is a reserved device name")
+        suffix = Path(filename).suffix.lower()
+        if suffix not in {".png", ".jpg", ".jpeg"}:
+            raise DeckError("Only PNG, JPG, and JPEG images are supported. Convert SVG to PNG first.")
+        if filename.casefold() in seen:
+            raise DeckError(f"duplicate image filename: {filename}")
+        seen.add(filename.casefold())
+        if not isinstance(payload, str):
+            raise DeckError(f"content_base64 must be a base64 string for {filename}")
+        try:
+            data = base64.b64decode(payload, validate=True)
+            with Image.open(io.BytesIO(data)) as image:
+                expected = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}[suffix]
+                if image.format != expected:
+                    raise DeckError(f"Image data does not match {filename}; convert SVG to PNG first if needed")
+                image.verify()
+        except (ValueError, base64.binascii.Error, OSError, UnidentifiedImageError) as exc:
+            raise DeckError(f"Invalid or corrupt image payload for {filename}") from exc
+        decoded.append((filename, data))
+    return decoded
+
+
+def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> None:
+    """Persist previously validated image bytes inside the deck."""
+    if not images:
+        return
+    image_dir = deck_dir / "images"
+    image_dir.mkdir(exist_ok=True)
+    if image_dir.is_symlink() or image_dir.resolve().parent != deck_dir.resolve():
+        raise DeckError("deck images directory must be a normal subdirectory of the deck")
+    for filename, data in images:
+        destination = image_dir / filename
+        with tempfile.NamedTemporaryFile(prefix=".payload-", suffix=".tmp", dir=image_dir, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(data)
+        try:
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 @mcp.tool()
-def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy") -> list[TextContent | ImageContent]:
+def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "legacy", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
     """Create one deck from complete QMD content; pass generation_mode='freeform'.
 
     If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
@@ -1187,10 +1421,9 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     requester explicitly specifies it. Match screenshots
     to their purpose and keep titles concise without repeating shared information in the body.
 
-    For images, include the intended image element and its planned filename as src in this complete initial QMD. Since
-    deck_upload_image requires an existing deck_id, render first, upload the PNG after receiving deck_id, then call
-    deck_update with the complete QMD to embed and render the image. A missing-image warning during the initial render is
-    an intermediate state; do not report completion until the image is registered and appears in the final preview.
+    For images, include the intended image element and filename in QMD src, then pass bytes in the optional images list
+    as {filename, content_base64}. Existing decks can use deck_upload_image. Both filename-only and images/filename src
+    forms are accepted. PNG/JPG/JPEG are supported; convert SVG to PNG first. Render responses include missing_images.
     Preserve each image's original aspect ratio; crop it to fill its frame instead of stretching it.
 
     If the requester has specified the structure, wording, shapes, images, placement, or notes, treat those as binding
@@ -1219,7 +1452,8 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     After changing MCP tool descriptions, reconnect or refresh the client and retrieve the tool list again.
 
 
-For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
+For images, use `hero.png` or `images/hero.png` in `src`, and include bytes in `images` as `{filename, content_base64}`. Existing decks can use `deck_upload_image`; its `src` works in QMD. PNG/JPG/JPEG are supported; convert SVG to PNG first. Check the structured `missing_images` response and final crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. The response includes absolute `qmd_path` and `pptx_path`; retrieve the PowerPoint from `deck.pptx` in that folder."""
+    decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
     deck_dir = _new_deck_dir(name, deck_id)
@@ -1227,6 +1461,7 @@ For images, put the planned filename in the initial QMD `src`, upload the PNG af
     shutil.copy2(template / "template.pptx", deck_dir / "template.pptx")
     shutil.copy2(template / "style.css", deck_dir / "style.css")
     qmd = deck_dir / "deck.qmd"
+    _store_image_payloads(deck_dir, decoded_images)
     _write_qmd(qmd, title, subtitle, qmd_body, generation_mode)
     now = _now()
     metadata = {"deck_id": deck_id, "name": name, "title": title, "subtitle": subtitle, "template_id": template_id, "created_at": now, "updated_at": now}
@@ -1256,7 +1491,7 @@ For images, put the planned filename in the initial QMD `src`, upload the PNG af
 
 
 @mcp.tool()
-def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None) -> list[TextContent | ImageContent]:
+def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
     """Write revised QMD to this deck_id and regenerate it; keep using the same deck for the same material.
 
     If no design rough exists, the producer (Codex) decides and implements each slide's subject, composition, and
@@ -1275,9 +1510,8 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     Keep titles concise and match screenshot scope to purpose.
 
     By default, use freeform slide-elements instead of ordinary Markdown bullets or tables for designed slides; preserve
-    a list or table if the requester explicitly specified it. If an initial QMD references an image not yet uploaded,
-    register it with deck_upload_image after obtaining deck_id, then call deck_update with the complete QMD to embed and
-    render it. An initial missing-image warning is intermediate and must be resolved before completion.
+    a list or table if the requester explicitly specified it. Pass image bytes in the optional images list or upload them
+    to the existing deck. Check the structured missing_images list in the render response.
 
     Treat requester-specified structure, wording, shapes, images, placement, and notes as binding instructions. Do not
     redesign them or add unspecified groupings, borders, copy, or decoration. Make only needed implementation adjustments;
@@ -1285,11 +1519,11 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     the producer remains responsible for the design. Use generation_mode='freeform' and design with slide-elements.
     Follow the requested notes scope; when none is stated, include .notes on every slide, connecting transitions and
     retaining omitted timing, conditions, or owners for oral delivery.
-    For a new deck, place the intended image element and its planned filename as src in the initial QMD. After deck_render
-    returns deck_id, upload the PNG with deck_upload_image and call deck_update with the complete QMD; the returned src
-    should match the planned filename. Resolve any initial missing-image warning before final review. Preserve each image's
+    For a new deck, place the intended image element and filename in QMD src and pass image bytes in deck_render's
+    optional images list. Existing decks can use deck_upload_image. PNG/JPG/JPEG are supported; convert SVG to PNG first.
+    Preserve each image's
     original aspect ratio; crop it to fill its frame instead of stretching it.
-    This replaces the QMD body and removes images filled into PPTX slots; the existing generation mode is preserved
+    This replaces the QMD body; the existing generation mode is preserved
     unless explicitly changed. Before completion, call deck_get_qmd and inspect every returned preview against the
     production instructions. Check missing/overflowing text, unnatural Japanese word breaks, whether visible annotations
     and supplemental conditions sit near their related targets, grouping and relationships, unspecified decoration, and
@@ -1305,11 +1539,12 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
     tool list again.
 
 
-For images, put the planned filename in the initial QMD `src`, upload the PNG after obtaining `deck_id`, and use the returned filename-only `src` (for example `hero.png`, not `images/hero.png`). An initial missing-image warning is intermediate; resolve it with `deck_update` and inspect the final image aspect ratio and crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. Successful render responses include absolute `qmd_path` and `pptx_path` fields in the first JSON text block; retrieve the PowerPoint from `deck.pptx` in that folder."""
+For images, use `hero.png` or `images/hero.png` in `src`, and include bytes in `images` as `{filename, content_base64}`. Existing decks can use `deck_upload_image`. PNG/JPG/JPEG are supported; convert SVG to PNG first. Check `missing_images` and inspect the final crop. The renderer currently defaults `type: arrow` to a thick block arrow with `thickness_cm: 1.2`; this implementation default is not a design preference. Choose arrows and their styling only when they fit the actual relationship, template, and requester preference; `arrow_style: line` selects a line arrow. Successful render responses include absolute `qmd_path` and `pptx_path` fields in the first JSON text block; retrieve the PowerPoint from `deck.pptx` in that folder."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
+        decoded_images = _decode_image_payloads(images)
         old_title, old_subtitle, old_body = _parse_qmd(qmd.read_text(encoding="utf-8"))
         current_mode = _qmd_generation_mode(qmd)
         new_mode = generation_mode or current_mode
@@ -1326,6 +1561,7 @@ For images, put the planned filename in the initial QMD `src`, upload the PNG af
             pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
             slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
             qmd_body = preserve_matching_slide_ids(qmd_body, old_body, slide_level)
+        _store_image_payloads(deck_dir, decoded_images)
         _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode)
         metadata["title"] = new_title
         metadata["subtitle"] = new_subtitle

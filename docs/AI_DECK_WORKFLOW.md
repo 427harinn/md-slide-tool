@@ -8,12 +8,11 @@ PowerPointを直接組み立てたり、computer-useでPowerPoint・ファイル
 
 1. 制作前に `templates_list` と対象テンプレートの `template_info` を呼び、サイズ、配色、フォント、図形、要素の指定方法を確認します。
 2. **新しい資料を始めるときだけ** `deck_render` を一度呼びます。全スライドの完成したQMD本文を渡し、`generation_mode='freeform'` を指定します。この呼び出しがデッキと `deck_id` を作り、PPTXを生成します。空の器だけを作る目的で呼ばないでください。
-3. 画像を使う場合、`deck_upload_image` は既存の `deck_id` が必要なため、最初の `deck_render` より先には呼べません。初回QMDには画像の配置を含む完成形の `image` 要素と、アップロード予定のファイル名を `src` として書きます。初回レンダー時にその画像が未登録で警告されても中間状態であり、完成ではありません。`deck_render` から `deck_id` を受け取った後に `deck_upload_image` でPNGを登録し、同じ `deck_id` に `deck_update` で画像を含む完全なQMD本文を渡して再生成します。アップロード画像をローカルパスや別の添付PPTXから直接差し込みません。
-  - 画像を使う場合は `deck_upload_image` でデッキへPNGをアップロードし、返された `src` をそのまま `slide-elements` の `image` 要素で参照します。`src` はファイル名だけ（例 `undraw_web-infographic_fq8m.png`）です。返却値の `path` は `images/undraw_web-infographic_fq8m.png` ですが、QMDには `src` の値を書きます。レンダラーはQMDのあるデッキフォルダ内の `images/` から解決します。画像をローカルパスや別の添付PPTXから直接差し込みません。
+3. 画像を使う場合、QMDの `src` には `hero.png` または `images/hero.png` を指定できます。PNG/JPG/JPEG の画像バイト列を `deck_render` の任意 `images` 引数（`{filename, content_base64}` の配列）に含めれば、初回レンダーからデッキ内に保存されます。既存デッキでは `deck_upload_image` で登録し、返された `src` をQMDで使う方法もあります。SVGはPNGへ変換してください。ローカル絶対パスで画像を参照しません。
 4. 生成後の修正や追加は、新しいデッキを作らず、取得した同じ `deck_id` に `deck_update` を呼び、完成したQMD本文を書き込みます。`deck_update` が保存と再生成を行います。更新のたびにQMD本文全体を渡し、モードは `freeform` を維持します。
 5. 完了前に保存されたQMDと全スライドのプレビューを読み、内容・デザイン・ノートを確認します。問題があれば同じ `deck_id` を `deck_update` で直し、再度確認します。
 
-この順序はMCPの引数に沿っています。`deck_render` が新規デッキの `deck_id` を返し、`deck_upload_image` と `deck_update` は既存の `deck_id` を必要とするため、新規作成前にそれらを呼ぶことはできません。資料の内容と画像の配置は最初の `deck_render` からQMDに入れ、画像登録後の正式なレンダーを含む以後の編集は `deck_update` に集約してください。初回の画像未登録警告が解消され、保存QMDとプレビューに画像が反映されてから完成確認を行います。
+画像がQMDで参照されているのに見つからない場合、`deck_render` / `deck_update` は `missing_images` にスライド、要素またはスロット、`src`、理由を返します。完成前にこの配列が空であることを確認してください。
 
 ## デザイン方針の参照
 

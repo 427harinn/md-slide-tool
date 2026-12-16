@@ -444,6 +444,24 @@ class FreeformGenerationTests(unittest.TestCase):
         self._assert_effective_image_ratio_matches_frame(picture)
         self.assertEqual(warnings, [])
 
+    def test_jpeg_and_images_prefixed_src_are_embedded(self):
+        from PIL import Image
+
+        image_dir = self.root / "images"
+        image_dir.mkdir(exist_ok=True)
+        Image.new("RGB", (400, 200), "blue").save(image_dir / "photo.jpg", format="JPEG")
+        for source in ("photo.jpg", "images/photo.jpg"):
+            with self.subTest(source=source):
+                self._write(
+                    "## Slide\n\n```slide-elements\n"
+                    f"- id: photo\n  type: image\n  src: {source}\n  x: 1\n  y: 1\n  w: 4\n  h: 3\n````\n".replace("````", "```")
+                )
+                warnings = freeform_pptx.generate(self.output, self.qmd)
+                pictures = [shape for shape in Presentation(str(self.output)).slides[0].shapes if shape.shape_type == 13]
+                self.assertEqual(len(pictures), 1)
+                self.assertEqual(pictures[0].image.ext, "jpg")
+                self.assertEqual(warnings, [])
+
     def test_missing_png_escaped_image_and_unreadable_png_warn(self):
         (self.root / "images").mkdir(exist_ok=True)
         (self.root / "images" / "unreadable.png").write_bytes(b"not a PNG")
