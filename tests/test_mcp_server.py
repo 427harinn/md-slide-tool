@@ -846,7 +846,18 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertEqual(summary["status"], "incomplete")
                 self.assertEqual(summary["design_check"]["state"], "blocked")
                 self.assertEqual(summary["design_check"]["issues"][0]["code"], "missing_slide_elements")
+                self.assertIsNotNone(summary["design_warning"])
                 self.assertIsInstance(summary["warnings"], list)
+
+                # Same deck_id update: a valid fence beside a sub-heading
+                # passes, and design_warning follows the check (null).
+                fixed_body = "## Slide\n\n### 補足\n\n```slide-elements\n- {id: a, type: arrow, x: 2, y: 5, width: 4, height: 0}\n```\n"
+                fixed = server.deck_update(summary["deck_id"], fixed_body)
+                fixed_summary = json.loads(fixed[0].text)
+                self.assertEqual(fixed_summary["deck_id"], summary["deck_id"])
+                self.assertEqual(fixed_summary["status"], "success")
+                self.assertEqual(fixed_summary["design_check"]["state"], "passed")
+                self.assertIsNone(fixed_summary["design_warning"])
 
                 explicit_legacy = server.deck_render("company_blue", "Legacy", "Title", "Subtitle", "## Slide\n\nText", "legacy")
                 legacy_summary = json.loads(explicit_legacy[0].text)
@@ -888,6 +899,24 @@ class McpServerUnitTests(unittest.TestCase):
         # Code examples inside notes and sub-headings are not slides/elements.
         noted = "## S\n\n### Sub\n\nText\n\n::: {.notes}\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"x\"}\n```\n:::\n"
         self.assertEqual(check(noted)["issues"][0]["code"], "missing_slide_elements")
+        # width/height aliases follow renderer normalization (w/h win).
+        arrow_alias = "## S\n\n```slide-elements\n- {id: a, type: arrow, x: 2, y: 5, width: 4, height: 0}\n```\n"
+        self.assertEqual(check(arrow_alias)["state"], "passed")
+        line_alias = "## S\n\n```slide-elements\n- {id: l, type: line, x: 2, y: 5, width: 0, height: 3}\n```\n"
+        self.assertEqual(check(line_alias)["state"], "passed")
+        shape_alias = "## S\n\n```slide-elements\n- {id: c, type: shape, shape: round_rect, x: 1, y: 1, width: 5, height: 3}\n```\n"
+        self.assertEqual(check(shape_alias)["state"], "passed")
+        text_alias = "## S\n\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, width: 5, height: 1, text: \"Hello\"}\n```\n"
+        self.assertEqual(check(text_alias)["state"], "passed")
+        image_alias = "## S\n\n```slide-elements\n- {id: i, type: image, x: 1, y: 1, width: 5, height: 3, src: \"hero.png\"}\n```\n"
+        self.assertEqual(check(image_alias)["state"], "passed")
+        zero_alias = "## S\n\n```slide-elements\n- {id: c, type: shape, shape: round_rect, x: 1, y: 1, width: 0, height: 3}\n```\n"
+        self.assertEqual(check(zero_alias)["issues"][0]["code"], "no_effective_elements")
+        w_wins = "## S\n\n```slide-elements\n- {id: c, type: shape, shape: round_rect, x: 1, y: 1, w: 0, width: 5, h: 3}\n```\n"
+        self.assertEqual(check(w_wins)["issues"][0]["code"], "no_effective_elements")
+        # A sub-heading beside a valid fence is not a separate slide.
+        subheaded = "## S\n\n### 補足\n\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"Hello\"}\n```\n"
+        self.assertEqual(check(subheaded)["state"], "passed")
         # Explicit legacy is accepted_simple; count mismatch is not_checked.
         legacy = check("## S\n\nText\n", mode="legacy")
         self.assertEqual(legacy["state"], "accepted_simple")

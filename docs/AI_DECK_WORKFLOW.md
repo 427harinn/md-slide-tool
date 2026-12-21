@@ -23,7 +23,7 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 - 生成結果の最初のJSONテキストから qmd_path と pptx_path を取得し、返されたデッキフォルダのPPTXを使用する。
 
 ## 4. 制作側の確認
-- 生成・更新の status と design_check、warnings、design_warning を確認記録に残す。incomplete の場合は対象ページの原因を修正し、同じ deck_id で再生成する。解消できない場合は未完了として保存先・対象ページ・理由を報告する。success は制作側確認と独立監査へ進む条件であり、資料の完成判定ではない。
+- 生成・更新の status と design_check、warnings、design_warning を個別に確認し、確認記録に残す。警告キーがない場合は「返却なし」、未取得の場合は「未確認」、警告がある場合は値と処置を記録する。「警告なし」というまとめだけで warnings と design_warning 双方の確認を代替しない。incomplete の場合は対象ページの原因を修正し、同じ deck_id で再生成する。解消できない場合は未完了として保存先・対象ページ・理由を報告する。success は制作側確認と独立監査へ進む条件であり、資料の完成判定ではない。更新後は保存QMDと更新前のQMDを比較し、修正範囲外の要素や内容の欠落、簡易経路への意図しない退行がないか確認する。
 - deck_get_qmd で全ページ、実装要素、指定されたノートの保存を確認する。保存された全ページのタイトル・本文・ノートを資料全体の順序で読み直し、デザインガイドの Content and wording / Titles and notes に照合する。問題はページ番号・該当文・根拠・修正方法を記録する。
 - deck_preview の全ページを実際に確認し、デザインガイドの Final visual review に照合する。
 - missing_images が空であることを確認する。

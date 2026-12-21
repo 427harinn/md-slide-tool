@@ -844,15 +844,23 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         check = _design_check(qmd, mode, len(presentation.slides))
     summary["design_check"] = check
     summary["status"] = "success" if check["state"] in {"passed", "accepted_simple"} else "incomplete"
-    summary["design_warning"] = _design_warning(qmd, mode) or None
-    if check["state"] == "blocked":
-        summary["design_warning"] = "One or more freeform slides have no effective slide-elements composition."
-    elif check["state"] == "not_checked":
-        summary["design_warning"] = "Design check could not be completed."
+    summary["design_warning"] = _design_warning_for_check(check)
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
     return blocks
+
+
+def _design_warning_for_check(check: dict[str, Any]) -> str | None:
+    """Derive the legacy design_warning field from the design check state."""
+    state = check.get("state")
+    if state == "passed":
+        return None
+    if state == "blocked":
+        return "One or more freeform slides have no effective slide-elements composition."
+    if state == "accepted_simple":
+        return "Legacy layout is a design-light path; consider redesigning with freeform slide-elements."
+    return "Design check could not be completed."
 
 
 def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
@@ -887,14 +895,18 @@ def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
                     continue
                 if kind == "image" and not str(element.get("src", "")).strip():
                     continue
+                # Mirror the renderer's normalization: width/height are
+                # aliases only when w/h are absent (setdefault semantics).
+                width_value = element["w"] if "w" in element else element.get("width")
+                height_value = element["h"] if "h" in element else element.get("height")
                 if kind in {"line", "arrow"}:
                     if all(k in element for k in ("x1", "y1", "x2", "y2")):
                         if element.get("x1") == element.get("x2") and element.get("y1") == element.get("y2"):
                             continue
-                    elif not element.get("w") and not element.get("h"):
+                    elif not width_value and not height_value:
                         continue
                 if kind in {"shape", "text", "image", "line", "arrow"}:
-                    if kind in {"shape", "text", "image"} and (element.get("w") == 0 or element.get("h") == 0):
+                    if kind in {"shape", "text", "image"} and (width_value == 0 or height_value == 0):
                         continue
                     effective.append(element)
             if not fence_present:
@@ -1489,7 +1501,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Keep intentional simple pages explicit; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
+    """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Only explicit generation_mode='legacy' is accepted as an intentional simple path; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
     decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1523,7 +1535,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Keep intentional simple pages explicit; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Only explicit generation_mode='legacy' is accepted as an intentional simple path; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
@@ -1573,16 +1585,6 @@ def _parse_qmd(text: str) -> tuple[str, str, str]:
     if body.startswith("\n"):
         body = body[1:]
     return values.get("title", ""), values.get("subtitle", ""), body
-
-
-def _design_warning(qmd: Path, mode: str) -> str | None:
-    if mode == "legacy":
-        return "Legacy layout is a design-light path; consider redesigning with freeform slide-elements."
-    body = _parse_qmd(qmd.read_text(encoding="utf-8"))[2]
-    slides = re.split(r"(?m)^#{1,6}\s+", body)[1:]
-    if any(not re.search(r"(?m)^```slide-elements\s*$", slide) for slide in slides):
-        return "Slides without slide-elements use a design-light path; consider designing their composition with freeform slide-elements."
-    return None
 
 
 def _qmd_generation_mode(qmd_path: Path) -> str:
