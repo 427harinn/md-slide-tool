@@ -73,7 +73,7 @@ Review the template's colors, shapes, and accents as design evidence, then choos
 
 - Choose screenshot scope to match the page's purpose: show the whole composition when the overall structure matters, or crop to the relevant control when explaining an operation.
 - Keep banners and thumbnails at a size appropriate to their role; avoid enlarging them beyond the information they carry.
-- Use a concise title that identifies the topic or communicates the supported takeaway. A noun phrase is often suitable, but a short question or factual statement is valid when it serves the page's role. Avoid titles that merely sound impressive.
+- Use a short title that identifies the slide's topic, shared condition, comparison, or action. Prefer a concise noun phrase or direct action phrase when it names the content clearly. Use a short question or a single factual statement when the question itself or a supported takeaway is important to the audience. Avoid joining a setup and a conclusion in the title when the topic can be named directly. Avoid punctuation used only for rhetorical pauses; keep punctuation that clarifies a real list, condition, or contrast. Put supporting reasons, explanations, and examples in the body or notes, retaining essential conditions on screen. Read the title in one natural breath at presentation size and review titles in sequence for unnecessary repetition of sentence patterns. Preserve explicit user wording and meaningful exceptions; do not force all titles into one grammatical form.
 
 ## Images and other assets
 
@@ -113,7 +113,7 @@ After production, a reviewer other than the producer (for example, an independen
 - [ ] **Image display:** Does every image actually appear, with the intended crop and aspect ratio, and without unintended reuse of the same image?
 - [ ] **Master elements:** Are template master elements such as logos, copyright notices, and page furniture visible and not covered or hidden by added shapes?
 - [ ] **Content and wording:** Check every title, label, callout, and sentence against the source, page role, and Select and organize information section. Flag a specific removable item, unsupported claim, missing condition, unclear hierarchy of information, inconsistent parallel wording, or unnecessary rhetorical phrasing. Review both the page and neighboring pages; do not flag intentional repetition that serves orientation or recap.
-- [ ] **Titles and notes:** Check titles against Screenshots and titles and notes against Presenter notes. Verify the specified notes scope and that spoken context adds value without unnecessary recitation or forced transitions.
+- [ ] **Titles and notes:** Check titles against Screenshots and titles and notes against Presenter notes. Verify the specified notes scope and that spoken context adds value without unnecessary recitation or forced transitions. Check titles together in presentation order; flag repeated rhetorical setups, avoidably long titles, and title/body duplication with a specific page and a shorter meaning-preserving alternative.
 
 For each failed item, report the slide number, element, evidence and applicable material or rule, actual state, and correction. If a problem is found, update the same `deck_id` and have the reviewer inspect every page again against the same checklist. An unexplained material departure fails review. Follow the workflow for repair and completion.
 
