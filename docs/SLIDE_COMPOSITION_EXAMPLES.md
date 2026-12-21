@@ -23,6 +23,8 @@ Optional QMD implementation reference, not design rules. These examples illustra
   font_size: 20
 ```
 
+If the selected layout already displays the presentation title, use that title as the sole visible title. Use the remaining space for a distinct subtitle, audience, or introductory visual only as needed. If a dedicated cover layout is available and selected, use its title and subtitle roles without duplicating them in added text elements.
+
 ### Parallel items: illustration and name in one group
 
 ```slide-elements
@@ -60,6 +62,8 @@ Optional QMD implementation reference, not design rules. These examples illustra
   text: "[illustration]\nReview"
   font_size: 24
 ```
+
+When a group has a heading and supporting detail with different roles, consider using a frame and separate text elements. Set the heading and detail's size, weight, color and alignment independently, and size the frame to the combined content. Keep the result visually grouped; do not split text merely to increase the element count.
 
 ### Process flow with arrows
 
