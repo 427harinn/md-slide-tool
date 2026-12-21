@@ -668,24 +668,49 @@ def _write_qmd(path: Path, title: str, subtitle: str, body: str, generation_mode
     path.write_text(front + body.rstrip() + "\n", encoding="utf-8", newline="\n")
 
 
-def _normalize_qmd_input(text: str, title: str, subtitle: str) -> tuple[str, str, str]:
-    """Accept either a QMD body or complete QMD; retain supported deck metadata."""
-    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
-        return title, subtitle, text
-    end = text.index("\n---\n", 4)
-    front = text[4:end]
-    try:
-        import yaml
-        values = yaml.safe_load(front) or {}
-    except Exception as exc:
-        raise DeckError(f"Invalid QMD front matter: {exc}") from exc
-    if not isinstance(values, dict):
-        raise DeckError("QMD front matter must be a mapping")
-    # Title and subtitle are the only front-matter fields persisted by deck metadata
-    # and _write_qmd. Rendering format is generated canonically from generation_mode.
-    title = title or str(values.get("title", ""))
-    subtitle = subtitle or str(values.get("subtitle", ""))
-    return title, subtitle, text[end + 5:]
+_FRONT_MATTER_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+_REPEATED_FRONT_MATTER_RE = re.compile(r"\A(?:[ \t]*\r?\n)*---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+
+
+def _normalize_qmd_input(text: str, title: str | None, subtitle: str | None) -> tuple[str | None, str | None, str]:
+    """Accept either a QMD body or complete QMD; retain supported deck metadata.
+
+    Explicit title/subtitle arguments win. Otherwise the submitted front
+    matter supplies them; a returned None means "not specified" so callers
+    can fall back to existing deck metadata instead of silently dropping a
+    title edited inside complete QMD. Repeated front matter (an already
+    doubled file) is stripped too. Title and subtitle are the only
+    front-matter fields persisted by deck metadata and _write_qmd; the
+    rendering format is regenerated canonically from generation_mode.
+    """
+    import yaml
+
+    stripped = False
+    while True:
+        # After the first block, tolerate the blank line _write_qmd puts
+        # between front matter and body so an already-doubled file (whose
+        # second block follows that blank line) is recovered too.
+        pattern = _FRONT_MATTER_RE if not stripped else _REPEATED_FRONT_MATTER_RE
+        match = pattern.match(text)
+        if not match:
+            break
+        stripped = True
+        try:
+            values = yaml.safe_load(match.group(1)) or {}
+        except Exception as exc:
+            raise DeckError(f"Invalid QMD front matter: {exc}") from exc
+        if not isinstance(values, dict):
+            raise DeckError("QMD front matter must be a mapping")
+        if title is None and "title" in values:
+            title = str(values["title"] or "")
+        elif not title and values.get("title"):
+            title = str(values["title"])
+        if subtitle is None and "subtitle" in values:
+            subtitle = str(values["subtitle"] or "")
+        elif not subtitle and values.get("subtitle"):
+            subtitle = str(values["subtitle"])
+        text = text[match.end():]
+    return title, subtitle, text
 
 
 def _remaining_timeout(default: int) -> float:
@@ -881,7 +906,7 @@ def _design_warning_for_check(check: dict[str, Any]) -> str | None:
     if state == "passed":
         return None
     if state == "blocked":
-        return "One or more freeform slides have no effective slide-elements composition."
+        return "One or more freeform slides did not pass the design check; see design_check issues."
     if state == "accepted_simple":
         return "Legacy layout is a design-light path; consider redesigning with freeform slide-elements."
     return "Design check could not be completed."
@@ -910,7 +935,11 @@ def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
             _extract_notes(slide)
             fence_present = any(line.strip().startswith("```slide-elements") for line in slide["lines"])
             _remaining, elements = _extract_elements(slide["lines"], number)
-            has_body = any(line.strip() and not line.lstrip().startswith(("#", ">", ":::", "```", "~~~")) for line in _remaining)
+            # Headings, notes (already extracted), and block-directive or
+            # fence markers are not substantive body text; everything else
+            # left beside the elements is drawn as plain body text and
+            # would overlap the designed composition.
+            has_body = any(line.strip() and not line.lstrip().startswith(("#", ":::", "```", "~~~")) for line in _remaining)
             effective = []
             for element in elements:
                 if not isinstance(element, dict):
@@ -1548,6 +1577,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
     """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Only explicit generation_mode='legacy' is accepted as an intentional simple path; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
     title, subtitle, qmd_body = _normalize_qmd_input(qmd_body, title, subtitle)
+    title, subtitle = title or "", subtitle or ""
     decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1593,11 +1623,11 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         deck_dir, metadata, qmd = _read_deck(deck_id)
         decoded_images = _decode_image_payloads(images)
         old_title, old_subtitle, old_body = _parse_qmd(qmd.read_text(encoding="utf-8"))
-        normalized_title, normalized_subtitle, qmd_body = _normalize_qmd_input(qmd_body, title if title is not None else old_title, subtitle if subtitle is not None else old_subtitle)
+        normalized_title, normalized_subtitle, qmd_body = _normalize_qmd_input(qmd_body, title, subtitle)
         current_mode = _qmd_generation_mode(qmd)
         new_mode = generation_mode or current_mode
-        new_title = normalized_title
-        new_subtitle = normalized_subtitle
+        new_title = normalized_title if normalized_title is not None else old_title
+        new_subtitle = normalized_subtitle if normalized_subtitle is not None else old_subtitle
         if new_mode == "freeform":
             scripts_path = str(ROOT / "scripts")
             if scripts_path not in sys.path:
