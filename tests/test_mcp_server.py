@@ -31,6 +31,100 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_complete_qmd_input_keeps_metadata_and_removes_front_matter(self):
+        title, subtitle, body = server._normalize_qmd_input(
+            '---\ntitle: "Imported title"\nsubtitle: Preserved\nformat:\n  pptx:\n    slide-level: 2\n---\n\n## Page\nText\n', "", ""
+        )
+        self.assertEqual((title, subtitle, body), ("Imported title", "Preserved", "\n## Page\nText\n"))
+
+    def test_design_check_blocks_body_next_to_elements_but_allows_elements_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            qmd = Path(temporary) / "deck.qmd"
+            fence = "```slide-elements\n- id: t\n  type: text\n  text: Title\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n"
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n\n## Cover\n\nNarrative line\n\n" + fence, encoding="utf-8")
+            check = server._design_check(qmd, "freeform", 1)
+            self.assertEqual(check["state"], "blocked")
+            self.assertEqual(check["issues"][0]["code"], "body_with_slide_elements")
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n\n## Cover\n\n" + fence, encoding="utf-8")
+            self.assertEqual(server._design_check(qmd, "freeform", 1)["state"], "passed")
+            self.assertEqual(server._design_check(qmd, "legacy", 1)["state"], "accepted_simple")
+
+    def test_normalize_qmd_input_precedence_crlf_and_doubled_front_matter(self):
+        # Explicit arguments win over front matter; unspecified (None)
+        # arguments take the front-matter values so a title edited inside
+        # complete QMD is not silently dropped on deck_update.
+        complete = '---\r\ntitle: "From front matter"\r\nsubtitle: Sub\r\n---\r\n\r\n## Page\r\n'
+        self.assertEqual(
+            server._normalize_qmd_input(complete, None, None),
+            ("From front matter", "Sub", "\r\n## Page\r\n"),
+        )
+        self.assertEqual(server._normalize_qmd_input(complete, "Explicit", None)[0], "Explicit")
+        # Body-only input is untouched and unspecified metadata stays None.
+        self.assertEqual(server._normalize_qmd_input("## Page\nText\n", None, None), (None, None, "## Page\nText\n"))
+        # An already-doubled file is stripped back to a single body.
+        doubled = '---\ntitle: "T"\n---\n\n---\ntitle: "T"\n---\n\n## Page\n'
+        self.assertEqual(server._normalize_qmd_input(doubled, None, None), ("T", None, "\n## Page\n"))
+
+    def test_body_with_elements_incomplete_then_same_deck_update_success(self):
+        fence = "```slide-elements\n- {id: t, type: text, text: Title, x: 1, y: 1, w: 5, h: 1}\n```\n"
+        body_with_text = "## Cover\n\nNarrative line\n\n" + fence
+        fixed_body = "## Cover\n\n" + fence
+
+        def render_summary(deck_id):
+            deck_dir, _metadata, qmd = server._read_deck(deck_id)
+            template = Path(__file__).parents[1] / "mcp" / "templates" / "company_blue" / "template.pptx"
+            import shutil
+            shutil.copy2(template, qmd.with_suffix(".pptx"))
+            body = server._parse_qmd(qmd.read_text(encoding="utf-8"))[2]
+            wanted = max(1, len(re.findall(r"(?m)^##\s+", body)))
+            presentation = Presentation(str(qmd.with_suffix(".pptx")))
+            while len(presentation.slides) > wanted:
+                slide_id = presentation.slides[-1].slide_id
+                for index, slide in enumerate(presentation.slides):
+                    if slide.slide_id == slide_id:
+                        r_id = presentation.slides._sldIdLst[index].rId
+                        presentation.part.drop_rel(r_id)
+                        del presentation.slides._sldIdLst[index]
+                        break
+            presentation.save(str(qmd.with_suffix(".pptx")))
+            preview = deck_dir / "slide-0001.png"
+            preview.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="))
+            with patch.object(server, "_powerpoint_export", return_value=[preview]):
+                return server._render_deck(deck_id)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_run_render", side_effect=render_summary):
+                # Complete QMD (front matter included) is accepted on
+                # deck_render without doubling the front matter, and the
+                # narrative line beside the elements blocks as incomplete.
+                complete = '---\ntitle: "Overlap"\nsubtitle: "S"\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\nformat:\n  pptx:\n    slide-level: 2\n---\n\n' + body_with_text
+                created = server.deck_render("company_blue", "Overlap", "Overlap", "S", complete)
+                summary = json.loads(created[0].text)
+                self.assertEqual(summary["status"], "incomplete")
+                self.assertEqual(summary["design_check"]["issues"][0]["code"], "body_with_slide_elements")
+                self.assertIsNotNone(summary["design_warning"])
+                deck_dir = next(root.glob("mcp-Overlap--*"))
+                qmd = deck_dir / "deck.qmd"
+                saved = qmd.read_text(encoding="utf-8")
+                self.assertEqual(saved.count("md-slide-tool-format:"), 1)
+                # The body is preserved in the saved draft for correction.
+                self.assertIn("Narrative line", saved)
+
+                # Fixing the same deck_id with complete QMD whose front
+                # matter renames the deck succeeds and keeps one front
+                # matter block with the new title.
+                fixed_complete = '---\ntitle: "Renamed"\nsubtitle: "S2"\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\nformat:\n  pptx:\n    slide-level: 2\n---\n\n' + fixed_body
+                fixed = server.deck_update(summary["deck_id"], fixed_complete)
+                fixed_summary = json.loads(fixed[0].text)
+                self.assertEqual(fixed_summary["deck_id"], summary["deck_id"])
+                self.assertEqual(fixed_summary["status"], "success")
+                self.assertEqual(fixed_summary["design_check"]["state"], "passed")
+                self.assertIsNone(fixed_summary["design_warning"])
+                saved = qmd.read_text(encoding="utf-8")
+                self.assertEqual(saved.count("md-slide-tool-format:"), 1)
+                self.assertEqual(server._parse_qmd(saved)[:2], ("Renamed", "S2"))
+
     def test_run_capture_decodes_utf8_stderr(self):
         result = server._run_capture([
             sys.executable, "-c", "import sys; sys.stderr.buffer.write('日本語エラー'.encode('utf-8'))"
