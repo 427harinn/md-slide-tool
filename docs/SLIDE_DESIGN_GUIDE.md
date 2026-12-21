@@ -28,10 +28,10 @@ Preserve the explicitly decided structure, wording, composition or notes. Decide
 Before writing QMD, decide:
 
 1. Purpose, audience, and overall flow.
-2. Each page's role and the information needed to fulfill it.
+2. Each page's role, main point, relevant source facts, and what the audience needs to understand, decide, or do.
 3. Composition, main element, grouping, text hierarchy, alignment, and what placement communicates.
-4. Materials, wording, assets, region sizes, and whitespace that support that composition.
-5. Presenter notes and transitions.
+4. Materials, required on-slide wording, assets, region sizes, and whitespace that support that composition.
+5. Presenter notes and transitions; review the wording and remove unnecessary content before writing QMD.
 
 Record the design and selected materials before authoring QMD. Refine these decisions together when needed; do not decide the design ad hoc while arranging elements.
 
@@ -45,13 +45,13 @@ Personal preferences are inputs to the current request, not global design defaul
 
 ## Select and organize information
 
-- Select information for the presentation; do not treat the source as text that only needs shortening.
-- Decide what the audience should understand on each page. Group and classify information at a useful level of detail.
-- Decide what to show to explain the point before deciding what to write on the slide.
-- For a progress report, lead with the current state and remaining work. Include history only when it helps explain a decision or outcome.
-- Keep supporting detail in presenter notes when it is needed for the talk but would overload the slide.
-- Put shared conditions in the title when that makes them apply clearly to the whole page. Do not repeat them in every body item.
-- Do not add a supplemental sentence, summary, or catchphrase to every page. Add one only when it serves that page's role.
+- Select information for the audience and purpose; organize and group it at a useful level of detail. For a progress report, lead with the current state and remaining work. Include history only when it helps explain a decision or outcome.
+- Decide what to show before deciding what to write. Give each page a main point and give that point enough detail; do not give peripheral topics equal weight or invent items to fill a layout.
+- Test each title, label, sentence, and callout: what does it add to the audience's understanding, decision, or action? If nothing is lost by removing it, remove it. Do not repeat information already clear from the same or nearby slides or visuals. Repetition is valid for orientation, necessary context, or a purposeful recap.
+- Preserve the meaning, facts, figures, conditions, uncertainty, and strength of source claims. Do not invent causes, conclusions, motivations, lessons, or evidence. When the request leaves content open, use relevant verified information or identify illustrative examples and assumptions as such.
+- Use concrete, consistent terms and natural wording for the audience. Avoid decorative slogans, vague abstractions, unsupported metaphors, and rhetorical contrasts or denials that add no meaning. Keep distinctions and contrasts when they convey real information.
+- Use the title for shared conditions or a concise topic; do not restate it in headings or body text. Keep information needed to interpret numbers, make a decision, or act on screen. Move useful background and explanation to notes when appropriate; omit unrelated production context.
+- Prefer concise phrases and parallel wording for items with the same role. Use full sentences, questions, exact prompts, qualifications, or longer explanations when needed. Follow user-specified wording and style.
 
 ## Whitespace
 
@@ -73,7 +73,7 @@ Review the template's colors, shapes, and accents as design evidence, then choos
 
 - Choose screenshot scope to match the page's purpose: show the whole composition when the overall structure matters, or crop to the relevant control when explaining an operation.
 - Keep banners and thumbnails at a size appropriate to their role; avoid enlarging them beyond the information they carry.
-- Use a short noun phrase that names the topic as the title.
+- Use a concise title that identifies the topic or communicates the supported takeaway. A noun phrase is often suitable, but a short question or factual statement is valid when it serves the page's role. Avoid titles that merely sound impressive.
 
 ## Images and other assets
 
@@ -85,9 +85,7 @@ Review the template's colors, shapes, and accents as design evidence, then choos
 
 ## Presenter notes
 
-The user can specify notes for every page, no notes, selected pages only, or another scope. If no scope is specified, the default is to write notes for every page. When notes are requested, connect each page to the pages before and after it, and retain necessary information that is not shown on screen.
-
-Put detailed reasons, sources, and calculation conditions in presenter notes when they are needed for the talk, rather than adding them to every slide.
+The user can specify notes for every page, no notes, selected pages only, or another scope. If no scope is specified, the default is to write notes for every page. When notes are requested, write speakable sentences in a style appropriate to the presenter and audience. Explain what the on-slide material means, with relevant examples, reasoning, conditions, evidence or demo cues. A brief restatement can orient the speaker; do not merely read every slide item aloud. Connect pages where the relationship needs explanation, not by adding a standard closing or transition to every page. Do not invent the presenter's experience, feelings or recommendations. Keep essential conditions on screen when the audience needs them there.
 
 ## Objective automated checks
 
@@ -114,8 +112,8 @@ After production, a reviewer other than the producer (for example, an independen
 - [ ] **Overflow and bounds:** Does any text overflow its box, break unnaturally mid-word, shrink unintentionally, or extend beyond the slide or its card?
 - [ ] **Image display:** Does every image actually appear, with the intended crop and aspect ratio, and without unintended reuse of the same image?
 - [ ] **Master elements:** Are template master elements such as logos, copyright notices, and page furniture visible and not covered or hidden by added shapes?
-- [ ] **Repeated supplementary text:** Are supplementary lines, summaries, or catchphrases repeated on every page without adding information?
-- [ ] **Titles and notes:** Is each title a short phrase naming the topic, and do presenter notes (when required) connect each page to the previous and next pages?
+- [] **Content and wording:** Check every title, label, callout, and sentence against the source, page role, and Select and organize information section. Flag a specific removable item, unsupported claim, missing condition, unclear hierarchy of information, inconsistent parallel wording, or unnecessary rhetorical phrasing. Review both the page and neighboring pages; do not flag intentional repetition that serves orientation or recap.
+- [] **Titles and notes:** Check titles against Screenshots and titles and notes against Presenter notes. Verify the specified notes scope and that spoken context adds value without unnecessary recitation or forced transitions.
 
 For each failed item, report the slide number, element, evidence and applicable material or rule, actual state, and correction. If a problem is found, update the same `deck_id` and have the reviewer inspect every page again against the same checklist. An unexplained material departure fails review. Follow the workflow for repair and completion.
 

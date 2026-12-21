@@ -9,6 +9,7 @@
 
 ## 2. 設計
 SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、全体の流れ、各ページの設計、使用材料一覧をQMDを書く前に決める。材料一覧は監査者が参照できる形で保持する。保存形式は指定しない。
+各ページで何を伝えるか、画面に残す情報とノートで補足する情報を決め、QMD を書く前にデザインガイドの Select and organize information / Presenter notes に照合して文面を精査する。不要な文は言い換えず削除し、重要な条件・利用者の確定文言は維持する。
 
 ## 3. QMDと生成
 - 新規資料は全ページの内容を含むQMDを deck_render に渡す。既定は generation_mode='freeform' と slide-elements。明示された legacy は利用可能。空の器だけを作らない。
@@ -20,7 +21,7 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 - 生成結果の最初のJSONテキストから qmd_path と pptx_path を取得し、返されたデッキフォルダのPPTXを使用する。
 
 ## 4. 制作側の確認
-- deck_get_qmd で全ページ、実装要素、指定されたノートの保存を確認する。
+- deck_get_qmd で全ページ、実装要素、指定されたノートの保存を確認する。保存された全ページのタイトル・本文・ノートを資料全体の順序で読み直し、デザインガイドの Content and wording / Titles and notes に照合する。問題はページ番号・該当文・根拠・修正方法を記録する。
 - deck_preview の全ページを実際に確認し、デザインガイドの Final visual review に照合する。
 - missing_images が空であることを確認する。
 - presenter_notes.slides が指定範囲と一致することを確認する。全ページが対象なら presenter_notes.complete が true で slides_with_notes と slide_count が一致することも確認する。

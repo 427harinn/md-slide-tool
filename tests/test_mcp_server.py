@@ -48,15 +48,16 @@ class McpServerUnitTests(unittest.TestCase):
         result = server.get_creation_guide()
         for path_key, content_key in (("path", "content"), ("workflow_path", "workflow")):
             self.assertEqual(result[content_key], (server.ROOT / result[path_key]).read_text(encoding="utf-8"))
-        for phrase in ("Priority of instructions", "Decision sequence", "Template materials", "Final visual review", "Do not delegate an available material choice to renderer defaults", "Add only a missing role", "A departure is permitted only for a named purpose", "the reviewer must independently retrieve"):
+        for phrase in ("Priority of instructions", "Decision sequence", "Each page's role, main point, relevant source facts", "Select information for the audience and purpose", "Repetition is valid for orientation", "A short question or factual statement is valid", "write speakable sentences", "Content and wording", "Titles and notes", "Do not delegate an available material choice to renderer defaults", "Add only a missing role", "A departure is permitted only for a named purpose", "the reviewer must independently retrieve"):
             self.assertIn(phrase, result["content"])
-        for phrase in ("get_creation_guide → templates_list → template_info", "deck_get_qmd", "deck_preview", "presenter_notes.complete", "missing_images", "deck_id"):
+        for phrase in ("get_creation_guide → templates_list → template_info", "各ページで何を伝えるか", "不要な文は言い換えず削除", "タイトル・本文・ノートを資料全体の順序で読み直し", "deck_get_qmd", "deck_preview", "presenter_notes.complete", "missing_images", "deck_id"):
             self.assertIn(phrase, result["workflow"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
-        self.assertIn("get_creation_guide", server.MCP_INSTRUCTIONS)
+        self.assertEqual(server.MCP_INSTRUCTIONS, "For slide creation or revision, start with get_creation_guide. Follow the returned workflow and design guide through design, QMD generation, and independent review. Review content and presenter-note wording before writing QMD and again during verification.")
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         for tool in (server.deck_render, server.deck_update):
+            self.assertIn("Complete the content and wording review in the guide before submitting QMD.", tool.__doc__)
             for required in ("get_creation_guide", "filename, content_base64", "missing_images", "qmd_path", "pptx_path"):
                 self.assertIn(required, tool.__doc__)
         self.assertIn("same deck_id", server.deck_update.__doc__)
