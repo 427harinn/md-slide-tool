@@ -641,7 +641,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "unit": "cm", "origin": "top-left", "order": "array order is back to front",
             "line_endpoints": "line/arrow accept x1,y1,x2,y2 or x,y,w,h; signed w/h are endpoint deltas",
             "line_width": "width_pt or line_width must be a positive finite point value",
-            "text_newlines": "In double-quoted YAML text, write line breaks as \\n (for example text: \"Heading\\nBody\"); a backslash followed by other characters is invalid YAML.",
+            "text_newlines": "In double-quoted YAML text, write line breaks as \\n (for example text: \"Heading\\nBody\"). Valid YAML escapes such as \\\\ (backslash), \\\" (quote), and \\t (tab) may also be used; undefined escape sequences are invalid YAML.",
             "style_tokens": ["accent", "surface", "outline", "text", "muted", "white"],
             "image_directory": "images/ (PNG)",
         },
@@ -784,6 +784,7 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
             process = subprocess.Popen(
                 [sys.executable, os.fspath(helper), os.fspath(pptx_path), os.fspath(image_dir), os.fspath(pid_file)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             )
             _attach_windows_job(process)
             try:
@@ -1380,23 +1381,27 @@ def _mark_render_failed(deck_dir: Path, metadata: dict[str, Any]) -> None:
         pass
 
 
+def _failed_render_response(details: dict[str, Any], generation_mode: str) -> list[TextContent]:
+    details.update({
+        "warnings": [],
+        "design_warning": "Design check could not be completed.",
+        "design_check": {
+            "state": "not_checked",
+            "generation_mode": generation_mode,
+            "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}],
+            "next_action": "retry",
+        },
+    })
+    return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
+
+
 def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
     deck_dir, metadata, qmd = _read_deck(deck_id)
     def failed_response(details: dict[str, Any]) -> list[TextContent]:
-        details.update({
-            "warnings": [],
-            "design_warning": "Design check could not be completed.",
-            "design_check": {
-                "state": "not_checked",
-                "generation_mode": _qmd_generation_mode(qmd),
-                "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}],
-                "next_action": "retry",
-            },
-        })
-        return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
+        return _failed_render_response(details, _qmd_generation_mode(qmd))
 
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
-        return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
+        return failed_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"})
     _render_context.deadline = time.monotonic() + RENDER_TIMEOUT_SECONDS
     try:
         try:
@@ -1553,7 +1558,12 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
     """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Only explicit generation_mode='legacy' is accepted as an intentional simple path; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
-        return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
+        try:
+            _deck_dir, _metadata, qmd = _read_deck(deck_id)
+            lock_mode = _qmd_generation_mode(qmd)
+        except Exception:
+            lock_mode = generation_mode if generation_mode in {"freeform", "legacy"} else "legacy"
+        return _failed_render_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, lock_mode)
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
         decoded_images = _decode_image_payloads(images)
