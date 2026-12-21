@@ -837,11 +837,78 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         "missing_images": _missing_images(qmd),
         "images": [p.name for p in images],
     }
-    summary["design_warning"] = _design_warning(qmd, _qmd_generation_mode(qmd)) or None
+    mode = _qmd_generation_mode(qmd)
+    if metadata.get("render_failed"):
+        check = {"state": "not_checked", "generation_mode": mode, "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}], "next_action": "retry"}
+    else:
+        check = _design_check(qmd, mode, len(presentation.slides))
+    summary["design_check"] = check
+    summary["status"] = "success" if check["state"] in {"passed", "accepted_simple"} else "incomplete"
+    summary["design_warning"] = _design_warning(qmd, mode) or None
+    if check["state"] == "blocked":
+        summary["design_warning"] = "One or more freeform slides have no effective slide-elements composition."
+    elif check["state"] == "not_checked":
+        summary["design_warning"] = "Design check could not be completed."
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
     return blocks
+
+
+def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
+    if mode == "legacy":
+        return {"state": "accepted_simple", "generation_mode": "legacy", "issues": [], "next_action": "review"}
+    try:
+        scripts_path = str(ROOT / "scripts")
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        from freeform_pptx import _extract_elements, _extract_notes, _front_matter, _split_slides
+
+        metadata, body = _front_matter(qmd.read_text(encoding="utf-8"))
+        fmt = metadata.get("format")
+        pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
+        slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
+        if not isinstance(slide_level, int) or not 1 <= slide_level <= 6:
+            slide_level = 2
+        slides = _split_slides(body, slide_level)
+        if len(slides) != rendered_count:
+            raise ValueError("rendered slide count does not match parsed QMD")
+        issues = []
+        for number, slide in enumerate(slides, 1):
+            _extract_notes(slide)
+            fence_present = any(line.strip().startswith("```slide-elements") for line in slide["lines"])
+            _remaining, elements = _extract_elements(slide["lines"], number)
+            effective = []
+            for element in elements:
+                if not isinstance(element, dict):
+                    continue
+                kind = element.get("type")
+                if kind == "text" and not str(element.get("text", "")).strip():
+                    continue
+                if kind == "image" and not str(element.get("src", "")).strip():
+                    continue
+                if kind in {"line", "arrow"}:
+                    if all(k in element for k in ("x1", "y1", "x2", "y2")):
+                        if element.get("x1") == element.get("x2") and element.get("y1") == element.get("y2"):
+                            continue
+                    elif not element.get("w") and not element.get("h"):
+                        continue
+                if kind in {"shape", "text", "image", "line", "arrow"}:
+                    if kind in {"shape", "text", "image"} and (element.get("w") == 0 or element.get("h") == 0):
+                        continue
+                    effective.append(element)
+            if not fence_present:
+                code = "missing_slide_elements"
+            elif not elements:
+                code = "empty_slide_elements"
+            elif not effective:
+                code = "no_effective_elements"
+            else:
+                continue
+            issues.append({"code": code, "slide_number": number, "slide_id": slide.get("slide_id"), "title": slide.get("title", ""), "blocking": True})
+        return {"state": "blocked" if issues else "passed", "generation_mode": "freeform", "issues": issues, "next_action": "revise_with_deck_update" if issues else "review"}
+    except Exception:
+        return {"state": "not_checked", "generation_mode": "freeform", "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}], "next_action": "retry"}
 
 
 def _missing_images(qmd: Path) -> list[dict[str, Any]]:
@@ -1290,24 +1357,36 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
     return blocks
 
 
+def _mark_render_failed(deck_dir: Path, metadata: dict[str, Any]) -> None:
+    metadata["render_failed"] = True
+    try:
+        (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
     deck_dir, metadata, qmd = _read_deck(deck_id)
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
-        return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
+        return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     _render_context.deadline = time.monotonic() + RENDER_TIMEOUT_SECONDS
     try:
         try:
             output, _ = _render_in_container(qmd)
+            metadata.pop("render_failed", None)
             metadata["last_warnings"] = WARNING_RE.findall(output)
             metadata["updated_at"] = _now()
             (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return _render_deck(deck_id)
         except TimeoutError as exc:
-            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": str(exc)}, ensure_ascii=False))]
+            _mark_render_failed(deck_dir, metadata)
+            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": str(exc)}, ensure_ascii=False))]
         except StageError as exc:
-            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "stage": exc.stage, "exit_code": exc.exit_code, "error": str(exc), "stderr_tail": exc.stderr_tail}, ensure_ascii=False))]
+            _mark_render_failed(deck_dir, metadata)
+            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "stage": exc.stage, "exit_code": exc.exit_code, "error": str(exc), "stderr_tail": exc.stderr_tail}, ensure_ascii=False))]
         except Exception as exc:
-            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "stage": "powerpoint_export", "exit_code": None, "error": str(exc), "stderr_tail": ""}, ensure_ascii=False))]
+            _mark_render_failed(deck_dir, metadata)
+            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "stage": "powerpoint_export", "exit_code": None, "error": str(exc), "stderr_tail": ""}, ensure_ascii=False))]
     finally:
         del _render_context.deadline
         _render_lock.release()
@@ -1410,7 +1489,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. The result reports warnings and design_warning separately. A successful render is not a completed deck. Follow the confirmation record and independent review steps in get_creation_guide for the final revision."""
+    """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Keep intentional simple pages explicit; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
     decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1444,9 +1523,9 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. The result reports warnings and design_warning separately. A successful render is not a completed deck. Follow the confirmation record and independent review steps in get_creation_guide for the final revision."""
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Keep intentional simple pages explicit; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
-        return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
+        return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
         decoded_images = _decode_image_payloads(images)
@@ -1541,7 +1620,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
-    """Return every slide preview and presenter notes coverage for the verification steps in get_creation_guide."""
+    """Return every slide preview and presenter notes coverage for the verification steps in get_creation_guide. Preview does not independently certify completion or clear an incomplete design check."""
     return _render_deck(deck_id)
 
 

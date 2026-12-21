@@ -58,11 +58,12 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         for tool in (server.deck_render, server.deck_update):
             self.assertIn("Complete the content and wording review in the guide before submitting QMD.", tool.__doc__)
-            self.assertIn("successful render is not a completed deck", tool.__doc__)
+            self.assertIn("A success means rendering and the design-path check passed, not that the deck is complete", tool.__doc__)
             for required in ("get_creation_guide", "filename, content_base64", "missing_images", "qmd_path", "pptx_path", "confirmation record", "warnings and design_warning separately"):
                 self.assertIn(required, tool.__doc__)
         self.assertIn("same deck_id", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
+        self.assertIn("Preview does not independently certify completion or clear an incomplete design check.", server.deck_preview.__doc__)
         self.assertIn("returned `src`", server.deck_upload_image.__doc__)
         for tool_name in ("deck_render", "deck_update"):
             schema = server.mcp._tool_manager.get_tool(tool_name).parameters
@@ -815,7 +816,23 @@ class McpServerUnitTests(unittest.TestCase):
                 template = Path(__file__).parents[1] / "mcp" / "templates" / "company_blue" / "template.pptx"
                 import shutil
                 shutil.copy2(template, qmd.with_suffix(".pptx"))
-                with patch.object(server, "_powerpoint_export", return_value=[]):
+                # Trim the copied template to the QMD slide count so the
+                # design check can reconcile parsed and rendered slides.
+                body = server._parse_qmd(qmd.read_text(encoding="utf-8"))[2]
+                wanted = max(1, len(re.findall(r"(?m)^##\s+", body)))
+                presentation = Presentation(str(qmd.with_suffix(".pptx")))
+                while len(presentation.slides) > wanted:
+                    slide_id = presentation.slides[-1].slide_id
+                    for index, slide in enumerate(presentation.slides):
+                        if slide.slide_id == slide_id:
+                            r_id = presentation.slides._sldIdLst[index].rId
+                            presentation.part.drop_rel(r_id)
+                            del presentation.slides._sldIdLst[index]
+                            break
+                presentation.save(str(qmd.with_suffix(".pptx")))
+                preview = deck_dir / "slide-0001.png"
+                preview.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="))
+                with patch.object(server, "_powerpoint_export", return_value=[preview]):
                     return server._render_deck(deck_id)
             with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_run_render", side_effect=render_summary):
                 response = server.deck_render("company_blue", "Default", "Title", "Subtitle", "## Slide\n\n- one\n- two\n")
@@ -826,15 +843,73 @@ class McpServerUnitTests(unittest.TestCase):
                 qmd = deck_dir / "deck.qmd"
                 self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
                 self.assertIn("design_warning", summary)
+                self.assertEqual(summary["status"], "incomplete")
+                self.assertEqual(summary["design_check"]["state"], "blocked")
+                self.assertEqual(summary["design_check"]["issues"][0]["code"], "missing_slide_elements")
+                self.assertIsInstance(summary["warnings"], list)
 
                 explicit_legacy = server.deck_render("company_blue", "Legacy", "Title", "Subtitle", "## Slide\n\nText", "legacy")
-                self.assertIn("design_warning", json.loads(explicit_legacy[0].text))
+                legacy_summary = json.loads(explicit_legacy[0].text)
+                self.assertIn("design_warning", legacy_summary)
+                self.assertIsNotNone(legacy_summary["design_warning"])
+                self.assertEqual(legacy_summary["status"], "success")
+                self.assertEqual(legacy_summary["design_check"]["state"], "accepted_simple")
 
                 clean_body = "## Slide\n\n```slide-elements\n[]\n```\n"
                 clean = server.deck_render("company_blue", "Clean", "Title", "Subtitle", clean_body)
                 clean_summary = json.loads(clean[0].text)
                 self.assertEqual(clean_summary["warnings"], [])
-                self.assertIsNone(clean_summary["design_warning"])
+                self.assertEqual(clean_summary["status"], "incomplete")
+                self.assertEqual(clean_summary["design_check"]["issues"][0]["code"], "empty_slide_elements")
+
+    def test_design_check_contract(self):
+        front = "---\ntitle: \"T\"\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\nformat:\n  pptx:\n    slide-level: 2\n---\n\n"
+        def check(body, rendered=1, mode="freeform"):
+            with tempfile.TemporaryDirectory() as directory:
+                qmd = Path(directory) / "deck.qmd"
+                qmd.write_text(front + body, encoding="utf-8")
+                return server._design_check(qmd, mode, rendered)
+        # All pages missing elements: every page reported in order.
+        result = check("## One {slide-id=\"slide-a\"}\n\nText\n\n## Two {slide-id=\"slide-b\"}\n\nText\n", rendered=2)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual([i["slide_number"] for i in result["issues"]], [1, 2])
+        self.assertEqual([i["slide_id"] for i in result["issues"]], ["slide-a", "slide-b"])
+        self.assertTrue(all(i["code"] == "missing_slide_elements" and i["blocking"] for i in result["issues"]))
+        self.assertEqual(result["next_action"], "revise_with_deck_update")
+        # Empty fence and non-effective elements do not pass.
+        self.assertEqual(check("## S\n\n```slide-elements\n[]\n```\n")["issues"][0]["code"], "empty_slide_elements")
+        blank = "## S\n\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"  \"}\n```\n"
+        self.assertEqual(check(blank)["issues"][0]["code"], "no_effective_elements")
+        # A single effective element passes; an empty shape still draws.
+        single = "## S\n\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"Hello\"}\n```\n"
+        self.assertEqual(check(single)["state"], "passed")
+        shape = "## S\n\n```slide-elements\n- {id: c, type: shape, shape: round_rect, x: 1, y: 1, w: 5, h: 3}\n```\n"
+        self.assertEqual(check(shape)["state"], "passed")
+        # Code examples inside notes and sub-headings are not slides/elements.
+        noted = "## S\n\n### Sub\n\nText\n\n::: {.notes}\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"x\"}\n```\n:::\n"
+        self.assertEqual(check(noted)["issues"][0]["code"], "missing_slide_elements")
+        # Explicit legacy is accepted_simple; count mismatch is not_checked.
+        legacy = check("## S\n\nText\n", mode="legacy")
+        self.assertEqual(legacy["state"], "accepted_simple")
+        mismatch = check(single, rendered=2)
+        self.assertEqual(mismatch["state"], "not_checked")
+        self.assertEqual(mismatch["issues"][0]["code"], "design_check_unavailable")
+
+    def test_run_render_failure_status_failed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deck_dir = root / "deck"
+            deck_dir.mkdir()
+            (deck_dir / "deck.qmd").write_text("---\ntitle: \"T\"\n---\n\n## S\n", encoding="utf-8")
+            metadata = {"deck_id": "a" * 32}
+            (deck_dir / "deck.json").write_text(json.dumps(metadata), encoding="utf-8")
+            with patch.object(server, "_read_deck", return_value=(deck_dir, dict(metadata), deck_dir / "deck.qmd")), patch.object(server, "_render_in_container", side_effect=RuntimeError("boom")):
+                result = server._run_render("a" * 32)
+            summary = json.loads(result[0].text)
+            self.assertEqual(summary["status"], "failed")
+            self.assertIn("error", summary)
+            saved = json.loads((deck_dir / "deck.json").read_text(encoding="utf-8"))
+            self.assertTrue(saved["render_failed"])
 
     def test_template_info_design_default_is_first_key(self):
         info = server.template_info("company_blue")
