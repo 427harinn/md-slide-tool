@@ -31,6 +31,24 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_complete_qmd_input_keeps_metadata_and_removes_front_matter(self):
+        title, subtitle, body = server._normalize_qmd_input(
+            '---\ntitle: "Imported title"\nsubtitle: Preserved\nformat:\n  pptx:\n    slide-level: 2\n---\n\n## Page\nText\n', "", ""
+        )
+        self.assertEqual((title, subtitle, body), ("Imported title", "Preserved", "\n## Page\nText\n"))
+
+    def test_design_check_blocks_body_next_to_elements_but_allows_elements_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            qmd = Path(temporary) / "deck.qmd"
+            fence = "```slide-elements\n- id: t\n  type: text\n  text: Title\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n"
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n\n## Cover\n\nNarrative line\n\n" + fence, encoding="utf-8")
+            check = server._design_check(qmd, "freeform", 1)
+            self.assertEqual(check["state"], "blocked")
+            self.assertEqual(check["issues"][0]["code"], "body_with_slide_elements")
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n\n## Cover\n\n" + fence, encoding="utf-8")
+            self.assertEqual(server._design_check(qmd, "freeform", 1)["state"], "passed")
+            self.assertEqual(server._design_check(qmd, "legacy", 1)["state"], "accepted_simple")
+
     def test_run_capture_decodes_utf8_stderr(self):
         result = server._run_capture([
             sys.executable, "-c", "import sys; sys.stderr.buffer.write('日本語エラー'.encode('utf-8'))"
