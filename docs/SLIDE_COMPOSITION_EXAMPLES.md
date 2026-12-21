@@ -4,19 +4,13 @@ Optional QMD implementation reference, not design rules. These examples illustra
 
 ### Cover
 
+The slide heading supplies the presentation title through the selected layout, so this example adds no title element. Use the remaining space for a distinct subtitle, audience, or introductory visual only as needed. If a dedicated cover layout is available and selected, use its title and subtitle roles without duplicating them in added text elements.
+
 ```slide-elements
-- id: cover-title
-  type: text
-  x: 2.2
-  y: 5.0
-  w: 20
-  h: 2.0
-  text: "Presentation title"
-  font_size: 34
 - id: cover-subtitle
   type: text
   x: 2.2
-  y: 7.3
+  y: 5.0
   w: 17
   h: 1.1
   text: "Audience or purpose"
@@ -60,6 +54,8 @@ Optional QMD implementation reference, not design rules. These examples illustra
   text: "[illustration]\nReview"
   font_size: 24
 ```
+
+When a group has a heading and supporting detail with different roles, consider using a frame and separate text elements. Set the heading and detail's size, weight, color and alignment independently, and size the frame to the combined content. Keep the result visually grouped; do not split text merely to increase the element count.
 
 ### Process flow with arrows
 
