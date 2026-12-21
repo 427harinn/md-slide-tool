@@ -115,6 +115,8 @@ def _run_capture(command: list[str], *, timeout: float, text: bool = True) -> su
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=text,
+        encoding="utf-8" if text else None,
+        errors="replace" if text else None,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         start_new_session=os.name != "nt",
     )
@@ -639,6 +641,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "unit": "cm", "origin": "top-left", "order": "array order is back to front",
             "line_endpoints": "line/arrow accept x1,y1,x2,y2 or x,y,w,h; signed w/h are endpoint deltas",
             "line_width": "width_pt or line_width must be a positive finite point value",
+            "text_newlines": "In double-quoted YAML text, write line breaks as \\n (for example text: \"Heading\\nBody\"); a backslash followed by other characters is invalid YAML.",
             "style_tokens": ["accent", "surface", "outline", "text", "muted", "white"],
             "image_directory": "images/ (PNG)",
         },
@@ -749,7 +752,7 @@ def _ensure_container() -> list[str]:
     build = [docker, "build", "--tag", image, "--file", os.fspath(ROOT / "Dockerfile"), os.fspath(ROOT)]
     result = _run_capture(build, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
     if result.returncode:
-        raise StageError("container_start", "Could not build the md-slide-tool Docker image", result.returncode, (result.stderr or result.stdout)[-4000:])
+        raise StageError("container_start", "Could not build the md-slide-tool Docker image", result.returncode, (result.stderr or result.stdout or "")[-4000:])
     return [docker, "run", "--rm"] + _container_mount_args() + ["--workdir", "/work", image]
 
 
@@ -763,7 +766,7 @@ def _render_in_container(qmd: Path) -> tuple[str, int]:
         raise TimeoutError(f"render timed out after {RENDER_TIMEOUT_SECONDS} seconds") from exc
     output = (result.stdout or "") + "\n" + (result.stderr or "")
     if result.returncode:
-        raise StageError("render", f"render exited with status {result.returncode}", result.returncode, (result.stderr or result.stdout)[-4000:])
+        raise StageError("render", f"render exited with status {result.returncode}", result.returncode, (result.stderr or result.stdout or "")[-4000:])
     return output, result.returncode
 
 
@@ -780,7 +783,7 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
         try:
             process = subprocess.Popen(
                 [sys.executable, os.fspath(helper), os.fspath(pptx_path), os.fspath(image_dir), os.fspath(pid_file)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             )
             _attach_windows_job(process)
             try:
@@ -795,7 +798,7 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
                 _terminate_process_tree(process)
                 raise TimeoutError(f"PowerPoint export timed out after {COM_TIMEOUT_SECONDS} seconds")
             if process.returncode:
-                raise StageError("powerpoint_export", "PowerPoint export failed", process.returncode, (stderr or stdout)[-4000:])
+                raise StageError("powerpoint_export", "PowerPoint export failed", process.returncode, (stderr or stdout or "")[-4000:])
         finally:
             pid_file.unlink(missing_ok=True)
     finally:
@@ -1379,6 +1382,19 @@ def _mark_render_failed(deck_dir: Path, metadata: dict[str, Any]) -> None:
 
 def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
     deck_dir, metadata, qmd = _read_deck(deck_id)
+    def failed_response(details: dict[str, Any]) -> list[TextContent]:
+        details.update({
+            "warnings": [],
+            "design_warning": "Design check could not be completed.",
+            "design_check": {
+                "state": "not_checked",
+                "generation_mode": _qmd_generation_mode(qmd),
+                "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}],
+                "next_action": "retry",
+            },
+        })
+        return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
+
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     _render_context.deadline = time.monotonic() + RENDER_TIMEOUT_SECONDS
@@ -1392,13 +1408,13 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
             return _render_deck(deck_id)
         except TimeoutError as exc:
             _mark_render_failed(deck_dir, metadata)
-            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": str(exc)}, ensure_ascii=False))]
+            return failed_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": str(exc)})
         except StageError as exc:
             _mark_render_failed(deck_dir, metadata)
-            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "stage": exc.stage, "exit_code": exc.exit_code, "error": str(exc), "stderr_tail": exc.stderr_tail}, ensure_ascii=False))]
+            return failed_response({"deck_id": deck_id, "status": "failed", "stage": exc.stage, "exit_code": exc.exit_code, "error": str(exc), "stderr_tail": exc.stderr_tail})
         except Exception as exc:
             _mark_render_failed(deck_dir, metadata)
-            return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "stage": "powerpoint_export", "exit_code": None, "error": str(exc), "stderr_tail": ""}, ensure_ascii=False))]
+            return failed_response({"deck_id": deck_id, "status": "failed", "stage": "powerpoint_export", "exit_code": None, "error": str(exc), "stderr_tail": ""})
     finally:
         del _render_context.deadline
         _render_lock.release()

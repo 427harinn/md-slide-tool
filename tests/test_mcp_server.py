@@ -30,6 +30,45 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_run_capture_decodes_utf8_stderr(self):
+        result = server._run_capture([
+            sys.executable, "-c", "import sys; sys.stderr.buffer.write('日本語エラー'.encode('utf-8'))"
+        ], timeout=5)
+        self.assertEqual(result.stderr, "日本語エラー")
+
+    def test_render_in_container_handles_missing_output(self):
+        result = types.SimpleNamespace(returncode=2, stdout=None, stderr=None)
+        with patch.object(server, "_ensure_container", return_value=["docker"]), \
+             patch.object(server, "_container_qmd_path", return_value="/work/deck.qmd"), \
+             patch.object(server, "_run_capture", return_value=result):
+            with self.assertRaises(server.StageError) as caught:
+                server._render_in_container(Path("deck.qmd"))
+        self.assertEqual(caught.exception.stage, "render")
+        self.assertEqual(caught.exception.stderr_tail, "")
+
+    def test_template_info_documents_double_quoted_yaml_newlines(self):
+        contract = server._template_info("company_blue")["element_contract"]
+        self.assertIn(r"Heading\nBody", contract["text_newlines"])
+
+    def test_run_render_stage_error_returns_design_check_unavailable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text("## Slide\n", encoding="utf-8")
+            generation_mode = server._qmd_generation_mode(qmd)
+            metadata = {"deck_id": "a" * 32}
+            with patch.object(server, "_read_deck", return_value=(deck_dir, metadata, qmd)), \
+                 patch.object(server, "_render_in_container", side_effect=server.StageError("render", "failed")), \
+                 patch.object(server, "_mark_render_failed"):
+                response = server._run_render("a" * 32)
+        payload = json.loads(response[0].text)
+        self.assertEqual(payload["warnings"], [])
+        self.assertEqual(payload["design_warning"], "Design check could not be completed.")
+        self.assertEqual(payload["design_check"]["state"], "not_checked")
+        self.assertEqual(payload["design_check"]["generation_mode"], generation_mode)
+        self.assertEqual(payload["design_check"]["issues"][0]["code"], "design_check_unavailable")
+        self.assertEqual(payload["design_check"]["next_action"], "retry")
+
     def test_creation_guide_optional_composition_examples(self):
         default = server.get_creation_guide()
         self.assertNotIn("examples", default)
