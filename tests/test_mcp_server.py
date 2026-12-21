@@ -58,7 +58,8 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         for tool in (server.deck_render, server.deck_update):
             self.assertIn("Complete the content and wording review in the guide before submitting QMD.", tool.__doc__)
-            for required in ("get_creation_guide", "filename, content_base64", "missing_images", "qmd_path", "pptx_path"):
+            self.assertIn("successful render is not a completed deck", tool.__doc__)
+            for required in ("get_creation_guide", "filename, content_base64", "missing_images", "qmd_path", "pptx_path", "confirmation record", "warnings and design_warning separately"):
                 self.assertIn(required, tool.__doc__)
         self.assertIn("same deck_id", server.deck_update.__doc__)
         self.assertIn("presenter notes", server.deck_preview.__doc__)
@@ -405,6 +406,7 @@ class McpServerUnitTests(unittest.TestCase):
                 "card": {
                     "shape": "rounded_rectangle", "fill_color_hex": "#FFFFFF",
                     "line_color_hex": "#0066FF", "line_width_pt": 4.5,
+                    "qmd": {"fill": "white", "line_color": "#0066FF", "line_width": 4.5, "shape": "round_rect"},
                     "corner_radius": 0.167,
                     "role": "basic_card_form",
                 },
@@ -830,7 +832,9 @@ class McpServerUnitTests(unittest.TestCase):
 
                 clean_body = "## Slide\n\n```slide-elements\n[]\n```\n"
                 clean = server.deck_render("company_blue", "Clean", "Title", "Subtitle", clean_body)
-                self.assertNotIn("design_warning", json.loads(clean[0].text))
+                clean_summary = json.loads(clean[0].text)
+                self.assertEqual(clean_summary["warnings"], [])
+                self.assertIsNone(clean_summary["design_warning"])
 
     def test_template_info_design_default_is_first_key(self):
         info = server.template_info("company_blue")
@@ -888,6 +892,31 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertAlmostEqual(omitted.line.width.pt, 1.5)
             self.assertEqual(arrow.shape_type, 9)
             self.assertEqual(arrow.line.color.rgb, RGBColor(0, 0, 255))
+
+    def test_freeform_font_family_is_applied_only_when_qmd_specifies_it(self):
+        import sys
+        scripts = str(Path(__file__).parents[1] / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import freeform_pptx
+
+        template = server.TEMPLATE_ROOT / "company_blue" / "template.pptx"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for requested_font, expected_font in ((None, None), ("Yu Gothic", "Yu Gothic")):
+                qmd = root / ("font-specified.qmd" if requested_font else "font-default.qmd")
+                metadata = "font_family: Yu Gothic\n" if requested_font else ""
+                qmd.write_text(
+                    "---\nmd-slide-tool-format: freeform-v1\nreference-doc: " + str(template).replace("\\", "/") +
+                    "\ntemplate-id: company_blue\n" + metadata + "---\n\n## Slide\n\n```slide-elements\n" +
+                    "- id: label\n  type: text\n  text: Sample\n  x: 2\n  y: 3\n  w: 8\n  h: 2\n```\n",
+                    encoding="utf-8",
+                )
+                output = qmd.with_suffix(".pptx")
+                freeform_pptx.generate(output, qmd)
+                prs = Presentation(str(output))
+                text_shape = next(shape for shape in prs.slides[0].shapes if shape.name == "mdst-freeform-label")
+                self.assertEqual(text_shape.text_frame.paragraphs[0].runs[0].font.name, expected_font)
 
     def test_mcp_authoring_surfaces_have_design_first_material_guidance_without_warning_contract(self):
         self.assertIn("get_creation_guide", server.MCP_INSTRUCTIONS)
@@ -1608,6 +1637,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
         self.assertTrue(any("deck_update" in item for item in info["notes"]))
         self.assertIn("matching QMD", server.deck_fill_images.__doc__)
         self.assertIn("missing_images", server.deck_update.__doc__)
+        self.assertIn("warnings and design_warning separately", server.deck_update.__doc__)
 
     def test_image_fill_and_update_respect_shared_render_lock(self):
         class Locked:

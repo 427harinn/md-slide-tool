@@ -532,7 +532,8 @@ def _set_text_style(frame, item: dict[str, Any], styles: dict[str, str], palette
             p_pr = paragraph._p.get_or_add_pPr()
             p_pr.append(parse_xml(f'<a:buChar char="•" {nsdecls("a")}/>'))
         for run in paragraph.runs:
-            run.font.name = font_name
+            if font_name:
+                run.font.name = font_name
             run.font.size = Pt(font_size)
             run.font.bold = bool(item.get("bold", False))
             color = _rgb(item.get("color"), styles, palette, "text")
@@ -709,7 +710,8 @@ def _text_body(slide, lines: list[str], font_name: str, styles: dict[str, str], 
         paragraph.space_before = Pt(body_style.get("space_before_pt", 0))
         paragraph.line_spacing = body_style.get("line_spacing", 1.0)
         for run in paragraph.runs:
-            run.font.name = font_name
+            if font_name:
+                run.font.name = font_name
             run.font.size = Pt(body_style["font_size_pt"] if bullet else body_style["font_size_pt"])
             run.font.color.rgb = _rgb("text", styles, palette, "text") or RGBColor(20, 40, 70)
     if len(clean) > 12 or any(len(line) > int(slide_width_cm * 28 / max(6, body_style["font_size_pt"] * .55)) for line in clean):
@@ -741,7 +743,8 @@ def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
     styles = info["semantic_styles"]
     palette = info["theme_palette"]
     body_style = info["text_box_defaults"]
-    font_name = info["fonts"].get("minor") or info["fonts"].get("major") or "Aptos"
+    requested_font = metadata.get("font_family")
+    font_name = str(requested_font) if requested_font else None
     layout = _choose_layout(prs)
     _remove_existing_slides(prs)
     format_meta = metadata.get("format")

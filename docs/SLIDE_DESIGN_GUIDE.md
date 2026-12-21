@@ -29,7 +29,7 @@ Before writing QMD, decide:
 
 1. Purpose, audience, and overall flow.
 2. Each page's role, main point, relevant source facts, and what the audience needs to understand, decide, or do.
-3. Composition, main element, grouping, text hierarchy, alignment, and what placement communicates.
+3. Identify the relationship the audience needs to see (for example, comparison, sequence, grouping, cause and effect, or a single main point). Choose a composition that makes that relationship clear. Decide the main element, text roles and visual hierarchy, region sizes, alignment, and the relationship between labels and the elements they describe. Repeat a composition when pages have a comparable role; otherwise reconsider whether it serves the message.
 4. Materials, required on-slide wording, assets, region sizes, and whitespace that support that composition.
 5. Presenter notes and transitions; review the wording and remove unnecessary content before writing QMD.
 
@@ -103,7 +103,7 @@ After production, a reviewer other than the producer (for example, an independen
 
 - [ ] **Material match:** Compare card fills, outline colors and widths, corner treatment, arrow and divider styles, color roles, fonts, and font sizes with the inventory and template. For every difference, state the material value versus the actual value and the stated purpose. For added materials, confirm the role was absent and the treatment matches the closest material.
 
-- [ ] **Monotony:** Does the sequence repeat the same composition without a reason, or does each page's layout serve its message?
+- [ ] **Monotony:** Does each composition communicate the intended relationship? Where layouts repeat, identify why repetition serves the page roles, or identify a concrete change that would make the content clearer. A repeated layout alone is not a defect.
 - [ ] **Whitespace balance:** Is whitespace distributed intentionally, so that the message, grouping and balance are clear; flag empty or cramped regions only when they undermine the composition or readability?
 - [ ] **Text hierarchy:** Are the main point and supporting text clearly distinguished by weight, size, or color, rather than all text having the same emphasis?
 - [ ] **Alignment:** Is alignment chosen by role (for example, centered headings or short labels, left-aligned explanations) and consistent within each group?
@@ -115,7 +115,7 @@ After production, a reviewer other than the producer (for example, an independen
 - [ ] **Content and wording:** Check every title, label, callout, and sentence against the source, page role, and Select and organize information section. Flag a specific removable item, unsupported claim, missing condition, unclear hierarchy of information, inconsistent parallel wording, or unnecessary rhetorical phrasing. Review both the page and neighboring pages; do not flag intentional repetition that serves orientation or recap.
 - [ ] **Titles and notes:** Check titles against Screenshots and titles and notes against Presenter notes. Verify the specified notes scope and that spoken context adds value without unnecessary recitation or forced transitions. Check titles together in presentation order; flag repeated rhetorical setups, avoidably long titles, and title/body duplication with a specific page and a shorter meaning-preserving alternative.
 
-For each failed item, report the slide number, element, evidence and applicable material or rule, actual state, and correction. If a problem is found, update the same `deck_id` and have the reviewer inspect every page again against the same checklist. An unexplained material departure fails review. Follow the workflow for repair and completion.
+Classify each finding as a failed checklist item or an advisory improvement, with a reason. A failed item remains open until the independent reviewer verifies the correction on the final rendered revision. Do not reuse the review of a different revision; follow the workflow for the completion decision.
 
 ## Composition examples
 

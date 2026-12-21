@@ -476,6 +476,7 @@ def shape_and_color_samples(template_id: str) -> dict[str, Any]:
 HOW_TO_DESIGN_WITH_THIS_TEMPLATE = [
     "Inspect the returned material values and sample deck when available. Use the Template materials section of the design guide returned by get_creation_guide.",
     "Map selected materials to supported QMD properties: shape, fill, line_color, line_width, arrow_style, color, font_family, font_size, and bold. Corner treatment uses supported shape values; do not invent properties.",
+    "Material samples describe the actual values for a role. Style tokens have the resolved values shown in this response; their names do not determine a material's color. Select the supported QMD value that resolves to the chosen material's actual value.",
 ]
 
 
@@ -553,7 +554,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
     elif template_id == "company_blue":
         materials["shape_and_color_samples"] = {
             **shape_and_color_samples(template_id),
-            "card": {**shape_and_color_samples(template_id)["card"], "corner_radius": 0.167, "role": "basic_card_form"},
+            "card": {**shape_and_color_samples(template_id)["card"], "qmd": {"fill": "white", "line_color": "#0066FF", "line_width": 4.5, "shape": "round_rect"}, "corner_radius": 0.167, "role": "basic_card_form"},
             "supplementary_elements": {
                 "priority": "Use template materials first. Add an accent only for a needed role absent from the template's materials; infer its value from the master, theme, and sample deck and match the nearest material. Name the purpose and use only what is needed; do not scatter accents as decoration.",
                 "examples_not_requirements": True,
@@ -836,9 +837,7 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         "missing_images": _missing_images(qmd),
         "images": [p.name for p in images],
     }
-    warning = _design_warning(qmd, _qmd_generation_mode(qmd))
-    if warning:
-        summary["design_warning"] = warning
+    summary["design_warning"] = _design_warning(qmd, _qmd_generation_mode(qmd)) or None
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
@@ -1411,7 +1410,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Inspect both warnings and design_warning in the result; a successful render does not establish completion."""
+    """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. The result reports warnings and design_warning separately. A successful render is not a completed deck. Follow the confirmation record and independent review steps in get_creation_guide for the final revision."""
     decoded_images = _decode_image_payloads(images)
     template = _template_dir(template_id)
     deck_id = uuid.uuid4().hex
@@ -1445,7 +1444,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. Check warnings and design_warning in the result and follow the verification steps in get_creation_guide before completing the deck."""
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. The result reports warnings and design_warning separately. A successful render is not a completed deck. Follow the confirmation record and independent review steps in get_creation_guide for the final revision."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, ensure_ascii=False))]
     try:
