@@ -24,6 +24,11 @@ def _powerpoint_pid(app) -> int | None:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
     pptx = Path(sys.argv[1]).resolve()
     output = Path(sys.argv[2]).resolve()
     pid_path = Path(sys.argv[3]).resolve()

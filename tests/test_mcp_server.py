@@ -1,4 +1,5 @@
 import json
+import os
 import base64
 import io
 import importlib.util
@@ -30,6 +31,110 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_run_capture_decodes_utf8_stderr(self):
+        result = server._run_capture([
+            sys.executable, "-c", "import sys; sys.stderr.buffer.write('日本語エラー'.encode('utf-8'))"
+        ], timeout=5)
+        self.assertEqual(result.stderr, "日本語エラー")
+
+    def test_render_in_container_handles_missing_output(self):
+        result = types.SimpleNamespace(returncode=2, stdout=None, stderr=None)
+        with patch.object(server, "_ensure_container", return_value=["docker"]), \
+             patch.object(server, "_container_qmd_path", return_value="/work/deck.qmd"), \
+             patch.object(server, "_run_capture", return_value=result):
+            with self.assertRaises(server.StageError) as caught:
+                server._render_in_container(Path("deck.qmd"))
+        self.assertEqual(caught.exception.stage, "render")
+        self.assertEqual(caught.exception.stderr_tail, "")
+
+    def test_template_info_documents_double_quoted_yaml_newlines(self):
+        contract = server._template_info("company_blue")["element_contract"]
+        text = contract["text_newlines"]
+        self.assertIn(r"Heading\nBody", text)
+        self.assertIn(r"\\ (backslash)", text)
+        self.assertIn(r'\" (quote)', text)
+        self.assertIn(r"\t (tab)", text)
+        self.assertIn("undefined escape sequences are invalid YAML", text)
+        self.assertNotIn("a backslash followed by other characters is invalid", text)
+
+    def test_powerpoint_export_passes_utf8_environment_and_decoder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            image_dir = deck_dir / "images"
+            def communicate(timeout):
+                (image_dir / "slide-0001.png").write_bytes(b"png")
+                return "", ""
+            process = types.SimpleNamespace(communicate=communicate, returncode=0)
+            with patch.dict(os.environ, {"MCP_TEST_KEEP": "present"}), \
+                 patch.object(server.subprocess, "Popen", return_value=process) as popen, \
+                 patch.object(server, "_attach_windows_job"):
+                result = server._powerpoint_export(deck_dir, deck_dir / "deck.pptx")
+        self.assertEqual(len(result), 1)
+        kwargs = popen.call_args.kwargs
+        self.assertEqual(kwargs["encoding"], "utf-8")
+        self.assertEqual(kwargs["errors"], "replace")
+        self.assertEqual(kwargs["env"]["PYTHONIOENCODING"], "utf-8")
+        self.assertEqual(kwargs["env"]["MCP_TEST_KEEP"], "present")
+
+    def test_run_render_lock_timeout_returns_design_check_unavailable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text("## Slide\n", encoding="utf-8")
+            with patch.object(server, "_read_deck", return_value=(deck_dir, {}, qmd)), \
+                 patch.object(server, "_render_lock", types.SimpleNamespace(acquire=lambda **kwargs: False)):
+                payload = json.loads(server._run_render("a" * 32)[0].text)
+        self.assertEqual(payload["warnings"], [])
+        self.assertEqual(payload["design_warning"], "Design check could not be completed.")
+        self.assertEqual(payload["design_check"]["state"], "not_checked")
+        self.assertEqual(payload["design_check"]["issues"][0]["code"], "design_check_unavailable")
+        self.assertEqual(payload["design_check"]["next_action"], "retry")
+
+    def test_deck_update_lock_timeout_uses_existing_freeform_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n", encoding="utf-8")
+            with patch.object(server, "_read_deck", return_value=(deck_dir, {}, qmd)), \
+                 patch.object(server, "_render_lock", types.SimpleNamespace(acquire=lambda **kwargs: False)):
+                payload = json.loads(server.deck_update("a" * 32, "", generation_mode="legacy")[0].text)
+        self.assertEqual(payload["warnings"], [])
+        self.assertEqual(payload["design_warning"], "Design check could not be completed.")
+        self.assertEqual(payload["design_check"]["generation_mode"], "freeform")
+        self.assertEqual(payload["design_check"]["state"], "not_checked")
+        self.assertEqual(payload["design_check"]["issues"][0]["code"], "design_check_unavailable")
+        self.assertEqual(payload["design_check"]["next_action"], "retry")
+
+    def test_deck_update_lock_timeout_handles_unreadable_deck(self):
+        with patch.object(server, "_read_deck", side_effect=server.DeckError("missing")), \
+             patch.object(server, "_render_lock", types.SimpleNamespace(acquire=lambda **kwargs: False)):
+            payload = json.loads(server.deck_update("a" * 32, "", generation_mode="freeform")[0].text)
+        self.assertEqual(payload["warnings"], [])
+        self.assertEqual(payload["design_warning"], "Design check could not be completed.")
+        self.assertEqual(payload["design_check"]["generation_mode"], "freeform")
+        self.assertEqual(payload["design_check"]["state"], "not_checked")
+        self.assertEqual(payload["design_check"]["issues"][0]["code"], "design_check_unavailable")
+        self.assertEqual(payload["design_check"]["next_action"], "retry")
+
+    def test_run_render_stage_error_returns_design_check_unavailable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text("## Slide\n", encoding="utf-8")
+            generation_mode = server._qmd_generation_mode(qmd)
+            metadata = {"deck_id": "a" * 32}
+            with patch.object(server, "_read_deck", return_value=(deck_dir, metadata, qmd)), \
+                 patch.object(server, "_render_in_container", side_effect=server.StageError("render", "failed")), \
+                 patch.object(server, "_mark_render_failed"):
+                response = server._run_render("a" * 32)
+        payload = json.loads(response[0].text)
+        self.assertEqual(payload["warnings"], [])
+        self.assertEqual(payload["design_warning"], "Design check could not be completed.")
+        self.assertEqual(payload["design_check"]["state"], "not_checked")
+        self.assertEqual(payload["design_check"]["generation_mode"], generation_mode)
+        self.assertEqual(payload["design_check"]["issues"][0]["code"], "design_check_unavailable")
+        self.assertEqual(payload["design_check"]["next_action"], "retry")
+
     def test_creation_guide_optional_composition_examples(self):
         default = server.get_creation_guide()
         self.assertNotIn("examples", default)
