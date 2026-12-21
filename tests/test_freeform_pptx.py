@@ -124,7 +124,7 @@ class FreeformGenerationTests(unittest.TestCase):
         body = next(s for s in slide.shapes if s.name == "mdst-freeform-body")
         self.assertIn("one", body.text)
         self.assertIn("two", body.text)
-        self.assertEqual(body.text_frame.paragraphs[0].runs[0].font.name, "Calibri")
+        self.assertIsNone(body.text_frame.paragraphs[0].runs[0].font.name)
         body_style = freeform_pptx._master_body_text_style(self.template)
         self.assertEqual(body.text_frame.paragraphs[0].runs[0].font.size.pt, body_style["font_size_pt"])
         body_p_xml = body.text_frame.paragraphs[0]._p.xml

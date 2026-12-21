@@ -232,3 +232,5 @@ Optional QMD implementation reference, not design rules. These examples illustra
   text: "Explain what the image shows and why it matters."
   font_size: 22
 ```
+
+A sequence: use a clear reading order, supported connectors or numbering when they communicate the actual order, and labels sized to fit. A comparison: align corresponding items and place their headings and differences where the audience can compare them directly. These are options, not required layouts.
