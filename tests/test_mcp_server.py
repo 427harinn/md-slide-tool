@@ -48,7 +48,7 @@ class McpServerUnitTests(unittest.TestCase):
         result = server.get_creation_guide()
         for path_key, content_key in (("path", "content"), ("workflow_path", "workflow")):
             self.assertEqual(result[content_key], (server.ROOT / result[path_key]).read_text(encoding="utf-8"))
-        for phrase in ("Priority of instructions", "Decision sequence", "Each page's role, main point, relevant source facts", "Select information for the audience and purpose", "Repetition is valid for orientation", "A short question or factual statement is valid", "write speakable sentences", "Content and wording", "Titles and notes", "Do not delegate an available material choice to renderer defaults", "Add only a missing role", "A departure is permitted only for a named purpose", "the reviewer must independently retrieve"):
+        for phrase in ("Priority of instructions", "Decision sequence", "Each page's role, main point, relevant source facts", "Select information for the audience and purpose", "Repetition is valid for orientation", "a short question or factual statement is valid", "write speakable sentences", "Content and wording", "Titles and notes", "Do not delegate an available material choice to renderer defaults", "Add only a missing role", "A departure is permitted only for a named purpose", "the reviewer must independently retrieve"):
             self.assertIn(phrase, result["content"])
         for phrase in ("get_creation_guide → templates_list → template_info", "各ページで何を伝えるか", "不要な文は言い換えず削除", "タイトル・本文・ノートを資料全体の順序で読み直し", "deck_get_qmd", "deck_preview", "presenter_notes.complete", "missing_images", "deck_id"):
             self.assertIn(phrase, result["workflow"])
