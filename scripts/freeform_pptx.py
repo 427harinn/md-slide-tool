@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
+from xml.sax.saxutils import quoteattr
 from xml.etree import ElementTree
 
 import yaml
@@ -386,8 +387,8 @@ def _validate_records(
     warnings = []
     common_keys = {"id", "type", "x", "y", "w", "h", "width", "height"}
     type_keys = {
-        "shape": {"shape", "fill", "line_color", "line_width", "width_pt", "text", "font_size", "color", "bold", "align", "bullet"},
-        "text": {"text", "font_size", "color", "bold", "align", "bullet"},
+        "shape": {"shape", "fill", "line_color", "line_width", "width_pt", "text", "font_size", "color", "bold", "align", "bullet", "bullet_char", "markdown_strong"},
+        "text": {"text", "font_size", "color", "bold", "align", "bullet", "bullet_char", "markdown_strong"},
         "image": {"src"},
         "line": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt"},
         "arrow": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt", "arrow_style", "thickness_cm"},
@@ -526,16 +527,31 @@ def _set_text_style(frame, item: dict[str, Any], styles: dict[str, str], palette
         raise FreeformError("text align must be left, center, or right")
     for i, value in enumerate(paragraphs):
         paragraph = frame.paragraphs[0] if i == 0 else frame.add_paragraph()
-        paragraph.text = value.lstrip("- ") if item.get("bullet") else value
+        if item.get("bullet"):
+            value = re.sub(r"^\s*-\s+", "", value)
+        if item.get("markdown_strong"):
+            strong_parts = re.split(r"(\*\*.+?\*\*)", value)
+            runs = []
+            for part in strong_parts:
+                if not part:
+                    continue
+                strong = part.startswith("**") and part.endswith("**") and len(part) >= 4
+                run = paragraph.add_run()
+                run.text = part[2:-2] if strong else part
+                run.font.bold = bool(item.get("bold", False)) or strong
+                runs.append(run)
+        else:
+            paragraph.text = value
         paragraph.alignment = align
         if item.get("bullet"):
             p_pr = paragraph._p.get_or_add_pPr()
-            p_pr.append(parse_xml(f'<a:buChar char="•" {nsdecls("a")}/>'))
+            p_pr.append(parse_xml(f'<a:buChar char={quoteattr(str(item.get("bullet_char", "•")))} {nsdecls("a")}/>'))
         for run in paragraph.runs:
             if font_name:
                 run.font.name = font_name
             run.font.size = Pt(font_size)
-            run.font.bold = bool(item.get("bold", False))
+            if not item.get("markdown_strong"):
+                run.font.bold = bool(item.get("bold", False))
             color = _rgb(item.get("color"), styles, palette, "text")
             if color is not None:
                 run.font.color.rgb = color
@@ -770,6 +786,8 @@ def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
         _clear_body_placeholders(slide)
         warnings.extend(_text_body(slide, lines, font_name, styles, palette, body_style, slide_width, slide_height))
         for item in records:
+            if item.get("bullet"):
+                item["bullet_char"] = body_style.get("bullet_char", "•")
             warnings.extend(_draw_element(slide, item, styles, palette, font_name, qmd_path.parent))
         slide_id = spec.get("slide_id")
         if not slide_id:

@@ -657,13 +657,17 @@ def _template_info(template_id: str) -> dict[str, Any]:
     }
 
 
-def _write_qmd(path: Path, title: str, subtitle: str, body: str, generation_mode: str = "legacy") -> None:
+def _write_qmd(path: Path, title: str, subtitle: str, body: str, generation_mode: str = "legacy", template_id: str | None = None) -> None:
     front = "---\n" + f"title: {json.dumps(title, ensure_ascii=False)}\n"
     front += f"subtitle: {json.dumps(subtitle, ensure_ascii=False)}\n"
     if generation_mode == "freeform":
         front += "md-slide-tool-format: freeform-v1\n"
+    elif generation_mode == "separated":
+        front += "md-slide-tool-format: separated-v1\n"
     elif generation_mode != "legacy":
         raise DeckError(f"Unknown generation_mode: {generation_mode}")
+    if template_id:
+        front += f"template-id: {template_id}\n"
     front += "reference-doc: template.pptx\nformat:\n  pptx:\n    slide-level: 2\n---\n\n"
     path.write_text(front + body.rstrip() + "\n", encoding="utf-8", newline="\n")
 
@@ -804,14 +808,21 @@ def _ensure_container() -> list[str]:
 def _render_in_container(qmd: Path) -> tuple[str, int]:
     executable = _ensure_container()
     container_qmd = _container_qmd_path(qmd)
-    command = executable + ["python3", "/work/scripts/m3_entry.py", "render", container_qmd]
+    mode = _qmd_generation_mode(qmd) if qmd.is_file() else "legacy"
+    if mode == "separated":
+        container_design = _container_qmd_path(qmd.with_name("deck.design.yaml"))
+        container_output = _container_qmd_path(qmd.with_suffix(".pptx"))
+        command = executable + ["python3", "/work/scripts/separated_content_design.py", "--qmd", container_qmd,
+                                "--design", container_design, "--output", container_output]
+    else:
+        command = executable + ["python3", "/work/scripts/m3_entry.py", "render", container_qmd]
     try:
         result = _run_capture(command, timeout=_remaining_timeout(RENDER_TIMEOUT_SECONDS))
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"render timed out after {RENDER_TIMEOUT_SECONDS} seconds") from exc
     output = (result.stdout or "") + "\n" + (result.stderr or "")
     if result.returncode:
-        raise StageError("render", f"render exited with status {result.returncode}", result.returncode, (result.stderr or result.stdout or "")[-4000:])
+        raise StageError("separation" if mode == "separated" else "render", f"render exited with status {result.returncode}", result.returncode, (result.stderr or result.stdout or "")[-4000:])
     return output, result.returncode
 
 
@@ -930,6 +941,10 @@ def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
         slides = _split_slides(body, slide_level)
         if len(slides) != rendered_count:
             raise ValueError("rendered slide count does not match parsed QMD")
+        if mode == "separated":
+            return {"state": "passed" if len(slides) == rendered_count else "blocked", "generation_mode": "separated",
+                    "issues": [] if len(slides) == rendered_count else [{"code": "rendered_slide_count_mismatch", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}],
+                    "next_action": "review" if len(slides) == rendered_count else "revise_with_deck_update"}
         issues = []
         for number, slide in enumerate(slides, 1):
             _extract_notes(slide)
@@ -1447,6 +1462,20 @@ def _failed_render_response(details: dict[str, Any], generation_mode: str) -> li
     return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
 
 
+def _separation_incomplete_response(deck_id: str, qmd: Path, error: str) -> list[TextContent]:
+    warning = f"Separated content/design contract failed: {error}"
+    details = {
+        "deck_id": deck_id, "status": "incomplete", "qmd_path": str(qmd.resolve()),
+        "pptx_path": str(qmd.with_suffix(".pptx").resolve()), "warnings": [warning],
+        "design_warning": warning,
+        "design_check": {"state": "blocked", "generation_mode": "separated",
+                         "issues": [{"code": "separated_contract_violation", "slide_number": 1,
+                                     "slide_id": None, "title": "", "blocking": True, "message": error}],
+                         "next_action": "revise_with_deck_update"},
+    }
+    return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
+
+
 def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
     deck_dir, metadata, qmd = _read_deck(deck_id)
     def failed_response(details: dict[str, Any]) -> list[TextContent]:
@@ -1459,7 +1488,14 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
         try:
             output, _ = _render_in_container(qmd)
             metadata.pop("render_failed", None)
-            metadata["last_warnings"] = WARNING_RE.findall(output)
+            if _qmd_generation_mode(qmd) == "separated":
+                try:
+                    separated_result = json.loads(output.strip().splitlines()[-1])
+                except (ValueError, IndexError):
+                    separated_result = {}
+                metadata["last_warnings"] = [f"M7-WARNING: {warning}" for warning in separated_result.get("warnings", [])]
+            else:
+                metadata["last_warnings"] = WARNING_RE.findall(output)
             metadata["updated_at"] = _now()
             (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return _render_deck(deck_id)
@@ -1467,6 +1503,16 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
             _mark_render_failed(deck_dir, metadata)
             return failed_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": str(exc)})
         except StageError as exc:
+            if exc.stage == "separation":
+                error = exc.stderr_tail or str(exc)
+                try:
+                    payload = json.loads(error)
+                    error = str(payload.get("error", error))
+                except (ValueError, AttributeError):
+                    pass
+                metadata["last_warnings"] = [f"Separated content/design contract failed: {error}"]
+                _mark_render_failed(deck_dir, metadata)
+                return _separation_incomplete_response(deck_id, qmd, error)
             _mark_render_failed(deck_dir, metadata)
             return failed_response({"deck_id": deck_id, "status": "failed", "stage": exc.stage, "exit_code": exc.exit_code, "error": str(exc), "stderr_tail": exc.stderr_tail})
         except Exception as exc:
@@ -1573,8 +1619,12 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 
 @mcp.tool()
-def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Create a new deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy is supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Only explicit generation_mode='legacy' is accepted as an intentional simple path; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
+def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None, design_yaml: str | None = None) -> list[TextContent | ImageContent]:
+    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. Choose separated only when supplying human-readable QMD content blocks plus a matching design_yaml string; QMD uses ## slides, ::: {#block-id}, ### headings, - bullet lines, and **strong** spans, while coordinates/styles live in design_yaml. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Read status, design_check, warnings and design_warning separately in the confirmation record. Contract mismatches return status=incomplete and must be fixed with deck_update using the same deck_id. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review."""
+    if generation_mode not in {"freeform", "legacy", "separated"}:
+        raise DeckError("generation_mode must be freeform, legacy, or separated")
+    if design_yaml is not None and not isinstance(design_yaml, str):
+        raise DeckError("design_yaml must be a YAML string")
     title, subtitle, qmd_body = _normalize_qmd_input(qmd_body, title, subtitle)
     title, subtitle = title or "", subtitle or ""
     decoded_images = _decode_image_payloads(images)
@@ -1585,8 +1635,10 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     shutil.copy2(template / "template.pptx", deck_dir / "template.pptx")
     shutil.copy2(template / "style.css", deck_dir / "style.css")
     qmd = deck_dir / "deck.qmd"
+    if design_yaml is not None:
+        (deck_dir / "deck.design.yaml").write_text(design_yaml, encoding="utf-8", newline="\n")
     _store_image_payloads(deck_dir, decoded_images)
-    _write_qmd(qmd, title, subtitle, qmd_body, generation_mode)
+    _write_qmd(qmd, title, subtitle, qmd_body, generation_mode, template_id if generation_mode == "separated" else None)
     now = _now()
     metadata = {"deck_id": deck_id, "name": name, "title": title, "subtitle": subtitle, "template_id": template_id, "created_at": now, "updated_at": now}
     (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1609,14 +1661,18 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 
 @mcp.tool()
-def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Preserve unchanged slide IDs, content, notes, assets, and designed slide-elements when replacing complete QMD. Read status and design_check in the first JSON block. If status is incomplete, the saved deck is a draft: fix the blocking pages with deck_update using the same deck_id. Only explicit generation_mode='legacy' is accepted as an intentional simple path; do not switch modes just to bypass the check. If status is failed, follow the returned error. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review; record warnings and design_warning separately in the confirmation record."""
+def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None) -> list[TextContent | ImageContent]:
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. For separated mode, provide design_yaml to replace the saved deck.design.yaml or omit it to reuse that saved file. QMD uses ## slides, ::: {#block-id}, ### headings, - bullet lines, and **strong** spans; geometry and visual styles belong in design_yaml. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. Contract mismatches return status=incomplete and remain a draft for correction with this tool. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review."""
+    if generation_mode is not None and generation_mode not in {"freeform", "legacy", "separated"}:
+        raise DeckError("generation_mode must be freeform, legacy, or separated")
+    if design_yaml is not None and not isinstance(design_yaml, str):
+        raise DeckError("design_yaml must be a YAML string")
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         try:
             _deck_dir, _metadata, qmd = _read_deck(deck_id)
             lock_mode = _qmd_generation_mode(qmd)
         except Exception:
-            lock_mode = generation_mode if generation_mode in {"freeform", "legacy"} else "legacy"
+            lock_mode = generation_mode if generation_mode in {"freeform", "legacy", "separated"} else "legacy"
         return _failed_render_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, lock_mode)
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
@@ -1638,8 +1694,11 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
             slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
             qmd_body = preserve_matching_slide_ids(qmd_body, old_body, slide_level)
+        if design_yaml is not None:
+            (deck_dir / "deck.design.yaml").write_text(design_yaml, encoding="utf-8", newline="\n")
         _store_image_payloads(deck_dir, decoded_images)
-        _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode)
+        _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode,
+                   (str(metadata.get("template_id", "")) or None) if new_mode == "separated" else None)
         metadata["title"] = new_title
         metadata["subtitle"] = new_subtitle
         metadata["updated_at"] = _now()
@@ -1673,6 +1732,8 @@ def _qmd_generation_mode(qmd_path: Path) -> str:
     front = re.match(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.DOTALL)
     if front and re.search(r"(?m)^md-slide-tool-format:\s*['\"]?freeform-v1['\"]?\s*(?:#.*)?$", front.group(1)):
         return "freeform"
+    if front and re.search(r"(?m)^md-slide-tool-format:\s*['\"]?separated-v1['\"]?\s*(?:#.*)?$", front.group(1)):
+        return "separated"
     return "legacy"
 
 
