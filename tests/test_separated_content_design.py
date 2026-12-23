@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from pptx import Presentation
+
+from scripts.separated_content_design import SeparationError, compose
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / "mcp" / "templates" / "company_blue" / "template.pptx"
+
+
+class SeparatedContentDesignTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        shutil.copy2(TEMPLATE, self.root / "template.pptx")
+        self.qmd = self.root / "deck.qmd"
+        self.design = self.root / "deck.design.yaml"
+        self.output = self.root / "deck.pptx"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _qmd(self, body: str):
+        self.qmd.write_text(
+            "---\ntitle: 試作\nreference-doc: template.pptx\ntemplate-id: company_blue\n---\n\n" + body,
+            encoding="utf-8",
+        )
+
+    def _design(self, slides):
+        import yaml
+
+        self.design.write_text(yaml.safe_dump({"slides": slides}, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def _one_block_design(self, block_id="card", **block):
+        value = {"x": 2, "y": 2, "width": 9, "height": 5, "shape": "round_rect", "fill": "white",
+                 "line_color": "#0066FF", "line_width": 4.5, **block}
+        self._design([{"slide_id": "slide-one", "blocks": {block_id: value}, "elements": []}])
+
+    def test_card_splits_heading_and_body_and_renders_role_styles(self):
+        self._qmd('## 忘れ物を防ぐ {slide-id="slide-one"}\n\n::: {#card}\n### 忘れ物 **重要**\n出発前に **必要品を確認** する。\n:::\n\n::: {.notes}\n口頭で具体例を補足する。\n:::\n')
+        self._one_block_design("card", styles={"heading": {"font_size": 22, "bold": True, "color": "#0066FF"},
+                                                "body": {"font_size": 18, "color": "#000000"}})
+        result = compose(self.qmd, self.design, self.output)
+        self.assertTrue(self.output.is_file())
+        self.assertTrue(any("partial inline strong in heading" in warning for warning in result.warnings))
+        self.assertTrue(any("partial inline strong was flattened" in warning for warning in result.warnings))
+        prs = Presentation(str(self.output))
+        slide = prs.slides[0]
+        boxes = {shape.name: shape for shape in slide.shapes if shape.name.startswith("mdst-freeform-")}
+        self.assertIn("忘れ物を防ぐ", [shape.text for shape in slide.shapes if shape.has_text_frame])
+        self.assertEqual(boxes["mdst-freeform-card-frame"].text, "")
+        heading = boxes["mdst-freeform-card-heading"]
+        self.assertEqual(heading.text, "忘れ物 重要")
+        body = next(shape for name, shape in boxes.items() if "card-body" in name)
+        self.assertEqual(body.text, "出発前に 必要品を確認 する。")
+        self.assertEqual(body.text_frame.paragraphs[0].runs[0].font.color.rgb, (0, 0, 0))
+        self.assertIn("口頭で具体例", slide.notes_slide.notes_text_frame.text)
+        self.assertEqual(heading.left, boxes["mdst-freeform-card-frame"].left + int(0.45 * 360000))
+
+    def test_whole_line_strong_uses_strong_style(self):
+        self._qmd('## 強調 {slide-id="slide-one"}\n\n::: {#card}\n### 持ち物\n**必要品を確認**\n通常の説明\n:::\n')
+        self._one_block_design("card", styles={"body": {"font_size": 18, "color": "#000000"},
+                                                "strong": {"color": "#0066FF", "bold": True}})
+        result = compose(self.qmd, self.design, self.output)
+        slide = Presentation(str(self.output)).slides[0]
+        strong = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-card-body-1")
+        normal = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-card-body-2")
+        self.assertEqual(strong.text, "必要品を確認")
+        self.assertEqual(strong.text_frame.paragraphs[0].runs[0].font.color.rgb, (0, 102, 255))
+        self.assertTrue(strong.text_frame.paragraphs[0].runs[0].font.bold)
+        self.assertEqual(normal.text_frame.paragraphs[0].runs[0].font.color.rgb, (0, 0, 0))
+        self.assertEqual(result.warnings, [])
+
+    def test_multiple_headings_after_first_become_body_text_without_markers(self):
+        self._qmd('## 複数見出し {slide-id="slide-one"}\n\n::: {#card}\n### 最初\n### 二つ目\n説明\n:::\n')
+        self._one_block_design("card")
+        compose(self.qmd, self.design, self.output)
+        labels = [shape.text for shape in Presentation(str(self.output)).slides[0].shapes if shape.has_text_frame]
+        self.assertIn("最初", labels)
+        self.assertIn("二つ目", labels)
+        self.assertNotIn("### 二つ目", labels)
+
+    def test_no_shape_and_width_aliases_make_text_block(self):
+        self._qmd('## 表紙 {slide-id="slide-one"}\n\n::: {#subtitle}\n旅行の準備を進めます。\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"subtitle": {"x": 2, "y": 3, "w": 8, "h": 2}}, "elements": []}])
+        compose(self.qmd, self.design, self.output)
+        slide = Presentation(str(self.output)).slides[0]
+        self.assertTrue(any(shape.name == "mdst-freeform-subtitle-body-1" and shape.text == "旅行の準備を進めます。" for shape in slide.shapes))
+        self.assertFalse(any(shape.name == "mdst-freeform-subtitle-frame" for shape in slide.shapes))
+
+    def test_design_reference_to_missing_qmd_block_is_rejected(self):
+        self._qmd('## A {slide-id="slide-one"}\n\n::: {#present}\n本文\n:::\n')
+        self._one_block_design("missing")
+        with self.assertRaisesRegex(SeparationError, "slide-one, block missing: design references"):
+            compose(self.qmd, self.design, self.output)
+
+    def test_unassigned_qmd_block_is_rejected(self):
+        self._qmd('## A {slide-id="slide-one"}\n\n::: {#unassigned}\n本文\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {}, "elements": []}])
+        with self.assertRaisesRegex(SeparationError, "slide-one, block unassigned: QMD block has no design assignment"):
+            compose(self.qmd, self.design, self.output)
+
+    def test_duplicate_qmd_block_id_is_rejected(self):
+        self._qmd('## A {slide-id="slide-one"}\n\n::: {#same}\na\n:::\n\n::: {#same}\nb\n:::\n')
+        self._one_block_design("same")
+        with self.assertRaisesRegex(SeparationError, "slide-one, block same: duplicate QMD block id"):
+            compose(self.qmd, self.design, self.output)
+
+    def test_duplicate_design_block_id_is_rejected(self):
+        self._qmd('## A {slide-id="slide-one"}\n\n::: {#same}\na\n:::\n')
+        self._one_block_design("same")
+        self.design.write_text("slides:\n- slide_id: slide-one\n  blocks:\n    same: {}\n    same: {}\n", encoding="utf-8")
+        with self.assertRaisesRegex(SeparationError, "slide slide-one, block same: duplicate design block id"):
+            compose(self.qmd, self.design, self.output)
+
+    def test_duplicate_style_key_is_not_reported_as_duplicate_block_id(self):
+        self._qmd('## A {slide-id="slide-one"}\n\n::: {#same}\na\n:::\n')
+        self.design.write_text(
+            "slides:\n- slide_id: slide-one\n  blocks:\n    same:\n      styles:\n        body:\n          font_size: 18\n          font_size: 19\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(SeparationError, "slide slide-one: design YAML has duplicate key 'font_size'") as caught:
+            compose(self.qmd, self.design, self.output)
+        self.assertNotIn("duplicate design block id", str(caught.exception))
+
+    def test_visible_text_outside_block_is_rejected(self):
+        self._qmd('## A {slide-id="slide-one"}\n\n未割当の段落\n\n::: {#card}\n本文\n:::\n')
+        self._one_block_design("card")
+        with self.assertRaisesRegex(SeparationError, "slide slide-one: visible text outside a content block"):
+            compose(self.qmd, self.design, self.output)
+
+    def test_slide_id_mismatch_is_rejected(self):
+        self._qmd('## A {slide-id="slide-one"}\n\n::: {#card}\n本文\n:::\n')
+        self._design([{"slide_id": "slide-other", "blocks": {"card": {"x": 1, "y": 1, "w": 2, "h": 2}}}])
+        with self.assertRaisesRegex(SeparationError, "slide_id mismatch: QMD slide slide-one"):
+            compose(self.qmd, self.design, self.output)
+
+
+if __name__ == "__main__":
+    unittest.main()
