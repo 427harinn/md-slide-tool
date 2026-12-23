@@ -1049,14 +1049,15 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertIsInstance(summary["warnings"], list)
 
                 # Same deck_id update: a valid fence beside a sub-heading
-                # passes, and design_warning follows the check (null).
+                # remains incomplete, and design_warning follows the check.
                 fixed_body = "## Slide\n\n### 補足\n\n```slide-elements\n- {id: a, type: arrow, x: 2, y: 5, width: 4, height: 0}\n```\n"
                 fixed = server.deck_update(summary["deck_id"], fixed_body)
                 fixed_summary = json.loads(fixed[0].text)
                 self.assertEqual(fixed_summary["deck_id"], summary["deck_id"])
-                self.assertEqual(fixed_summary["status"], "success")
-                self.assertEqual(fixed_summary["design_check"]["state"], "passed")
-                self.assertIsNone(fixed_summary["design_warning"])
+                self.assertEqual(fixed_summary["status"], "incomplete")
+                self.assertEqual(fixed_summary["design_check"]["state"], "blocked")
+                self.assertEqual(fixed_summary["design_check"]["issues"][0]["code"], "body_with_slide_elements")
+                self.assertIsNotNone(fixed_summary["design_warning"])
 
                 explicit_legacy = server.deck_render("company_blue", "Legacy", "Title", "Subtitle", "## Slide\n\nText", "legacy")
                 legacy_summary = json.loads(explicit_legacy[0].text)
@@ -1113,9 +1114,16 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(check(zero_alias)["issues"][0]["code"], "no_effective_elements")
         w_wins = "## S\n\n```slide-elements\n- {id: c, type: shape, shape: round_rect, x: 1, y: 1, w: 0, width: 5, h: 3}\n```\n"
         self.assertEqual(check(w_wins)["issues"][0]["code"], "no_effective_elements")
-        # A sub-heading beside a valid fence is not a separate slide.
+        # Every non-empty line left beside a valid fence is rendered as body.
         subheaded = "## S\n\n### 補足\n\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"Hello\"}\n```\n"
-        self.assertEqual(check(subheaded)["state"], "passed")
+        self.assertEqual(check(subheaded)["state"], "blocked")
+        self.assertEqual(check(subheaded)["issues"][0]["code"], "body_with_slide_elements")
+        directive = "## S\n\n:::\n\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"Hello\"}\n```\n"
+        self.assertEqual(check(directive)["issues"][0]["code"], "body_with_slide_elements")
+        fenced = "## S\n\n```\n\n```slide-elements\n- {id: t, type: text, x: 1, y: 1, w: 5, h: 1, text: \"Hello\"}\n```\n"
+        self.assertEqual(check(fenced)["issues"][0]["code"], "body_with_slide_elements")
+        notes_only = "## S\n\n::: {.notes}\nPresenter note\n:::\n\n" + single.split("\n", 2)[2]
+        self.assertEqual(check(notes_only)["state"], "passed")
         # Explicit legacy is accepted_simple; count mismatch is not_checked.
         legacy = check("## S\n\nText\n", mode="legacy")
         self.assertEqual(legacy["state"], "accepted_simple")

@@ -935,11 +935,10 @@ def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
             _extract_notes(slide)
             fence_present = any(line.strip().startswith("```slide-elements") for line in slide["lines"])
             _remaining, elements = _extract_elements(slide["lines"], number)
-            # Headings, notes (already extracted), and block-directive or
-            # fence markers are not substantive body text; everything else
-            # left beside the elements is drawn as plain body text and
-            # would overlap the designed composition.
-            has_body = any(line.strip() and not line.lstrip().startswith(("#", ":::", "```", "~~~")) for line in _remaining)
+            # Notes, slide-level headings, and slide-elements fences have
+            # already been removed; every remaining non-empty line is drawn
+            # as body text and would overlap the designed composition.
+            has_body = any(line.strip() for line in _remaining)
             effective = []
             for element in elements:
                 if not isinstance(element, dict):
