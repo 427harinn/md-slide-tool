@@ -1069,11 +1069,25 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertEqual(invalid_summary["design_check"]["issues"][0]["code"], "separated_contract_violation")
                 self.assertTrue(invalid_summary["warnings"])
                 self.assertIsNotNone(invalid_summary["design_warning"])
+                self.assertTrue((deck_dir / "deck.pptx").is_file())
+                metadata = json.loads((deck_dir / "deck.json").read_text(encoding="utf-8"))
+                self.assertTrue(metadata["render_failed"])
+
+                preview = server.deck_preview(deck_id)
+                preview_summary = json.loads(preview[0].text)
+                self.assertEqual(preview_summary["slide_count"], 1)
+                self.assertTrue(any(block.type == "image" for block in preview[1:]))
+                self.assertEqual(preview_summary["status"], "incomplete")
+                self.assertEqual(preview_summary["design_check"]["state"], "not_checked")
+                self.assertTrue(preview_summary["warnings"])
+                self.assertIn("Separated content/design contract failed", preview_summary["warnings"][0])
+                self.assertIsNotNone(preview_summary["design_warning"])
 
                 mismatched_design = server.deck_update(deck_id, qmd_body, design_yaml=design.replace("slide-one", "slide-other"))
                 mismatch_summary = json.loads(mismatched_design[0].text)
                 self.assertEqual(mismatch_summary["status"], "incomplete")
                 self.assertIn("slide_id mismatch", mismatch_summary["warnings"][0])
+                self.assertEqual(json.loads(server.deck_preview(deck_id)[0].text)["status"], "incomplete")
 
                 missing_design = server.deck_render("company_blue", "Separated missing", "Checklist", "", qmd_body,
                                                      generation_mode="separated")

@@ -1510,6 +1510,8 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
                     error = str(payload.get("error", error))
                 except (ValueError, AttributeError):
                     pass
+                metadata["last_warnings"] = [f"Separated content/design contract failed: {error}"]
+                _mark_render_failed(deck_dir, metadata)
                 return _separation_incomplete_response(deck_id, qmd, error)
             _mark_render_failed(deck_dir, metadata)
             return failed_response({"deck_id": deck_id, "status": "failed", "stage": exc.stage, "exit_code": exc.exit_code, "error": str(exc), "stderr_tail": exc.stderr_tail})
