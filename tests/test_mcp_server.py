@@ -20,6 +20,7 @@ from unittest.mock import patch
 from pptx.dml.color import RGBColor
 from pptx.enum.dml import MSO_FILL_TYPE
 from pptx import Presentation
+from pptx.util import Inches
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
 from pptx.enum.text import PP_ALIGN
 
@@ -764,17 +765,62 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(accent.auto_shape_type, MSO_SHAPE.PARALLELOGRAM)
         self.assertEqual(accent.fill.type, MSO_FILL_TYPE.SOLID)
         self.assertEqual(accent.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        self.assertEqual(accent.fill.fore_color.rgb, RGBColor(0xF4, 0xB7, 0x40))
+        self.assertEqual(
+            tuple(round(value / 360000, 2) for value in (accent.left, accent.top, accent.width, accent.height)),
+            (2.16, 2.41, 2.2, 1.45),
+        )
         accent_label = next(shape for shape in page.shapes if shape.name == "Accent Example Caption")
-        self.assertIn("\u5fc5\u8981\u306a\u533a\u5225", accent_label.text)
-        self.assertIn("\u7406\u7531\u304c\u3042\u308b\u5834\u5408\u306e\u307f", accent_label.text)
-        self.assertIn("\u8272\u306f\u4e00\u4f8b", accent_label.text)
-        self.assertNotIn("\u5358\u8abf", accent_label.text)
-        self.assertLess(accent.top + accent.height, accent_label.top)
+        self.assertEqual(accent_label.text, "アクセント図形の追加例\n必要な区別がある場合のみ（色は一例）")
+        self.assertEqual(len(accent_label.text_frame.paragraphs), 2)
+        self.assertEqual(accent_label.width, Inches(3.00))
+        self.assertEqual(accent_label.height, Inches(0.60))
+        self.assertEqual(accent_label.left, Inches(1.90))
+        self.assertEqual(accent_label.top, Inches(0.92))
+        for paragraph in accent_label.text_frame.paragraphs:
+            for run in paragraph.runs:
+                self.assertEqual(run.font.name, "Noto Sans JP")
+                self.assertEqual(run.font.size.pt, 11)
         horizontal_divider = next(shape for shape in page.shapes if shape.name == "Horizontal Divider Example")
         self.assertFalse(horizontal_divider.text.strip())
-        self.assertEqual(tuple(round(value / 360000, 2) for value in (horizontal_divider.left, horizontal_divider.top, horizontal_divider.width, horizontal_divider.height)), (9.3, 5.0, 2.2, 0.19))
+        self.assertEqual(horizontal_divider.fill.fore_color.rgb, RGBColor(0x00, 0x66, 0xFF))
+        self.assertEqual(
+            tuple(round(value / 360000, 2) for value in (horizontal_divider.left, horizontal_divider.top, horizontal_divider.width, horizontal_divider.height)),
+            (2.16, 4.95, 2.2, 0.19),
+        )
         divider_caption = next(shape for shape in page.shapes if shape.name == "Divider Example Caption")
-        self.assertLess(horizontal_divider.top + horizontal_divider.height, divider_caption.top)
+        self.assertEqual(divider_caption.text, "仕切り棒の追加例（色は一例）")
+        self.assertEqual(divider_caption.width, Inches(3.00))
+        self.assertEqual(divider_caption.height, Inches(0.32))
+        self.assertEqual(divider_caption.left, Inches(1.90))
+        self.assertEqual(divider_caption.top, Inches(1.84))
+        for paragraph in divider_caption.text_frame.paragraphs:
+            for run in paragraph.runs:
+                self.assertEqual(run.font.name, "Noto Sans JP")
+                self.assertEqual(run.font.size.pt, 11)
+
+        def overlaps(first, second):
+            return (
+                first.left < second.left + second.width
+                and first.left + first.width > second.left
+                and first.top < second.top + second.height
+                and first.top + first.height > second.top
+            )
+
+        for first, second in (
+            (accent, accent_label),
+            (horizontal_divider, divider_caption),
+            (accent_label, divider_caption),
+            (accent, divider_caption),
+            (horizontal_divider, accent_label),
+        ):
+            self.assertFalse(overlaps(first, second), f"{first.name} overlaps {second.name}")
+        adjusted_names = {accent.name, accent_label.name, horizontal_divider.name, divider_caption.name}
+        for existing in page.shapes:
+            if existing.name in adjusted_names:
+                continue
+            for adjusted in (accent, accent_label, horizontal_divider, divider_caption):
+                self.assertFalse(overlaps(adjusted, existing), f"{adjusted.name} overlaps {existing.name}")
 
         point_rectangle = next(shape for shape in page.shapes if shape.name == "Point Rectangle Gray")
         self.assertEqual(point_rectangle.shape_type, MSO_SHAPE_TYPE.AUTO_SHAPE)
