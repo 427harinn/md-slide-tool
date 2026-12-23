@@ -267,9 +267,16 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertIn(phrase, result["content"])
         for phrase in ("get_creation_guide → templates_list → template_info", "各ページで何を伝えるか", "不要な文は言い換えず削除", "タイトル・本文・ノートを資料全体の順序で読み直し", "deck_get_qmd", "deck_preview", "presenter_notes.complete", "missing_images", "deck_id"):
             self.assertIn(phrase, result["workflow"])
+        for phrase in ("主点", "必要画像の目的・素材状況", "image_proposals", "asset_status", "文字で成立する構図"):
+            self.assertIn(phrase, result["workflow"])
+        for phrase in ("element the audience should look at first", "Use frames when they help", "Show sequence or direction through position, numbering, or arrows", "make it the primary element"):
+            self.assertIn(phrase, result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
-        self.assertEqual(server.MCP_INSTRUCTIONS, "For slide creation or revision, start with get_creation_guide. Follow the returned workflow and design guide through design, QMD generation, and independent review. Review content and presenter-note wording before writing QMD and again during verification.")
+        self.assertIn("Design page relationships before positions and formatting", server.MCP_INSTRUCTIONS)
+        self.assertIn("blocks do not need frames", server.MCP_INSTRUCTIONS)
+        self.assertIn("Report needed images as proposals", server.MCP_INSTRUCTIONS)
+        self.assertEqual(len(server.mcp._tool_manager._tools), 12)
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         for tool in (server.deck_render, server.deck_update):
             self.assertIn("Complete the content and wording review in the guide before submitting QMD.", tool.__doc__)

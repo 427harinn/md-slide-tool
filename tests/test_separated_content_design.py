@@ -108,6 +108,50 @@ class SeparatedContentDesignTests(unittest.TestCase):
         self.assertTrue(any(shape.name == "mdst-freeform-subtitle-body-1" and shape.text == "旅行の準備を進めます。" for shape in slide.shapes))
         self.assertFalse(any(shape.name == "mdst-freeform-subtitle-frame" for shape in slide.shapes))
 
+    def test_text_rows_use_natural_heights_and_leave_space_below(self):
+        self._qmd('## 説明 {slide-id="slide-one"}\n\n::: {#point}\n### 要点\n短い説明\nもう一つ\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"point": {
+            "x": 2, "y": 3, "width": 10, "height": 8,
+            "styles": {"heading": {"font_size": 24}, "body": {"font_size": 18}},
+        }}, "elements": []}])
+        compose(self.qmd, self.design, self.output)
+        slide = Presentation(str(self.output)).slides[0]
+        heading = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-point-heading")
+        first = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-point-body-1")
+        second = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-point-body-2")
+        self.assertAlmostEqual(heading.height / 360000, 24 * 2.54 / 72 * 1.25, places=2)
+        self.assertAlmostEqual(first.height / 360000, 18 * 2.54 / 72 * 1.25, places=2)
+        self.assertAlmostEqual(second.top, first.top + first.height)
+        self.assertGreater(3 + 8 - (second.top + second.height) / 360000, 5)
+
+    def test_short_block_rejects_text_that_cannot_fit_natural_line_heights(self):
+        self._qmd('## 短い枠 {slide-id="slide-one"}\n\n::: {#point}\n### 要点\n説明その一\n説明その二\n説明その三\n説明その四\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"point": {
+            "x": 2, "y": 3, "width": 4, "height": 3.5,
+            "styles": {"heading": {"font_size": 24}, "body": {"font_size": 18}},
+        }}, "elements": []}])
+        with self.assertRaisesRegex(SeparationError, "height is too small for its text at the selected font sizes"):
+            compose(self.qmd, self.design, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_slide_level_elements_render_line_and_image_with_explanation(self):
+        from PIL import Image
+
+        image_path = self.root / "example.png"
+        Image.new("RGB", (20, 10), "blue").save(image_path)
+        (self.root / "images").mkdir()
+        shutil.copy2(image_path, self.root / "images" / image_path.name)
+        self._qmd('## 手順 {slide-id="slide-one"}\n\n::: {#explanation}\n操作画面の説明\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"explanation": {"x": 15, "y": 3, "w": 8, "h": 3}}, "elements": [
+            {"id": "subject-image", "type": "image", "src": "images/example.png", "x": 2, "y": 3, "w": 10, "h": 5},
+            {"id": "next", "type": "arrow", "x": 12, "y": 4, "w": 2, "h": 0, "color": "accent"},
+        ]}])
+        compose(self.qmd, self.design, self.output)
+        slide = Presentation(str(self.output)).slides[0]
+        self.assertTrue(any(shape.shape_type == 13 for shape in slide.shapes))
+        self.assertTrue(any(shape.name == "mdst-freeform-next" for shape in slide.shapes))
+        self.assertTrue(any(shape.text == "操作画面の説明" for shape in slide.shapes if shape.has_text_frame))
+
     def test_design_reference_to_missing_qmd_block_is_rejected(self):
         self._qmd('## A {slide-id="slide-one"}\n\n::: {#present}\n本文\n:::\n')
         self._one_block_design("missing")

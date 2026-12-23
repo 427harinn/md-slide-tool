@@ -29,11 +29,11 @@ Before writing QMD, decide:
 
 1. Purpose, audience, and overall flow.
 2. Each page's role, main point, relevant source facts, and what the audience needs to understand, decide, or do.
-3. Identify the relationship the audience needs to see (for example, comparison, sequence, grouping, cause and effect, or a single main point). Choose a composition that makes that relationship clear. Decide the main element, text roles and visual hierarchy, region sizes, alignment, and the relationship between labels and the elements they describe. Repeat a composition when pages have a comparable role; otherwise reconsider whether it serves the message.
+3. Identify the relationship the audience needs to see (for example, comparison, sequence, grouping, cause and effect, or a single main point), and the element the audience should look at first. Choose a composition that makes the relationship clear. Decide the main element, text roles and visual hierarchy, region sizes, alignment, and the relationship between labels and the elements they describe. If the relationship and grouping remain clear without frames, consider text, alignment, whitespace, or divider lines. Use frames when they help the audience recognize a boundary or information unit. Show sequence or direction through position, numbering, or arrows. When an image or number carries the main point, make it the primary element. Repeat a composition when pages have a comparable role; otherwise reconsider whether it serves the message.
 4. Materials, required on-slide wording, assets, region sizes, and whitespace that support that composition.
 5. Presenter notes and transitions; review the wording and remove unnecessary content before writing QMD.
 
-Record the design and selected materials before authoring QMD. Refine these decisions together when needed; do not decide the design ad hoc while arranging elements.
+Record the design and selected materials before authoring QMD. For each page, briefly record its main point, relationship, composition and reason (including why frames are needed or omitted), largest element, text hierarchy and order, and needed images with their purpose and asset status. Review the whole sequence for reasons behind repeated compositions and for comparisons that need to remain possible. Refine these decisions together when needed; do not decide the design ad hoc while arranging elements.
 
 ## Template materials
 
@@ -55,7 +55,7 @@ Personal preferences are inputs to the current request, not global design defaul
 
 ## Whitespace
 
-Use the full canvas when the content benefits from it; do not confuse using space with filling every part of it. Do not enlarge an element or add an illustration only to reduce empty space. A page with only an image or banner may center it at an appropriate size and retain open space around it.
+Use whitespace when grouping, visual direction, and hierarchy are clear. Tighten line spacing and bring related terms and explanations closer; consider shrinking or removing a frame, or enlarging the main point. Do not add text, images, frames, or scale elements up only to fill empty space. A page with only an image or banner may center it at an appropriate size and retain open space around it.
 
 ## Typography and alignment
 
@@ -77,6 +77,7 @@ Review the template's colors, shapes, and accents as design evidence, then choos
 
 ## Images and other assets
 
+- Decide image need, availability, and treatment separately. Images are candidates when they show a real object, interface, finished work, or verification result; explain a use, spatial relationship, or concrete situation; or are themselves the subject. Skip images that add only atmosphere, repeat an explanation that text already makes clear, or reuse an image without adding meaning. Before generation, record for each candidate: page, subject, asset type, reason, placement, whether it is required or optional, and whether it is already available. If a required image is missing, state exactly what asset is needed and leave the page incomplete. Do not stop production for an optional asset; use a composition that works with text and report the image as an optional proposal. After generation, report any optional image that could improve understanding, with `page`, `subject`, `reason`, `priority`, and `asset_status`. Do not list an unregistered optional image as a required reference. Do not replace important evidence with a similar AI-generated image.
 - Check the source's usage terms before using a free asset.
 - Record its source, creator, and license in presenter notes or another project record.
 - Do not use unrelated assets to fill whitespace. If no suitable asset is available, leave it out and report that choice.
