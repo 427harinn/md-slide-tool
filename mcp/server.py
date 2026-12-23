@@ -472,7 +472,17 @@ def shape_and_color_samples(template_id: str) -> dict[str, Any]:
     arrow = {"shape": "block_arrow"}
     if template_id in colors:
         arrow["fill_color_hex"] = colors[template_id]
-    return {"card": card, "arrow": arrow}
+    samples = {"card": card, "arrow": arrow}
+    if template_id == "company_blue":
+        samples["point_rectangle"] = {
+            "shape": "rectangle",
+            "fill_color_hex": "#E7E6E6",
+            "line": "none",
+            "role": "point_callout",
+            "qmd": {"shape": "rectangle", "fill": "#E7E6E6", "line_color": "none"},
+            "usage": "Use this material to display a point or key takeaway; it has a separate role from the card material.",
+        }
+    return samples
 
 
 HOW_TO_DESIGN_WITH_THIS_TEMPLATE = [
