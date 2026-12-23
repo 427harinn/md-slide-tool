@@ -269,12 +269,13 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertIn(phrase, result["workflow"])
         for phrase in ("主点", "必要画像の目的・素材状況", "image_proposals", "asset_status", "文字で成立する構図"):
             self.assertIn(phrase, result["workflow"])
-        for phrase in ("element the audience should look at first", "Use frames when they help", "Show sequence or direction through position, numbering, or arrows", "make it the primary element"):
+        for phrase in ("element the audience should look at first", "Identify what the audience must distinguish, associate, compare, follow, or notice first", "The audience's ability to interpret the relationship determines the treatment, independently of frame count", "Use arrows or numbering for an actual sequence or direction", "make it the primary element"):
             self.assertIn(phrase, result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
-        self.assertIn("Design page relationships before positions and formatting", server.MCP_INSTRUCTIONS)
-        self.assertIn("blocks do not need frames", server.MCP_INSTRUCTIONS)
+        self.assertIn("Design each page's information relationships before positions and formatting", server.MCP_INSTRUCTIONS)
+        self.assertIn("choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear", server.MCP_INSTRUCTIONS)
+        self.assertNotIn("blocks do not need frames", server.MCP_INSTRUCTIONS)
         self.assertIn("Report needed images as proposals", server.MCP_INSTRUCTIONS)
         self.assertEqual(len(server.mcp._tool_manager._tools), 12)
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")

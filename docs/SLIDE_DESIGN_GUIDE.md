@@ -29,7 +29,7 @@ Before writing QMD, decide:
 
 1. Purpose, audience, and overall flow.
 2. Each page's role, main point, relevant source facts, and what the audience needs to understand, decide, or do.
-3. Identify the relationship the audience needs to see (for example, comparison, sequence, grouping, cause and effect, or a single main point), and the element the audience should look at first. Choose a composition that makes the relationship clear. Decide the main element, text roles and visual hierarchy, region sizes, alignment, and the relationship between labels and the elements they describe. If the relationship and grouping remain clear without frames, consider text, alignment, whitespace, or divider lines. Use frames when they help the audience recognize a boundary or information unit. Show sequence or direction through position, numbering, or arrows. When an image or number carries the main point, make it the primary element. Repeat a composition when pages have a comparable role; otherwise reconsider whether it serves the message.
+3. Identify the relationship the audience needs to see (for example, comparison, sequence, grouping, cause and effect, or a single main point), and the element the audience should look at first. Choose a composition that makes the relationship clear. Decide the main element, text roles and visual hierarchy, region sizes, alignment, and the relationship between labels and the elements they describe. Apply the guidance in [Cards, frames, and dividers](#cards-frames-and-dividers) when choosing how to show those relationships. When an image or number carries the main point, make it the primary element. Repeat a composition when pages have a comparable role; otherwise reconsider whether it serves the message.
 4. Materials, required on-slide wording, assets, region sizes, and whitespace that support that composition.
 5. Presenter notes and transitions; review the wording and remove unnecessary content before writing QMD.
 
@@ -55,7 +55,7 @@ Personal preferences are inputs to the current request, not global design defaul
 
 ## Whitespace
 
-Use whitespace when grouping, visual direction, and hierarchy are clear. Tighten line spacing and bring related terms and explanations closer; consider shrinking or removing a frame, or enlarging the main point. Do not add text, images, frames, or scale elements up only to fill empty space. A page with only an image or banner may center it at an appropriate size and retain open space around it.
+Use whitespace when grouping, visual direction, and hierarchy are clear. Tighten line spacing and bring related terms and explanations closer; consider adjusting or removing a frame only when the remaining layout keeps membership, reading order, and hierarchy clear, and rebuild the composition when it does not. The main point may be enlarged when that strengthens its hierarchy. Do not add text, images, frames, or scale elements up only to fill empty space. A page with only an image or banner may center it at an appropriate size and retain open space around it.
 
 ## Typography and alignment
 
@@ -65,7 +65,11 @@ Use whitespace when grouping, visual direction, and hierarchy are clear. Tighten
 
 ## Cards, frames, and dividers
 
-Use a card, frame, or divider when it helps the audience recognize a meaningful group or separation. Keep an illustration and its name together in the same group when they describe one item. Text-only frames and strong divider lines are valid when they suit the content. Choose shapes, colors, fills, and line weights to match the template and the user's stated preferences; this guide does not prescribe one visual treatment.
+Identify what the audience must distinguish, associate, compare, follow, or notice first. Choose grouping and emphasis using alignment, proximity, spacing, type hierarchy, dividers, backgrounds, frames, numbering, or arrows. Use a frame when its boundary helps the audience identify a meaningful information unit or distinguish adjacent groups, and use consistent treatment for comparable groups. If the composition omits or removes a frame, arrange the remaining elements so that their membership, reading order and hierarchy stay clear; removing the outline alone is insufficient when these relationships become ambiguous. Use arrows or numbering for an actual sequence or direction. The audience's ability to interpret the relationship determines the treatment, independently of frame count.
+
+Check the rendered page: what belongs together, what should be read first, and which elements correspond? Identify the role of each frame and the visual cues that make unframed groups understandable. Adjust composition when those relationships are unclear.
+
+Keep an illustration and its name together when they describe one item.
 
 Review the template's colors, shapes, and accents as design evidence, then choose what suits each page's content and role. Use accents when they clarify a key point, separate groups, or keep a page from becoming monotonous; do not scatter them as decoration without a purpose. When the template offers little relevant material, infer suitable forms and colors from its master, theme, and sample. Keep the composition suited to each page, and never cover master logos or notices with shapes.
 
@@ -105,6 +109,7 @@ After production, a reviewer other than the producer (for example, an independen
 - [ ] **Material match:** Compare card fills, outline colors and widths, corner treatment, arrow and divider styles, color roles, fonts, and font sizes with the inventory and template. For every difference, state the material value versus the actual value and the stated purpose. For added materials, confirm the role was absent and the treatment matches the closest material.
 
 - [ ] **Monotony:** Does each composition communicate the intended relationship? Where layouts repeat, identify why repetition serves the page roles, or identify a concrete change that would make the content clearer. A repeated layout alone is not a defect.
+- [ ] **Information relationships:** Can the reviewer identify every major group's membership, comparison, reading order and hierarchy from the rendered page? For each frame, identify its meaningful boundary; for unframed groups, identify the visual cues that communicate the relationship. The design record's rationale alone does not pass this check: determine whether the groups expected from the record match the groups that can actually be read on the page. Flag a concrete ambiguity and the affected information, not the number of frames.
 - [ ] **Whitespace balance:** Is whitespace distributed intentionally, so that the message, grouping and balance are clear; flag empty or cramped regions only when they undermine the composition or readability?
 - [ ] **Text hierarchy:** Are the main point and supporting text clearly distinguished by weight, size, or color, rather than all text having the same emphasis? Check the heading and explanatory text within each group, not merely the number of bold or colored elements. Identify which element is primary and why its treatment is stronger.
 - [ ] **Alignment:** Is alignment chosen by role (for example, centered headings or short labels, left-aligned explanations) and consistent within each group?
