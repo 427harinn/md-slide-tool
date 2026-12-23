@@ -523,6 +523,14 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(samples["main_color_hex"], "#27864A")
         self.assertEqual(samples["text_box"]["font"], "Noto Sans JP")
         self.assertTrue(samples["supplementary_elements"]["examples_not_requirements"])
+        self.assertEqual(
+            samples["supplementary_elements"]["priority"],
+            "Preserve selected template material roles by default. A palette or style token supplies an available value, not a required treatment. Add or change a color role only for a concrete purpose, following the design guide.",
+        )
+        self.assertEqual(
+            samples["supplementary_elements"]["contrasting_accent_shape"]["usage"],
+            "Example only; use for a needed distinction or other justified purpose when the existing treatment is insufficient, not merely for variety.",
+        )
         self.assertIn("no logos or copyright notices", samples["supplementary_elements"]["master_branding"])
 
     def test_garden_green_sample_deck_and_template_are_green_and_unbranded(self):
@@ -559,7 +567,7 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(horizontal_divider.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
         accent_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Accent Example Caption")
         divider_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Divider Example Caption")
-        self.assertEqual(accent_caption.text, "単調な時だけの追加例")
+        self.assertEqual(accent_caption.text, "\u5fc5\u8981\u306a\u533a\u5225\u306e\u305f\u3081\u306e\u8ffd\u52a0\u4f8b")
         self.assertEqual(divider_caption.text, "仕切り棒")
         self.assertGreaterEqual(accent_caption.top, accent.top + accent.height)
         self.assertGreaterEqual(divider_caption.top, horizontal_divider.top + horizontal_divider.height)
@@ -749,9 +757,10 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(accent.fill.type, MSO_FILL_TYPE.SOLID)
         self.assertEqual(accent.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
         accent_label = next(shape for shape in page.shapes if shape.name == "Accent Example Caption")
-        self.assertIn("\u5358\u8abf\u306a\u6642\u3060\u3051", accent_label.text)
+        self.assertIn("\u5fc5\u8981\u306a\u533a\u5225", accent_label.text)
         self.assertIn("\u7406\u7531\u304c\u3042\u308b\u5834\u5408\u306e\u307f", accent_label.text)
         self.assertIn("\u8272\u306f\u4e00\u4f8b", accent_label.text)
+        self.assertNotIn("\u5358\u8abf", accent_label.text)
         self.assertLess(accent.top + accent.height, accent_label.top)
         horizontal_divider = next(shape for shape in page.shapes if shape.name == "Horizontal Divider Example")
         self.assertFalse(horizontal_divider.text.strip())
