@@ -1,0 +1,336 @@
+"""Explicit prototype that composes semantic QMD blocks with deck.design.yaml."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+try:
+    from scripts.freeform_pptx import (
+        FORMAT_MARKER, FORMAT_VERSION, FreeformError, _extract_notes, _front_matter,
+        _split_slides, generate as generate_freeform,
+    )
+except ModuleNotFoundError:
+    from freeform_pptx import (
+        FORMAT_MARKER, FORMAT_VERSION, FreeformError, _extract_notes, _front_matter,
+        _split_slides, generate as generate_freeform,
+    )
+
+
+BLOCK_OPEN = re.compile(r"^\s*:::\s*\{\s*#([\w-]+)\s*\}\s*$")
+DEFAULT_STYLES: dict[str, dict[str, Any]] = {
+    "heading": {"font_size": 24, "bold": True, "color": "#0066FF", "align": "center"},
+    "body": {"font_size": 18, "bold": False, "color": "#000000", "align": "left"},
+    "strong": {"font_size": 18, "bold": True, "color": "#0066FF", "align": "left"},
+}
+CARD_INSET_CM = 0.45
+CARD_HEADING_HEIGHT_CM = 1.2
+CARD_BODY_TOP_GAP_CM = 0.18
+
+
+class SeparationError(ValueError):
+    """A content/design contract violation with a useful slide/block location."""
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Keep duplicate YAML keys observable so duplicate design IDs cannot vanish."""
+
+    def construct_mapping(self, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a design mapping", node.start_mark,
+                    f"found duplicate key {key!r}", key_node.start_mark,
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+@dataclass
+class SeparationResult:
+    output: Path
+    warnings: list[str]
+
+
+def _read_mapping(path: Path, label: str) -> dict[str, Any]:
+    source = path.read_text(encoding="utf-8")
+    try:
+        value = yaml.load(source, Loader=_UniqueKeyLoader)
+    except yaml.constructor.ConstructorError as exc:
+        duplicate = re.search(r"found duplicate key ['\"]([^'\"]+)['\"]", str(exc))
+        if duplicate and label == "design":
+            lines = source.splitlines()
+            line_number = exc.problem_mark.line
+            preceding = lines[:line_number + 1]
+            slide_id = next((match.group(1) for line in reversed(preceding)
+                             if (match := re.match(r"^\s*-?\s*slide_id:\s*['\"]?([^\s'\"]+)", line))), "unknown")
+            block_id = duplicate.group(1)
+            blocks_line = next((index for index in range(line_number, -1, -1)
+                                if re.match(r"^\s*blocks:\s*(?:#.*)?$", lines[index])), None)
+            if blocks_line is not None:
+                parent_indent = len(lines[blocks_line]) - len(lines[blocks_line].lstrip())
+                child_indent = next((len(line) - len(line.lstrip()) for line in lines[blocks_line + 1:line_number]
+                                     if line.strip() and not line.lstrip().startswith("#")), None)
+                duplicate_indent = len(lines[line_number]) - len(lines[line_number].lstrip())
+                if child_indent == duplicate_indent and child_indent is not None and child_indent > parent_indent:
+                    raise SeparationError(f"slide {slide_id}, block {block_id}: duplicate design block id") from exc
+            raise SeparationError(f"slide {slide_id}: design YAML has duplicate key {block_id!r}") from exc
+        raise SeparationError(f"{label} has an invalid YAML mapping: {exc}") from exc
+    except (OSError, yaml.YAMLError) as exc:
+        raise SeparationError(f"{label} could not be read as YAML: {exc}") from exc
+    if not isinstance(value, dict):
+        raise SeparationError(f"{label} must be a YAML mapping")
+    return value
+
+
+def _parse_content_slide(spec: dict[str, Any], number: int) -> tuple[list[dict[str, Any]], str]:
+    slide_id = spec.get("slide_id")
+    if not isinstance(slide_id, str) or not slide_id:
+        raise SeparationError(f"slide {number}: ## heading needs slide-id")
+    notes = _extract_notes(spec)
+    lines = spec["lines"]
+    blocks: list[dict[str, Any]] = []
+    remaining: list[str] = []
+    index = 0
+    while index < len(lines):
+        match = BLOCK_OPEN.match(lines[index])
+        if not match:
+            remaining.append(lines[index])
+            index += 1
+            continue
+        block_id = match.group(1)
+        block_lines: list[str] = []
+        index += 1
+        while index < len(lines) and not re.match(r"^\s*:::\s*$", lines[index]):
+            if BLOCK_OPEN.match(lines[index]):
+                raise SeparationError(f"slide {slide_id}, block {block_id}: nested content blocks are unsupported")
+            block_lines.append(lines[index])
+            index += 1
+        if index >= len(lines):
+            raise SeparationError(f"slide {slide_id}, block {block_id}: content block is not closed")
+        index += 1
+        blocks.append({"id": block_id, "lines": block_lines})
+    if any(line.strip() for line in remaining):
+        visible = next(line.strip() for line in remaining if line.strip())
+        raise SeparationError(f"slide {slide_id}: visible text outside a content block: {visible!r}")
+    seen: set[str] = set()
+    for block in blocks:
+        if block["id"] in seen:
+            raise SeparationError(f"slide {slide_id}, block {block['id']}: duplicate QMD block id")
+        seen.add(block["id"])
+    return blocks, notes
+
+
+def _design_indexes(design: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    slides = design.get("slides")
+    if not isinstance(slides, list):
+        raise SeparationError("design: slides must be an array")
+    indexed: dict[str, dict[str, Any]] = {}
+    for entry in slides:
+        if not isinstance(entry, dict) or not isinstance(entry.get("slide_id"), str):
+            raise SeparationError("design: each slide needs a slide_id")
+        slide_id = entry["slide_id"]
+        if slide_id in indexed:
+            raise SeparationError(f"slide {slide_id}: duplicate slide_id in design")
+        if not isinstance(entry.get("blocks", {}), dict):
+            raise SeparationError(f"slide {slide_id}: design blocks must be a mapping")
+        indexed[slide_id] = entry
+    return indexed
+
+
+def _resolve_style(block: dict[str, Any], role: str) -> dict[str, Any]:
+    styles = block.get("styles", {})
+    if not isinstance(styles, dict):
+        raise SeparationError(f"block {block.get('id')}: styles must be a mapping")
+    style = dict(DEFAULT_STYLES[role])
+    body = styles.get("body", {})
+    if role == "strong":
+        if isinstance(body, dict):
+            style.update(body)
+        style.update(DEFAULT_STYLES["strong"])
+        style["bold"] = True
+    override = styles.get(role, {})
+    if override is not None:
+        if not isinstance(override, dict):
+            raise SeparationError(f"block {block.get('id')}: styles.{role} must be a mapping")
+        style.update(override)
+    return style
+
+
+def _styled_text(element_id: str, text: str, box: tuple[float, float, float, float], style: dict[str, Any]) -> dict[str, Any]:
+    x, y, w, h = box
+    record: dict[str, Any] = {"id": element_id, "type": "text", "text": text, "x": x, "y": y, "w": w, "h": h}
+    for key in ("font_size", "bold", "color", "align"):
+        if key in style:
+            record[key] = style[key]
+    return record
+
+
+def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any], warnings: list[str]) -> list[dict[str, Any]]:
+    block_id = block["id"]
+    x, y = float(design["x"]), float(design["y"])
+    width = float(design.get("width", design.get("w")))
+    height = float(design.get("height", design.get("h")))
+    if width <= 0 or height <= 0:
+        raise SeparationError(f"slide {slide_id}, block {block_id}: width and height must be positive")
+    card = "shape" in design
+    heading_text: str | None = None
+    body_lines: list[tuple[str, str]] = []
+    for line in block["lines"]:
+        heading = re.match(r"^\s*###\s+(.+?)\s*$", line)
+        if heading and heading_text is None:
+            heading_raw = heading.group(1).strip()
+            heading_whole_strong = bool(re.fullmatch(r"\*\*.+\*\*", heading_raw))
+            heading_text = heading_raw.replace("**", "")
+            if "**" in heading_raw and not heading_whole_strong:
+                warnings.append(f"slide {slide_id}, block {block_id}: partial inline strong in heading was flattened; use one whole-line strong span")
+            continue
+        text = re.sub(r"^\s*###\s+", "", line).rstrip()
+        whole_strong = bool(re.fullmatch(r"\s*\*\*.+\*\*\s*", line))
+        text = text.replace("**", "")
+        if "**" in line and not whole_strong:
+            warnings.append(f"slide {slide_id}, block {block_id}: partial inline strong was flattened; use one whole-line strong span")
+        body_lines.append((text, "strong" if whole_strong else "body"))
+    records: list[dict[str, Any]] = []
+    if card:
+        records.append({
+            "id": f"{block_id}-frame", "type": "shape", "shape": design["shape"],
+            "x": x, "y": y, "w": width, "h": height,
+            "fill": design.get("fill", "white"), "line_color": design.get("line_color", "outline"),
+            "line_width": design.get("line_width", 1.5),
+        })
+        inset = min(CARD_INSET_CM, width / 8, height / 8)
+        content_x, content_w = x + inset, width - 2 * inset
+        heading_y = y + inset
+        body_y = heading_y + (CARD_HEADING_HEIGHT_CM + CARD_BODY_TOP_GAP_CM if heading_text else 0)
+        body_h = max(0.3, y + height - inset - body_y)
+        if heading_text:
+            records.append(_styled_text(f"{block_id}-heading", heading_text,
+                                        (content_x, heading_y, content_w, CARD_HEADING_HEIGHT_CM),
+                                        _resolve_style(design, "heading")))
+        active_lines = [(text, role) for text, role in body_lines if text.strip()]
+        if active_lines:
+            row_height = body_h / len(active_lines)
+            for row, (text, role) in enumerate(active_lines):
+                records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
+                                            (content_x, body_y + row * row_height, content_w, row_height),
+                                            _resolve_style(design, role)))
+    else:
+        if heading_text:
+            records.append(_styled_text(f"{block_id}-heading", heading_text,
+                                        (x, y, width, min(CARD_HEADING_HEIGHT_CM, height)), _resolve_style(design, "heading")))
+        active_lines = [(text, role) for text, role in body_lines if text.strip()]
+        if active_lines:
+            body_y = y + (CARD_HEADING_HEIGHT_CM if heading_text else 0)
+            body_h = max(0.3, height - (CARD_HEADING_HEIGHT_CM if heading_text else 0))
+            row_height = body_h / len(active_lines)
+            for row, (text, role) in enumerate(active_lines):
+                records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
+                                            (x, body_y + row * row_height, width, row_height), _resolve_style(design, role)))
+    return records
+
+
+def compose(qmd_path: Path, design_path: Path, output: Path) -> SeparationResult:
+    qmd_path, design_path, output = Path(qmd_path).resolve(), Path(design_path).resolve(), Path(output).resolve()
+    try:
+        metadata, body = _front_matter(qmd_path.read_text(encoding="utf-8"))
+    except (OSError, FreeformError) as exc:
+        raise SeparationError(f"QMD could not be read: {exc}") from exc
+    design = _read_mapping(design_path, "design")
+    design_slides = _design_indexes(design)
+    slide_specs = _split_slides(body, 2)
+    qmd_slides: dict[str, tuple[dict[str, Any], list[dict[str, Any]], str]] = {}
+    warnings: list[str] = []
+    for number, spec in enumerate(slide_specs, 1):
+        slide_id = spec.get("slide_id")
+        if not slide_id:
+            raise SeparationError(f"slide {number}: ## heading needs slide-id")
+        if slide_id in qmd_slides:
+            raise SeparationError(f"slide {slide_id}: duplicate slide_id in QMD")
+        blocks, notes = _parse_content_slide(spec, number)
+        qmd_slides[slide_id] = (spec, blocks, notes)
+    if set(qmd_slides) != set(design_slides):
+        missing_design = sorted(set(qmd_slides) - set(design_slides))
+        missing_qmd = sorted(set(design_slides) - set(qmd_slides))
+        if missing_design:
+            raise SeparationError(f"slide_id mismatch: QMD slide {missing_design[0]} has no matching design slide")
+        raise SeparationError(f"slide_id mismatch: design slide {missing_qmd[0]} has no matching QMD slide")
+
+    generated_slides: list[dict[str, Any]] = []
+    for slide_id, (spec, blocks, notes) in qmd_slides.items():
+        design_slide = design_slides[slide_id]
+        design_blocks = design_slide.get("blocks", {})
+        qmd_ids = [block["id"] for block in blocks]
+        for block_id in design_blocks:
+            if qmd_ids.count(block_id) > 1:
+                raise SeparationError(f"slide {slide_id}, block {block_id}: duplicate design block id")
+            if block_id not in qmd_ids:
+                raise SeparationError(f"slide {slide_id}, block {block_id}: design references a block missing from QMD")
+        for block in blocks:
+            block_id = block["id"]
+            if block_id not in design_blocks:
+                raise SeparationError(f"slide {slide_id}, block {block_id}: QMD block has no design assignment")
+        records: list[dict[str, Any]] = []
+        for block in blocks:
+            records.extend(_compose_block(slide_id, block, design_blocks[block["id"]], warnings))
+        decorative = design_slide.get("elements", [])
+        if not isinstance(decorative, list):
+            raise SeparationError(f"slide {slide_id}: elements must be an array")
+        records.extend(decorative)
+        heading = f"## {spec['title']} {{slide-id=\"{slide_id}\"}}"
+        chunks = [heading]
+        if records:
+            chunks.append("```slide-elements\n" + yaml.safe_dump(records, allow_unicode=True, sort_keys=False).rstrip() + "\n```")
+        if notes:
+            chunks.append("::: {.notes}\n" + notes + "\n:::")
+        generated_slides.append({"title": spec["title"], "body": "\n\n".join(chunks)})
+
+    reference_doc = metadata.get("reference-doc") or metadata.get("template")
+    if not isinstance(reference_doc, str):
+        raise SeparationError("QMD front matter needs reference-doc or template pointing to template.pptx")
+    template_path = Path(reference_doc)
+    if not template_path.is_absolute():
+        template_path = (qmd_path.parent / template_path).resolve()
+    generated_metadata = {
+        FORMAT_MARKER: FORMAT_VERSION,
+        "reference-doc": str(template_path),
+        "template-id": metadata.get("template-id", "company_blue"),
+        "title": metadata.get("title", ""),
+        "subtitle": metadata.get("subtitle", ""),
+    }
+    temp_qmd_text = "---\n" + yaml.safe_dump(generated_metadata, allow_unicode=True, sort_keys=False).rstrip() + "\n---\n\n" + "\n\n".join(item["body"] for item in generated_slides) + "\n"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mdst-separated-") as temp_dir:
+        temp_qmd = Path(temp_dir) / "composed.qmd"
+        temp_qmd.write_text(temp_qmd_text, encoding="utf-8")
+        warnings.extend(generate_freeform(output, temp_qmd))
+    return SeparationResult(output=output, warnings=warnings)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qmd", type=Path, required=True)
+    parser.add_argument("--design", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        result = compose(args.qmd, args.design, args.output)
+    except (SeparationError, FreeformError, OSError, ValueError, yaml.YAMLError) as exc:
+        print(json.dumps({"status": "incomplete", "error": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps({"status": "success", "output": str(result.output), "warnings": result.warnings}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

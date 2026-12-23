@@ -1,0 +1,41 @@
+slides:
+  - slide_id: slide-prototype-001
+    blocks:
+      problem-forget:
+        x: 2.4
+        y: 3.1
+        width: 8.9
+        height: 5.1
+        shape: round_rect
+        fill: white
+        line_color: "#0066FF"
+        line_width: 4.5
+        styles:
+          heading: {font_size: 21, bold: true, color: "#0066FF", align: center}
+          body: {font_size: 18, color: "#000000", align: left}
+          strong: {bold: true, color: "#0066FF"}
+      problem-extra:
+        x: 12.5
+        y: 3.1
+        width: 8.9
+        height: 5.1
+        shape: round_rect
+        fill: white
+        line_color: "#0066FF"
+        line_width: 4.5
+        styles:
+          heading: {font_size: 21, bold: true, color: "#0066FF", align: center}
+          body: {font_size: 18, color: "#000000", align: left}
+      problem-search:
+        x: 22.6
+        y: 3.1
+        width: 8.9
+        height: 5.1
+        shape: round_rect
+        fill: white
+        line_color: "#0066FF"
+        line_width: 4.5
+        styles:
+          heading: {font_size: 21, bold: true, color: "#0066FF", align: center}
+          body: {font_size: 18, color: "#000000", align: left}
+    elements: []
