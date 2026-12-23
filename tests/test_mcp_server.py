@@ -643,6 +643,12 @@ class McpServerUnitTests(unittest.TestCase):
                     "corner_radius": 0.167,
                     "role": "basic_card_form",
                 },
+                "point_rectangle": {
+                    "shape": "rectangle", "fill_color_hex": "#E7E6E6", "line": "none",
+                    "role": "point_callout",
+                    "qmd": {"shape": "rectangle", "fill": "#E7E6E6", "line_color": "none"},
+                    "usage": "Use this material to display a point or key takeaway; it has a separate role from the card material.",
+                },
                 "supplementary_elements": {
                     "priority": "Preserve selected template material roles by default. A palette or style token supplies an available value, not a required treatment. Add or change a color role only for a concrete purpose, following the design guide.",
                     "examples_not_requirements": True,
@@ -698,6 +704,8 @@ class McpServerUnitTests(unittest.TestCase):
         })
         self.assertEqual(info["theme_palette"]["lt2"], "#E7E6E6")
         self.assertEqual(info["theme_palette"]["dk2"], "#44546A")
+        self.assertNotIn("point_rectangle", server._template_info("garden_green")["materials"]["shape_and_color_samples"])
+        self.assertNotIn("point_rectangle", server._template_info("waves_blue")["materials"]["shape_and_color_samples"])
 
         generator_path = Path(__file__).parents[1] / "scripts" / "freeform_pptx.py"
         spec = importlib.util.spec_from_file_location("freeform_pptx_for_template_test", generator_path)
@@ -767,6 +775,34 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(tuple(round(value / 360000, 2) for value in (horizontal_divider.left, horizontal_divider.top, horizontal_divider.width, horizontal_divider.height)), (9.3, 5.0, 2.2, 0.19))
         divider_caption = next(shape for shape in page.shapes if shape.name == "Divider Example Caption")
         self.assertLess(horizontal_divider.top + horizontal_divider.height, divider_caption.top)
+
+        point_rectangle = next(shape for shape in page.shapes if shape.name == "Point Rectangle Gray")
+        self.assertEqual(point_rectangle.shape_type, MSO_SHAPE_TYPE.AUTO_SHAPE)
+        self.assertEqual(point_rectangle.auto_shape_type, MSO_SHAPE.RECTANGLE)
+        self.assertEqual(point_rectangle.fill.fore_color.rgb, RGBColor(0xE7, 0xE6, 0xE6))
+        self.assertEqual(point_rectangle.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
+        self.assertIn("ポイント", point_rectangle.text)
+        point_caption = next(shape for shape in page.shapes if shape.name == "Point Rectangle Caption")
+        for required_text in ("#E7E6E6", "枠なし", "矩形", "ポイント", "カードとは別役割"):
+            self.assertIn(required_text, point_caption.text)
+        for existing in page.shapes:
+            if existing.name in {point_rectangle.name, point_caption.name}:
+                continue
+            overlaps_rectangle = (
+                point_rectangle.left < existing.left + existing.width
+                and point_rectangle.left + point_rectangle.width > existing.left
+                and point_rectangle.top < existing.top + existing.height
+                and point_rectangle.top + point_rectangle.height > existing.top
+            )
+            overlaps_caption = (
+                point_caption.left < existing.left + existing.width
+                and point_caption.left + point_caption.width > existing.left
+                and point_caption.top < existing.top + existing.height
+                and point_caption.top + point_caption.height > existing.top
+            )
+            self.assertFalse(overlaps_rectangle, f"Point rectangle overlaps {existing.name}")
+            self.assertFalse(overlaps_caption, f"Point caption overlaps {existing.name}")
+        self.assertLess(point_rectangle.top + point_rectangle.height, 6.25 * 914400)
         self.assertFalse(
             accent.left < card.left + card.width and accent.left + accent.width > card.left
             and accent.top < card.top + card.height and accent.top + accent.height > card.top
