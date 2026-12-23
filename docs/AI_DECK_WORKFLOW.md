@@ -13,7 +13,9 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 各ページで何を伝えるか、画面に残す情報とノートで補足する情報を決め、QMDを書く前にデザインガイドの Select and organize information / Screenshots and titles / Presenter notes に照合して文面を精査する。全ページのタイトルを発表順に読み、ページ間の文型の反復と本文との重複を確認する。不要な文は言い換えず削除し、重要な条件・利用者の確定文言は維持する。
 
 ## 3. QMDと生成
-- 新規制作の既定は freeform と有効な slide-elements。簡易経路を意図して使う場合だけ、利用者が指定した legacy を明示する。
+- 新規制作の既定は freeform と有効な slide-elements。簡易経路を意図して使う場合だけ、利用者が指定した legacy を明示する。本文と配置を分けて管理する場合は、既定を変えず `generation_mode="separated"` を明示し、`deck_render` に本文QMDと `design_yaml` を渡す。
+- separated の本文QMDは通常Markdownで記述する。ページは `## タイトル {slide-id="slide-id"}`、配置ブロックは `::: {#block-id}` から `:::` までで囲み、ブロック内では `### 見出し`、段落、`- 箇条書き`、`**強調**` を使う。ブロックの座標・寸法・図形・色・文字スタイルは `design_yaml` の同じ slide_id / block_id に割り当てる。本文外の可視テキスト、ID不一致、割り当て漏れは incomplete になる。
+- separated デッキの `deck_update` は保存済み `deck.design.yaml` を再利用する。配置を変えるときは `design_yaml` を明示して差し替える。本文だけを直す場合は design_yaml を省略する。
 - 同じ資料の修正は同じ deck_id に deck_update で完全なQMDを渡す。既存モードを維持し、明示的な変更指示がある場合だけ変更する。
 - 修正前に deck_get_qmd で保存QMDを取得し、修正対象と維持する対象を判断する。完全QMDの置換では、ページID、必要な内容・ノート・画像・設計済みの slide-elements を確認してから送信する。目的に関係しないページや構図を消さない。構文や配置の不具合を直すために要素を削除した場合は、同じページの役割に沿った有効な構図へ置き換える。意図的なページ追加・削除・構図変更は、理由と影響範囲を記録する。
 - 選択した材料の値を対応するQMDプロパティに明示する。スキーマは template_info と [FREEFORM_MANUAL_IMPORT.md](FREEFORM_MANUAL_IMPORT.md)、tests/fixtures/freeform/ を参照し、未対応プロパティを作らない。

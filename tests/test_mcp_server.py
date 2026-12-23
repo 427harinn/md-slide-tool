@@ -141,6 +141,22 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(caught.exception.stage, "render")
         self.assertEqual(caught.exception.stderr_tail, "")
 
+    def test_render_in_container_routes_separated_mode_through_composer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            qmd = Path(directory) / "deck.qmd"
+            qmd.write_text("---\nmd-slide-tool-format: separated-v1\n---\n", encoding="utf-8")
+            result = types.SimpleNamespace(returncode=0, stdout='{"status":"success"}', stderr="")
+            with (
+                patch.object(server, "_ensure_container", return_value=["docker", "exec"]),
+                patch.object(server, "_container_qmd_path", side_effect=lambda path: f"/work/{path.name}"),
+                patch.object(server, "_run_capture", return_value=result) as run,
+            ):
+                server._render_in_container(qmd)
+            command = run.call_args.args[0]
+            self.assertEqual(command[3], "/work/scripts/separated_content_design.py")
+            self.assertEqual(command[command.index("--design") + 1], "/work/deck.design.yaml")
+            self.assertEqual(command[command.index("--output") + 1], "/work/deck.pptx")
+
     def test_template_info_documents_double_quoted_yaml_newlines(self):
         contract = server._template_info("company_blue")["element_contract"]
         text = contract["text_newlines"]
@@ -1006,6 +1022,64 @@ class McpServerUnitTests(unittest.TestCase):
                 server.deck_update(deck_id, "## Updated\n")
                 self.assertEqual(server._qmd_generation_mode(qmd), "freeform")
                 self.assertIn("## Updated", qmd.read_text(encoding="utf-8"))
+
+    def test_separated_deck_render_update_reuses_design_and_reports_contract_errors(self):
+        from scripts.separated_content_design import compose
+
+        qmd_body = '## Checklist {slide-id="slide-one"}\n\n::: {#card}\n### 出発前\n- **財布** を入れる\n- 予約情報を確認\n:::\n'
+        design = "slides:\n- slide_id: slide-one\n  blocks:\n    card: {x: 2, y: 2, width: 9, height: 5, shape: round_rect}\n"
+        replacement = "slides:\n- slide_id: slide-one\n  blocks:\n    card: {x: 3, y: 2, width: 8, height: 5, shape: round_rect}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            preview = root / "slide-0001.png"
+            preview.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="))
+
+            def render(qmd):
+                deck_dir = qmd.parent
+                try:
+                    result = compose(qmd, deck_dir / "deck.design.yaml", qmd.with_suffix(".pptx"))
+                except Exception as exc:
+                    raise server.StageError("separation", "separated contract failed", 1,
+                                            json.dumps({"status": "incomplete", "error": str(exc)})) from exc
+                preview_path = deck_dir / "slide-0001.png"
+                preview_path.write_bytes(preview.read_bytes())
+                return json.dumps({"status": "success", "warnings": result.warnings}), 0
+
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "_render_in_container", side_effect=render), patch.object(server, "_powerpoint_export", side_effect=lambda deck, pptx: [deck / "slide-0001.png"]):
+                created = server.deck_render("company_blue", "Separated", "Checklist", "", qmd_body,
+                                             generation_mode="separated", design_yaml=design)
+                summary = json.loads(created[0].text)
+                deck_id = summary["deck_id"]
+                deck_dir = Path(summary["qmd_path"]).parent
+                self.assertEqual(summary["status"], "success")
+                self.assertEqual(summary["design_check"]["generation_mode"], "separated")
+                self.assertEqual(server._qmd_generation_mode(deck_dir / "deck.qmd"), "separated")
+                self.assertEqual((deck_dir / "deck.design.yaml").read_text(encoding="utf-8"), design)
+
+                server.deck_update(deck_id, qmd_body.replace("予約情報", "予定表"))
+                self.assertIn("予定表", (deck_dir / "deck.qmd").read_text(encoding="utf-8"))
+                self.assertEqual((deck_dir / "deck.design.yaml").read_text(encoding="utf-8"), design)
+                server.deck_update(deck_id, qmd_body, design_yaml=replacement)
+                self.assertEqual((deck_dir / "deck.design.yaml").read_text(encoding="utf-8"), replacement)
+
+                invalid = server.deck_update(deck_id, qmd_body.replace("#card", "#missing"))
+                invalid_summary = json.loads(invalid[0].text)
+                self.assertEqual(invalid_summary["status"], "incomplete")
+                self.assertEqual(invalid_summary["design_check"]["state"], "blocked")
+                self.assertEqual(invalid_summary["design_check"]["issues"][0]["code"], "separated_contract_violation")
+                self.assertTrue(invalid_summary["warnings"])
+                self.assertIsNotNone(invalid_summary["design_warning"])
+
+                mismatched_design = server.deck_update(deck_id, qmd_body, design_yaml=design.replace("slide-one", "slide-other"))
+                mismatch_summary = json.loads(mismatched_design[0].text)
+                self.assertEqual(mismatch_summary["status"], "incomplete")
+                self.assertIn("slide_id mismatch", mismatch_summary["warnings"][0])
+
+                missing_design = server.deck_render("company_blue", "Separated missing", "Checklist", "", qmd_body,
+                                                     generation_mode="separated")
+                missing_summary = json.loads(missing_design[0].text)
+                self.assertEqual(missing_summary["status"], "incomplete")
+                self.assertIn("could not be read", missing_summary["warnings"][0])
 
     def test_default_mode_and_design_warning_contract(self):
         with tempfile.TemporaryDirectory() as directory:

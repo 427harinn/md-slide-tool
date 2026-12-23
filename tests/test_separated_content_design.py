@@ -49,7 +49,7 @@ class SeparatedContentDesignTests(unittest.TestCase):
         result = compose(self.qmd, self.design, self.output)
         self.assertTrue(self.output.is_file())
         self.assertTrue(any("partial inline strong in heading" in warning for warning in result.warnings))
-        self.assertTrue(any("partial inline strong was flattened" in warning for warning in result.warnings))
+        self.assertFalse(any("partial inline strong was flattened" in warning for warning in result.warnings))
         prs = Presentation(str(self.output))
         slide = prs.slides[0]
         boxes = {shape.name: shape for shape in slide.shapes if shape.name.startswith("mdst-freeform-")}
@@ -76,6 +76,20 @@ class SeparatedContentDesignTests(unittest.TestCase):
         self.assertTrue(strong.text_frame.paragraphs[0].runs[0].font.bold)
         self.assertEqual(normal.text_frame.paragraphs[0].runs[0].font.color.rgb, (0, 0, 0))
         self.assertEqual(result.warnings, [])
+
+    def test_dash_bullets_render_with_existing_bullet_mark_and_inline_strong(self):
+        self._qmd('## 持ち物 {slide-id="slide-one"}\n\n::: {#card}\n### 確認項目\n- **財布** を入れる\n- 予約情報を確認\n:::\n')
+        self._one_block_design("card")
+        compose(self.qmd, self.design, self.output)
+        slide = Presentation(str(self.output)).slides[0]
+        first = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-card-body-1")
+        second = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-card-body-2")
+        self.assertEqual(first.text, "財布 を入れる")
+        self.assertEqual(second.text, "予約情報を確認")
+        self.assertEqual(first.text_frame.paragraphs[0]._p.pPr.find("{http://schemas.openxmlformats.org/drawingml/2006/main}buChar").get("char"), "•")
+        self.assertTrue(first.text_frame.paragraphs[0].runs[0].font.bold)
+        self.assertFalse(first.text_frame.paragraphs[0].runs[1].font.bold)
+        self.assertEqual(second.text_frame.paragraphs[0]._p.pPr.find("{http://schemas.openxmlformats.org/drawingml/2006/main}buChar").get("char"), "•")
 
     def test_multiple_headings_after_first_become_body_text_without_markers(self):
         self._qmd('## 複数見出し {slide-id="slide-one"}\n\n::: {#card}\n### 最初\n### 二つ目\n説明\n:::\n')

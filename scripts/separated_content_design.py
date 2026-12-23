@@ -63,9 +63,11 @@ class SeparationResult:
 
 
 def _read_mapping(path: Path, label: str) -> dict[str, Any]:
-    source = path.read_text(encoding="utf-8")
     try:
+        source = path.read_text(encoding="utf-8")
         value = yaml.load(source, Loader=_UniqueKeyLoader)
+    except OSError as exc:
+        raise SeparationError(f"{label} could not be read: {exc}") from exc
     except yaml.constructor.ConstructorError as exc:
         duplicate = re.search(r"found duplicate key ['\"]([^'\"]+)['\"]", str(exc))
         if duplicate and label == "design":
@@ -167,12 +169,15 @@ def _resolve_style(block: dict[str, Any], role: str) -> dict[str, Any]:
     return style
 
 
-def _styled_text(element_id: str, text: str, box: tuple[float, float, float, float], style: dict[str, Any]) -> dict[str, Any]:
+def _styled_text(element_id: str, text: str, box: tuple[float, float, float, float], style: dict[str, Any], bullet: bool = False) -> dict[str, Any]:
     x, y, w, h = box
     record: dict[str, Any] = {"id": element_id, "type": "text", "text": text, "x": x, "y": y, "w": w, "h": h}
     for key in ("font_size", "bold", "color", "align"):
         if key in style:
             record[key] = style[key]
+    if bullet:
+        record["bullet"] = True
+    record["markdown_strong"] = True
     return record
 
 
@@ -185,7 +190,7 @@ def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any],
         raise SeparationError(f"slide {slide_id}, block {block_id}: width and height must be positive")
     card = "shape" in design
     heading_text: str | None = None
-    body_lines: list[tuple[str, str]] = []
+    body_lines: list[tuple[str, str, bool]] = []
     for line in block["lines"]:
         heading = re.match(r"^\s*###\s+(.+?)\s*$", line)
         if heading and heading_text is None:
@@ -196,11 +201,11 @@ def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any],
                 warnings.append(f"slide {slide_id}, block {block_id}: partial inline strong in heading was flattened; use one whole-line strong span")
             continue
         text = re.sub(r"^\s*###\s+", "", line).rstrip()
-        whole_strong = bool(re.fullmatch(r"\s*\*\*.+\*\*\s*", line))
-        text = text.replace("**", "")
-        if "**" in line and not whole_strong:
-            warnings.append(f"slide {slide_id}, block {block_id}: partial inline strong was flattened; use one whole-line strong span")
-        body_lines.append((text, "strong" if whole_strong else "body"))
+        bullet = bool(re.match(r"^\s*-\s+", text))
+        if bullet:
+            text = re.sub(r"^\s*-\s+", "", text)
+        whole_strong = bool(re.fullmatch(r"\s*\*\*.+\*\*\s*", text))
+        body_lines.append((text, "strong" if whole_strong else "body", bullet))
     records: list[dict[str, Any]] = []
     if card:
         records.append({
@@ -218,25 +223,25 @@ def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any],
             records.append(_styled_text(f"{block_id}-heading", heading_text,
                                         (content_x, heading_y, content_w, CARD_HEADING_HEIGHT_CM),
                                         _resolve_style(design, "heading")))
-        active_lines = [(text, role) for text, role in body_lines if text.strip()]
+        active_lines = [(text, role, bullet) for text, role, bullet in body_lines if text.strip()]
         if active_lines:
             row_height = body_h / len(active_lines)
-            for row, (text, role) in enumerate(active_lines):
+            for row, (text, role, bullet) in enumerate(active_lines):
                 records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
                                             (content_x, body_y + row * row_height, content_w, row_height),
-                                            _resolve_style(design, role)))
+                                            _resolve_style(design, role), bullet))
     else:
         if heading_text:
             records.append(_styled_text(f"{block_id}-heading", heading_text,
                                         (x, y, width, min(CARD_HEADING_HEIGHT_CM, height)), _resolve_style(design, "heading")))
-        active_lines = [(text, role) for text, role in body_lines if text.strip()]
+        active_lines = [(text, role, bullet) for text, role, bullet in body_lines if text.strip()]
         if active_lines:
             body_y = y + (CARD_HEADING_HEIGHT_CM if heading_text else 0)
             body_h = max(0.3, height - (CARD_HEADING_HEIGHT_CM if heading_text else 0))
             row_height = body_h / len(active_lines)
-            for row, (text, role) in enumerate(active_lines):
+            for row, (text, role, bullet) in enumerate(active_lines):
                 records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
-                                            (x, body_y + row * row_height, width, row_height), _resolve_style(design, role)))
+                                            (x, body_y + row * row_height, width, row_height), _resolve_style(design, role), bullet))
     return records
 
 
