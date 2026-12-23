@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pptx import Presentation
 
-from scripts.separated_content_design import SeparationError, compose
+from scripts.separated_content_design import SeparationError, _natural_text_height, compose
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,6 +133,39 @@ class SeparatedContentDesignTests(unittest.TestCase):
         with self.assertRaisesRegex(SeparationError, "height is too small for its text at the selected font sizes"):
             compose(self.qmd, self.design, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_long_japanese_text_estimates_more_wrapped_lines_than_latin(self):
+        style = {"font_size": 18}
+        latin_height = _natural_text_height("A" * 30, 10, style)
+        japanese_height = _natural_text_height("あ" * 30, 10, style)
+
+        self.assertGreater(japanese_height, latin_height)
+        one_line_height = 18 * 2.54 / 72 * 1.25
+        self.assertAlmostEqual(japanese_height / one_line_height, 3)
+
+    def test_long_japanese_text_is_rejected_by_narrow_block_height(self):
+        self._qmd('## 説明 {slide-id="slide-one"}\n\n::: {#point}\nとても長い和文の説明文です。文字が多いので狭い枠では複数行に折り返します。\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"point": {
+            "x": 2, "y": 3, "width": 4, "height": 2,
+            "styles": {"body": {"font_size": 18}},
+        }}, "elements": []}])
+
+        with self.assertRaisesRegex(SeparationError, "height is too small for its text at the selected font sizes"):
+            compose(self.qmd, self.design, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_normal_japanese_text_fits_wide_block(self):
+        self._qmd('## 説明 {slide-id="slide-one"}\n\n::: {#point}\n旅行の準備を進めます。\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"point": {
+            "x": 2, "y": 3, "width": 10, "height": 2,
+            "styles": {"body": {"font_size": 18}},
+        }}, "elements": []}])
+
+        compose(self.qmd, self.design, self.output)
+
+        body = next(shape for shape in Presentation(str(self.output)).slides[0].shapes
+                    if shape.name == "mdst-freeform-point-body-1")
+        self.assertAlmostEqual(body.height / 360000, 18 * 2.54 / 72 * 1.25, places=2)
 
     def test_slide_level_elements_render_line_and_image_with_explanation(self):
         from PIL import Image

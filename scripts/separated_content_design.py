@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -184,8 +185,15 @@ def _styled_text(element_id: str, text: str, box: tuple[float, float, float, flo
 def _natural_text_height(text: str, width: float, style: dict[str, Any]) -> float:
     """Estimate wrapped line count and return a font-relative text box height in cm."""
     font_size = float(style.get("font_size", 18))
-    chars_per_line = max(1, int(width * 28 / max(6, font_size * 0.55)))
-    line_count = max(1, (len(text) + chars_per_line - 1) // chars_per_line)
+    units_per_line = max(1.0, width * 28 / max(6, font_size * 0.55))
+    line_count = 1
+    used_units = 0.0
+    for character in text:
+        units = 2.0 if unicodedata.east_asian_width(character) in {"W", "F"} else 1.0
+        if used_units and used_units + units > units_per_line:
+            line_count += 1
+            used_units = 0.0
+        used_units += units
     return font_size * 2.54 / 72 * TEXT_LINE_HEIGHT * line_count
 
 
