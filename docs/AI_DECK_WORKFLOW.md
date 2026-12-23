@@ -9,12 +9,43 @@
 
 ## 2. 設計
 SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、全体の流れ、各ページの設計、使用材料一覧をQMDを書く前に決める。材料一覧は監査者が参照できる形で保持する。保存形式は指定しない。
-各ページの設計記録には、伝える主点、情報同士の関係、選択した構図と理由、文字の役割と強弱、主要要素の大きさ・配置を含める。使用する材料や必要な画像等を対応づけ、QMD作成前に全ページを通して構図の繰り返しが内容上妥当か、決めた文字量・見出しが収まるかを確認する。既存の材料一覧と一体で保持し、書式や保存場所は固定しない。
+各ページの設計記録には、主点、情報同士の関係、最初に視線を向けたい要素、構図と理由（枠が必要な理由または使わない理由）、最も大きく見せる要素、文字の強弱と並び、必要画像の目的・素材状況を短く残す。枠を外してもまとまりや関係が分かるなら、文字・整列・余白・区切り線で構成できるか検討する。順序・方向は位置・番号・矢印で示し、画像や数値が主点ならそれを主役にする。QMD作成前に全ページを通して構図の繰り返しに内容上の理由があるか、比較可能性が保たれるか、決めた文字量・見出しが収まるかを確認する。既存の材料一覧と一体で保持し、書式や保存場所は固定しない。
+
+余白は、まとまり・視線・強弱が明確なときに生かす。行間を詰めて関連語と説明を近付ける、枠を小さくする・外す、主点を大きくすることを候補にする。余白を埋める目的だけで文章・画像・枠を足したり要素を拡大したりしない。
+
+画像は必要性、入手可能性、扱いを分けて決める。実物・操作画面・完成品・検証結果、使い方・位置関係・具体状況、または画像自体が説明対象の場合は候補にする。雰囲気だけの画像、文字で十分説明できる内容、意味のない再利用は選ばない。生成前に候補ごとにページ、見せる対象、素材種類、理由、配置、必要／任意、手元にあるかを記録する。必要な画像がなければ必要素材を具体的に示し、そのページを未完了として報告する。任意素材がなくても制作を止めず、文字で成立する構図にして提案だけ残す。重要な証拠画像を似たAI生成画像で代替しない。
 各ページで何を伝えるか、画面に残す情報とノートで補足する情報を決め、QMDを書く前にデザインガイドの Select and organize information / Screenshots and titles / Presenter notes に照合して文面を精査する。全ページのタイトルを発表順に読み、ページ間の文型の反復と本文との重複を確認する。不要な文は言い換えず削除し、重要な条件・利用者の確定文言は維持する。
 
 ## 3. QMDと生成
 - 新規制作の既定は freeform と有効な slide-elements。簡易経路を意図して使う場合だけ、利用者が指定した legacy を明示する。本文と配置を分けて管理する場合は、既定を変えず `generation_mode="separated"` を明示し、`deck_render` に本文QMDと `design_yaml` を渡す。
 - separated の本文QMDは通常Markdownで記述する。ページは `## タイトル {slide-id="slide-id"}`、配置ブロックは `::: {#block-id}` から `:::` までで囲み、ブロック内では `### 見出し`、段落、`- 箇条書き`、`**強調**` を使う。ブロックの座標・寸法・図形・色・文字スタイルは `design_yaml` の同じ slide_id / block_id に割り当てる。本文外の可視テキスト、ID不一致、割り当て漏れは incomplete になる。
+- separated の `design_yaml` ブロックは `shape` を省略でき、その場合は枠なしで文字を描画する。本文行はフォントサイズに応じた高さで上寄せし、残りの高さは下に残る。自然な行高がブロックに収まらない場合は生成を incomplete にして寸法や内容の見直しを促す。意味のある関係線や矢印、画像などページ全体に置く要素は `slides[].elements` に記述できる。図形がない見出し・本文、線でつなぐ順序、画像と説明文などを内容に合わせて組み合わせる。枠の有無やページ用途を固定の型にしない。テンプレート材料を確認し、必要な値を `styles.heading`, `styles.body`, `styles.strong` など個別の styles に指定する。実装の `DEFAULT_STYLES` はテンプレート固有値を自動適用するものではない。
+
+```yaml
+# 枠なしの見出しと本文。見出し・説明文は本文QMDに書く
+slides:
+  - slide_id: slide-intro
+    blocks:
+      point: {x: 2, y: 3, width: 8, height: 3, styles: {heading: {font_size: 28}, body: {font_size: 18}}}
+```
+
+```yaml
+# 位置で順序を示し、意味のある矢印を追加
+slides:
+  - slide_id: slide-flow
+    elements:
+      - {id: next, type: arrow, x: 11, y: 4, w: 3, h: 0, color: accent}
+```
+
+```yaml
+# 画像配置と説明文ブロックを同じページに置く
+slides:
+  - slide_id: slide-image
+    blocks:
+      explanation: {x: 15, y: 3, width: 8, height: 4}
+    elements:
+      - {id: subject-image, type: image, src: images/example.png, x: 2, y: 3, w: 11, h: 7}
+```
 - separated デッキの `deck_update` は保存済み `deck.design.yaml` を再利用する。配置を変えるときは `design_yaml` を明示して差し替える。本文だけを直す場合は design_yaml を省略する。
 - 同じ資料の修正は同じ deck_id に deck_update で完全なQMDを渡す。既存モードを維持し、明示的な変更指示がある場合だけ変更する。
 - 修正前に deck_get_qmd で保存QMDを取得し、修正対象と維持する対象を判断する。完全QMDの置換では、ページID、必要な内容・ノート・画像・設計済みの slide-elements を確認してから送信する。目的に関係しないページや構図を消さない。構文や配置の不具合を直すために要素を削除した場合は、同じページの役割に沿った有効な構図へ置き換える。意図的なページ追加・削除・構図変更は、理由と影響範囲を記録する。
@@ -29,6 +60,7 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 - deck_get_qmd で全ページ、実装要素、指定されたノートの保存を確認する。保存された全ページのタイトル・本文・ノートを資料全体の順序で読み直し、デザインガイドの Content and wording / Titles and notes に照合する。問題はページ番号・該当文・根拠・修正方法を記録する。
 - deck_preview の全ページを実際に確認し、デザインガイドの Final visual review に照合する。
 - missing_images が空であることを確認する。
+- 画像提案は `image_proposals` に page / subject / reason / priority / asset_status を記録する。任意素材は未登録の参照としてQMDへ残さず、文字で成立する構図を保つ。必要素材がないページは未完了理由と依頼する素材を具体的に報告する。
 - presenter_notes.slides が指定範囲と一致することを確認する。全ページが対象なら presenter_notes.complete が true で slides_with_notes と slide_count が一致することも確認する。
 
 ## 5. 独立監査・修正・完了
@@ -50,6 +82,8 @@ production:
   design_warning: {checked: true, value: null, disposition: none}
   pages: {expected: 10, previewed: 10}
   missing_images: []
+  image_proposals:
+    - {page: 2, subject: 操作画面, reason: 操作位置を具体的に示す, priority: optional, asset_status: not_available}
   notes: {expected: 10, present: 10}
 independent_audit:
   reviewer: <制作担当と別の確認者>

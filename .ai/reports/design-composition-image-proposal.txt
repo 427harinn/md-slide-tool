@@ -1,0 +1,59 @@
+# デザイン構成・画像提案の改善
+
+## 作業記録
+
+- **Branch:** `codex/design-composition-image-proposal`
+- **Base:** `main` / `59d9c1b`（PR #96 merge 済み）
+- **Commit:** `Improve slide composition and separated text layout` (final SHA is the branch HEAD in the handoff)
+- **PR:** 未作成（push/PR は親側で補完予定）
+- **Issue #83:** 作業中から確認待ちへ変更
+- **対象:** ページ構成・画像提案ガイド、MCP案内、separated 方式の文字配置
+
+## 受入条件
+
+- AC-DESIGN-01: 各ページの主点・関係・最初の視線先・構図理由・枠の要否・最大要素・文字階層・画像の目的と素材状況を記録でき、内容に応じて自由に構成できる。
+- AC-DESIGN-02: 余白をまとまり・視線・強弱に使い、関連語を近付ける／枠を縮める・外す／主点を強める候補を示す。余白を埋めるだけの追加・拡大は勧めない。
+- AC-DESIGN-03: 画像の必要性・入手可能性・扱いを分け、必要素材不足と任意提案を区別する。画像提案は page / subject / reason / priority / asset_status で記録する。
+- AC-DESIGN-04: MCP案内は関係を先に設計すること、枠が必須でないこと、必要画像を提案として報告できることを短く示し、ツール数を12に保つ。
+- AC-DESIGN-05: shape のない separated block が枠なしで描画され、本文行はフォントサイズと折返しに応じた自然な高さで上寄せになる。内容が自然行高で収まらない小ブロックはPPTXを生成せず理由を返す。
+- AC-DESIGN-06: separated の説明に枠なし、slide-level の関係線・矢印、画像と説明の記法を示す。DEFAULT_STYLES とテンプレートを変更しない。
+
+## 変更内容
+
+- `docs/SLIDE_DESIGN_GUIDE.md` と `docs/AI_DECK_WORKFLOW.md` の既存節に、ページごとの判断記録、構成反復の見直し、余白の扱い、画像選定・不足時の報告を追記。
+- separated 記法例を3つ追加。個別 `styles` とテンプレート材料の使い方を説明。
+- `mcp/server.py` の MCP instructions に短い関係優先／枠なし／画像提案の案内を追加。
+- `scripts/separated_content_design.py` で見出しと本文行の高さをフォントサイズ・推定折返し行数から算出。自然行高の残りは下側に置く。ブロック内に収まらない場合は明示的な `SeparationError` にする。
+- 合成QMDを元QMDの隣に一時生成して相対画像参照を解決し、成功・失敗を問わず削除。
+- 枠なし描画、行高、狭小ブロック、画像＋説明、矢印の回帰テストを追加。
+
+## 独立レビュー用差分要約
+
+- ガイド2ファイル：既存の構成・余白・画像説明を具体化。固定構図、数値ゲート、個人固有の好み、テンプレート既定は追加していない。
+- MCP：案内文のみ変更。ツール名・引数・ツール数は維持。
+- separated composer：固定見出し高と残高均等割りをフォントベース行高に変更。狭小時のはみ出しを受け入れず incomplete とする。DEFAULT_STYLES、freeform renderer、CLI、テンプレート、DOCX、同期基盤は変更していない。
+- テスト：枠なし・自然行高と下部余白・狭小ブロック拒否・画像/矢印を saved PPTX から検証。
+
+## 検証結果
+
+- focused 6-module suite（separated / freeform / MCP / postprocess / M3 / M7）: **PASS — 221 tests, 2 skipped**。
+- Python 全体 (`.venv-mcp\Scripts\python.exe -m unittest discover -s tests`): **PASS — 402 tests, 66 skipped**。
+- Skip 内訳: Quarto/Bash/Pandoc が必要な実レンダー統合64件、Dev Container `/work` が必要な1件、Windowsシンボリックリンク権限が必要な1件。
+- `py_compile`（変更したPython 4ファイル）: **PASS**。
+- `git diff --check`: **PASS**。
+- 独立 Review: **PASS**。
+- Architecture: **PASS**。
+- 実レンダー統合と既知の base render regression の再現: **UNVERIFIED**。Docker daemon は pipe access denied。既知回帰はこのローカル実行では対象外。
+
+## 未実施事項
+
+- 実レンダー統合64件と、main でも失敗するとされる render regression の比較確認（Dev Container/Docker daemon が使用できないため）。
+- PR作成とpush（親側で補完予定）。
+- 遥による実PowerPointでの視覚確認。
+
+## 自己精査
+
+- **問題なし。** 変更は依頼されたガイド、MCP案内、separated composer、テストと作業記録に限定。動作中の `slidegen render`、docx、テンプレート、既定スタイルを変更していない。
+- **verified:** focused suite 221件（2 skip）、Python全体402件（66 skip）、compile、diff check、Review / Architecture は上記の通り。
+- **unmet:** 実レンダーと既知ベース回帰の再現は未確認。
+- **next:** commit を記録し、親側でpush/PR後に実レンダー回帰のCI結果を確認する。

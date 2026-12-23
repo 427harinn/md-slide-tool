@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,8 +33,8 @@ DEFAULT_STYLES: dict[str, dict[str, Any]] = {
     "strong": {"font_size": 18, "bold": True, "color": "#0066FF", "align": "left"},
 }
 CARD_INSET_CM = 0.45
-CARD_HEADING_HEIGHT_CM = 1.2
 CARD_BODY_TOP_GAP_CM = 0.18
+TEXT_LINE_HEIGHT = 1.25
 
 
 class SeparationError(ValueError):
@@ -181,6 +182,36 @@ def _styled_text(element_id: str, text: str, box: tuple[float, float, float, flo
     return record
 
 
+def _natural_text_height(text: str, width: float, style: dict[str, Any]) -> float:
+    """Estimate wrapped line count and return a font-relative text box height in cm."""
+    font_size = float(style.get("font_size", 18))
+    units_per_line = max(1.0, width * 28 / max(6, font_size * 0.55))
+    line_count = 1
+    used_units = 0.0
+    for character in text:
+        units = 2.0 if unicodedata.east_asian_width(character) in {"W", "F"} else 1.0
+        if used_units and used_units + units > units_per_line:
+            line_count += 1
+            used_units = 0.0
+        used_units += units
+    return font_size * 2.54 / 72 * TEXT_LINE_HEIGHT * line_count
+
+
+def _append_text_rows(
+    records: list[dict[str, Any]], block_id: str, active_lines: list[tuple[str, str, bool]],
+    x: float, y: float, width: float, bottom: float, styles: list[dict[str, Any]],
+) -> None:
+    """Place text at natural line heights and reject blocks that cannot contain it."""
+    cursor = y
+    natural_heights = [_natural_text_height(line[0], width, style) for line, style in zip(active_lines, styles)]
+    if sum(natural_heights) > max(0.0, bottom - cursor) + 1e-6:
+        raise SeparationError(f"block {block_id}: height is too small for its text at the selected font sizes")
+    for row, (((text, _role, bullet), style), row_height) in enumerate(zip(zip(active_lines, styles), natural_heights)):
+        records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
+                                    (x, cursor, width, row_height), style, bullet))
+        cursor += row_height
+
+
 def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any], warnings: list[str]) -> list[dict[str, Any]]:
     block_id = block["id"]
     x, y = float(design["x"]), float(design["y"])
@@ -207,6 +238,7 @@ def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any],
         whole_strong = bool(re.fullmatch(r"\s*\*\*.+\*\*\s*", text))
         body_lines.append((text, "strong" if whole_strong else "body", bullet))
     records: list[dict[str, Any]] = []
+    active_lines = [(text, role, bullet) for text, role, bullet in body_lines if text.strip()]
     if card:
         records.append({
             "id": f"{block_id}-frame", "type": "shape", "shape": design["shape"],
@@ -217,31 +249,33 @@ def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any],
         inset = min(CARD_INSET_CM, width / 8, height / 8)
         content_x, content_w = x + inset, width - 2 * inset
         heading_y = y + inset
-        body_y = heading_y + (CARD_HEADING_HEIGHT_CM + CARD_BODY_TOP_GAP_CM if heading_text else 0)
-        body_h = max(0.3, y + height - inset - body_y)
+        content_bottom = y + height - inset
+        heading_style = _resolve_style(design, "heading") if heading_text else None
+        heading_h = _natural_text_height(heading_text, content_w, heading_style) if heading_text and heading_style else 0
+        if heading_h > max(0.0, content_bottom - heading_y) + 1e-6:
+            raise SeparationError(f"block {block_id}: height is too small for its heading at the selected font size")
         if heading_text:
             records.append(_styled_text(f"{block_id}-heading", heading_text,
-                                        (content_x, heading_y, content_w, CARD_HEADING_HEIGHT_CM),
-                                        _resolve_style(design, "heading")))
-        active_lines = [(text, role, bullet) for text, role, bullet in body_lines if text.strip()]
+                                        (content_x, heading_y, content_w, heading_h), heading_style))
+        body_y = heading_y + heading_h
+        if heading_text and active_lines:
+            body_y = min(content_bottom, body_y + min(CARD_BODY_TOP_GAP_CM, max(0.0, content_bottom - body_y)))
         if active_lines:
-            row_height = body_h / len(active_lines)
-            for row, (text, role, bullet) in enumerate(active_lines):
-                records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
-                                            (content_x, body_y + row * row_height, content_w, row_height),
-                                            _resolve_style(design, role), bullet))
+            row_styles = [_resolve_style(design, role) for _, role, _ in active_lines]
+            _append_text_rows(records, block_id, active_lines, content_x, body_y, content_w, content_bottom, row_styles)
     else:
+        content_bottom = y + height
+        heading_style = _resolve_style(design, "heading") if heading_text else None
+        heading_h = _natural_text_height(heading_text, width, heading_style) if heading_text and heading_style else 0
+        if heading_h > max(0.0, content_bottom - y) + 1e-6:
+            raise SeparationError(f"block {block_id}: height is too small for its heading at the selected font size")
         if heading_text:
             records.append(_styled_text(f"{block_id}-heading", heading_text,
-                                        (x, y, width, min(CARD_HEADING_HEIGHT_CM, height)), _resolve_style(design, "heading")))
-        active_lines = [(text, role, bullet) for text, role, bullet in body_lines if text.strip()]
+                                        (x, y, width, heading_h), heading_style))
         if active_lines:
-            body_y = y + (CARD_HEADING_HEIGHT_CM if heading_text else 0)
-            body_h = max(0.3, height - (CARD_HEADING_HEIGHT_CM if heading_text else 0))
-            row_height = body_h / len(active_lines)
-            for row, (text, role, bullet) in enumerate(active_lines):
-                records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
-                                            (x, body_y + row * row_height, width, row_height), _resolve_style(design, role), bullet))
+            body_y = y + heading_h
+            row_styles = [_resolve_style(design, role) for _, role, _ in active_lines]
+            _append_text_rows(records, block_id, active_lines, x, body_y, width, content_bottom, row_styles)
     return records
 
 
@@ -315,10 +349,14 @@ def compose(qmd_path: Path, design_path: Path, output: Path) -> SeparationResult
     }
     temp_qmd_text = "---\n" + yaml.safe_dump(generated_metadata, allow_unicode=True, sort_keys=False).rstrip() + "\n---\n\n" + "\n\n".join(item["body"] for item in generated_slides) + "\n"
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="mdst-separated-") as temp_dir:
-        temp_qmd = Path(temp_dir) / "composed.qmd"
-        temp_qmd.write_text(temp_qmd_text, encoding="utf-8")
+    with tempfile.NamedTemporaryFile(prefix=".mdst-separated-", suffix=".qmd", dir=qmd_path.parent,
+                                     mode="w", encoding="utf-8", delete=False) as handle:
+        temp_qmd = Path(handle.name)
+        handle.write(temp_qmd_text)
+    try:
         warnings.extend(generate_freeform(output, temp_qmd))
+    finally:
+        temp_qmd.unlink(missing_ok=True)
     return SeparationResult(output=output, warnings=warnings)
 
 
