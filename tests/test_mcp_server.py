@@ -263,7 +263,7 @@ class McpServerUnitTests(unittest.TestCase):
         result = server.get_creation_guide()
         for path_key, content_key in (("path", "content"), ("workflow_path", "workflow")):
             self.assertEqual(result[content_key], (server.ROOT / result[path_key]).read_text(encoding="utf-8"))
-        for phrase in ("Priority of instructions", "Decision sequence", "Each page's role, main point, relevant source facts", "Select information for the audience and purpose", "Repetition is valid for orientation", "Prefer a concise noun phrase or direct action phrase", "a short question or a single factual statement", "review titles in sequence", "write speakable sentences", "Content and wording", "Titles and notes", "Do not delegate an available material choice to renderer defaults", "Add only a missing role", "A departure is permitted only for a named purpose", "the reviewer must independently retrieve"):
+        for phrase in ("Priority of instructions", "Decision sequence", "Each page's role, main point, relevant source facts", "Select information for the audience and purpose", "Repetition is valid for orientation", "Prefer a concise noun phrase or direct action phrase", "a short question or a single factual statement", "review titles in sequence", "write speakable sentences", "Content and wording", "Titles and notes", "Preserve the template's color choices", "Do not delegate an available material choice to renderer defaults", "A palette entry or style token provides an available value", "visual variety alone is not a reason to add or change colors", "the reviewer must independently retrieve"):
             self.assertIn(phrase, result["content"])
         for phrase in ("get_creation_guide → templates_list → template_info", "各ページで何を伝えるか", "不要な文は言い換えず削除", "タイトル・本文・ノートを資料全体の順序で読み直し", "deck_get_qmd", "deck_preview", "presenter_notes.complete", "missing_images", "deck_id"):
             self.assertIn(phrase, result["workflow"])
@@ -277,6 +277,7 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear", server.MCP_INSTRUCTIONS)
         self.assertNotIn("blocks do not need frames", server.MCP_INSTRUCTIONS)
         self.assertIn("Report needed images as proposals", server.MCP_INSTRUCTIONS)
+        self.assertIn("Preserve template colors and material roles by default; consult the guide before introducing or changing a color role.", server.MCP_INSTRUCTIONS)
         self.assertEqual(len(server.mcp._tool_manager._tools), 12)
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         for tool in (server.deck_render, server.deck_update):
@@ -522,6 +523,14 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(samples["main_color_hex"], "#27864A")
         self.assertEqual(samples["text_box"]["font"], "Noto Sans JP")
         self.assertTrue(samples["supplementary_elements"]["examples_not_requirements"])
+        self.assertEqual(
+            samples["supplementary_elements"]["priority"],
+            "Preserve selected template material roles by default. A palette or style token supplies an available value, not a required treatment. Add or change a color role only for a concrete purpose, following the design guide.",
+        )
+        self.assertEqual(
+            samples["supplementary_elements"]["contrasting_accent_shape"]["usage"],
+            "Example only; use for a needed distinction or other justified purpose when the existing treatment is insufficient, not merely for variety.",
+        )
         self.assertIn("no logos or copyright notices", samples["supplementary_elements"]["master_branding"])
 
     def test_garden_green_sample_deck_and_template_are_green_and_unbranded(self):
@@ -558,7 +567,7 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(horizontal_divider.fill.fore_color.rgb, RGBColor(0x27, 0x86, 0x4A))
         accent_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Accent Example Caption")
         divider_caption = next(shape for shape in sample.slides[2].shapes if shape.name == "Divider Example Caption")
-        self.assertEqual(accent_caption.text, "単調な時だけの追加例")
+        self.assertEqual(accent_caption.text, "\u5fc5\u8981\u306a\u533a\u5225\u306e\u305f\u3081\u306e\u8ffd\u52a0\u4f8b")
         self.assertEqual(divider_caption.text, "仕切り棒")
         self.assertGreaterEqual(accent_caption.top, accent.top + accent.height)
         self.assertGreaterEqual(divider_caption.top, horizontal_divider.top + horizontal_divider.height)
@@ -635,7 +644,7 @@ class McpServerUnitTests(unittest.TestCase):
                     "role": "basic_card_form",
                 },
                 "supplementary_elements": {
-                    "priority": "Use template materials first. Add an accent only for a needed role absent from the template's materials; infer its value from the master, theme, and sample deck and match the nearest material. Name the purpose and use only what is needed; do not scatter accents as decoration.",
+                    "priority": "Preserve selected template material roles by default. A palette or style token supplies an available value, not a required treatment. Add or change a color role only for a concrete purpose, following the design guide.",
                     "examples_not_requirements": True,
                     "divider_bars": {
                         "orientation": ["vertical", "horizontal"],
@@ -644,7 +653,7 @@ class McpServerUnitTests(unittest.TestCase):
                     "contrasting_accent_shape": {
                         "color": "No fixed material value; add only if a needed accent role is absent, then match the master, theme, sample deck, and nearest material.",
                         "shape_example": "Angular and unoutlined beside rounded cards",
-                        "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
+                        "usage": "Example only; use for a needed distinction or other justified purpose when the existing treatment is insufficient, not merely for variety.",
                     },
                     "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
                     "composition": "Choose a composition suited to each page's content.",
@@ -748,9 +757,10 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertEqual(accent.fill.type, MSO_FILL_TYPE.SOLID)
         self.assertEqual(accent.line.fill.type, MSO_FILL_TYPE.BACKGROUND)
         accent_label = next(shape for shape in page.shapes if shape.name == "Accent Example Caption")
-        self.assertIn("\u5358\u8abf\u306a\u6642\u3060\u3051", accent_label.text)
+        self.assertIn("\u5fc5\u8981\u306a\u533a\u5225", accent_label.text)
         self.assertIn("\u7406\u7531\u304c\u3042\u308b\u5834\u5408\u306e\u307f", accent_label.text)
         self.assertIn("\u8272\u306f\u4e00\u4f8b", accent_label.text)
+        self.assertNotIn("\u5358\u8abf", accent_label.text)
         self.assertLess(accent.top + accent.height, accent_label.top)
         horizontal_divider = next(shape for shape in page.shapes if shape.name == "Horizontal Divider Example")
         self.assertFalse(horizontal_divider.text.strip())

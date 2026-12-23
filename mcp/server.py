@@ -182,7 +182,7 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification."
+MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role."
 mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
@@ -558,7 +558,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
             **shape_and_color_samples(template_id),
             "card": {**shape_and_color_samples(template_id)["card"], "qmd": {"fill": "white", "line_color": "#0066FF", "line_width": 4.5, "shape": "round_rect"}, "corner_radius": 0.167, "role": "basic_card_form"},
             "supplementary_elements": {
-                "priority": "Use template materials first. Add an accent only for a needed role absent from the template's materials; infer its value from the master, theme, and sample deck and match the nearest material. Name the purpose and use only what is needed; do not scatter accents as decoration.",
+                "priority": "Preserve selected template material roles by default. A palette or style token supplies an available value, not a required treatment. Add or change a color role only for a concrete purpose, following the design guide.",
                 "examples_not_requirements": True,
                 "divider_bars": {
                     "orientation": ["vertical", "horizontal"],
@@ -569,7 +569,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "contrasting_accent_shape": {
                     "color": "No fixed material value; add only if a needed accent role is absent, then match the master, theme, sample deck, and nearest material.",
                     "shape_example": "Angular and unoutlined beside rounded cards",
-                    "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
+                    "usage": "Example only; use for a needed distinction or other justified purpose when the existing treatment is insufficient, not merely for variety.",
                 },
                 "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
                 "composition": "Choose a composition suited to each page's content.",
@@ -589,7 +589,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
             **shape_and_color_samples(template_id),
             "card": {**shape_and_color_samples(template_id)["card"], "corner_radius": 0.167, "role": "basic_card_form"},
             "supplementary_elements": {
-                "priority": "Use template materials first. Add an accent only for a needed role absent from the template's materials; infer its value from the master, theme, and sample deck and match the nearest material. Name the purpose and use only what is needed; do not scatter accents as decoration.",
+                "priority": "Preserve selected template material roles by default. A palette or style token supplies an available value, not a required treatment. Add or change a color role only for a concrete purpose, following the design guide.",
                 "examples_not_requirements": True,
                 "divider_bars": {
                     "orientation": ["vertical", "horizontal"],
@@ -600,7 +600,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
                 "contrasting_accent_shape": {
                     "color": "No fixed material value; add only if a needed accent role is absent, then match the master, theme, sample deck, and nearest material.",
                     "shape_example": "Angular and unoutlined beside rounded cards",
-                    "usage": "Only when the page would otherwise be monotonous and the accent has a clear purpose; not on every page.",
+                    "usage": "Example only; use for a needed distinction or other justified purpose when the existing treatment is insufficient, not merely for variety.",
                 },
                 "other_composition_shapes": "Consider only when they clarify the page or suit the content.",
                 "composition": "Choose a composition suited to each page's content.",
