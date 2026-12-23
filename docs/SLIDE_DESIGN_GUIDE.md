@@ -39,7 +39,7 @@ Record the design and selected materials before authoring QMD. For each page, br
 
 Use the active template's master, theme, palette, styles and sample deck as evidence. Record the deck-level inventory of applicable card fills, outline colors and widths, corner treatment, arrows, dividers, color roles, fonts and text roles. Select materials according to the planned page roles; unused material categories need not be forced into the deck.
 
-Use the selected materials by default. Do not delegate an available material choice to renderer defaults or guessed semantic colors. Add only a missing role, matching the closest existing material's color role, line weight, corner treatment and typography. A departure is permitted only for a named purpose, such as hierarchy, contrast, relief from monotony or decided-design fidelity, and only to the extent needed. Record additions and departures with their reasons before implementation.
+Preserve the template's color choices and the roles of its selected materials by default, including existing colored fills. A palette entry or style token provides an available value, not a reason to introduce a new fill or color role. Do not delegate an available material choice to renderer defaults or guessed semantic colors. Before adding a color role or changing an existing treatment, identify the information it needs to distinguish or emphasize and whether the selected materials, layout, spacing, type hierarchy, outlines or dividers already communicate it. Keep the existing treatment when it is sufficient. Follow explicit user instructions and stated preferences, and allow additions or departures for a concrete purpose such as otherwise unclear distinctions, needed contrast, chart series, status meaning or fidelity to a decided design. Use the closest suitable template material and maintain consistent meaning across comparable groups. Record the reason and use only what is needed; visual variety alone is not a reason to add or change colors.
 
 Personal preferences are inputs to the current request, not global design defaults. No fixed arrow thickness, card fill, alignment distribution, whitespace ratio or illustration frequency is prescribed.
 
@@ -71,7 +71,7 @@ Check the rendered page: what belongs together, what should be read first, and w
 
 Keep an illustration and its name together when they describe one item.
 
-Review the template's colors, shapes, and accents as design evidence, then choose what suits each page's content and role. Use accents when they clarify a key point, separate groups, or keep a page from becoming monotonous; do not scatter them as decoration without a purpose. When the template offers little relevant material, infer suitable forms and colors from its master, theme, and sample. Keep the composition suited to each page, and never cover master logos or notices with shapes.
+Apply Template materials when deciding whether to add or change color roles. Review shapes and accents against each page's content and role, and do not scatter them as decoration without a purpose. When the template offers little relevant material, infer suitable forms and colors from its master, theme, and sample. Keep the composition suited to each page, and never cover master logos or notices with shapes.
 
 ## Screenshots and titles
 
@@ -113,7 +113,7 @@ After production, a reviewer other than the producer (for example, an independen
 - [ ] **Whitespace balance:** Is whitespace distributed intentionally, so that the message, grouping and balance are clear; flag empty or cramped regions only when they undermine the composition or readability?
 - [ ] **Text hierarchy:** Are the main point and supporting text clearly distinguished by weight, size, or color, rather than all text having the same emphasis? Check the heading and explanatory text within each group, not merely the number of bold or colored elements. Identify which element is primary and why its treatment is stronger.
 - [ ] **Alignment:** Is alignment chosen by role (for example, centered headings or short labels, left-aligned explanations) and consistent within each group?
-- [ ] **Accent reason:** Does every accent shape or color have a clear purpose, such as relieving monotony or marking a key point? Flag decorative accents with no reason, and accents used on every page by default.
+- [ ] **Color and fill roles:** Compare the rendered treatment with the template's selected materials and color roles. For any added or changed color or fill, identify what it communicates, why the existing treatment is insufficient, and whether its meaning is consistent across comparable elements and pages. Preserve explicit instructions and existing template treatments; judge the actual rendered effect, contrast and non-color cues rather than the number of colors. Distinguish concrete failures of instructions, material roles or readability from advisory aesthetic preferences.
 - [ ] **Overlaps:** Do any elements overlap unintentionally, including numbers, labels, arrows, or captions covering text or card borders?
 - [ ] **Overflow and bounds:** Does any text overflow its box, break unnaturally mid-word, shrink unintentionally, or extend beyond the slide or its card?
 - [ ] **Image display:** Does every image actually appear, with the intended crop and aspect ratio, and without unintended reuse of the same image?
