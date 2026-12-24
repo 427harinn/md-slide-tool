@@ -37,10 +37,6 @@ def main() -> int:
     presentation = None
     try:
         output.mkdir(parents=True, exist_ok=True)
-        for path in output.iterdir():
-            if path.is_file() and path.suffix.lower() == ".png":
-                path.unlink()
-
         app = win32com.client.DispatchEx("PowerPoint.Application")
         pid = _powerpoint_pid(app)
         if pid is not None:
