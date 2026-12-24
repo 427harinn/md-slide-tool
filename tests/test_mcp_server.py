@@ -268,11 +268,120 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertEqual([path.name for path in image_dir.iterdir()], ["slide-0001.png"])
             popen.assert_not_called()
 
+    def test_powerpoint_export_rejects_real_windows_junction_without_touching_materials(self):
+        if os.name != "nt":
+            self.skipTest("Windows junction creation requires Windows")
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            image_dir = deck_dir / "images"
+            image_dir.mkdir()
+            material = image_dir / "slide-0001.png"
+            material.write_bytes(b"registered material")
+            before = hashlib.sha256(material.read_bytes()).hexdigest()
+            preview_dir = deck_dir / "previews"
+            command = (
+                f"New-Item -ItemType Junction -Path '{str(preview_dir).replace(chr(39), chr(39) * 2)}' "
+                f"-Target '{str(image_dir).replace(chr(39), chr(39) * 2)}' | Out-Null"
+            )
+            try:
+                result = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                    capture_output=True, text=True, timeout=10,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.skipTest(f"could not create a Windows junction with New-Item: {exc}")
+            if result.returncode != 0 or not preview_dir.exists():
+                self.skipTest(f"New-Item could not create the junction: {result.stderr or result.stdout}")
+            if preview_dir.resolve() != image_dir.resolve():
+                self.fail("mklink /J did not create a junction to images/")
+            with patch.object(server.subprocess, "Popen") as popen:
+                with self.assertRaisesRegex(server.DeckError, "previews directory must be a normal subdirectory"):
+                    server._powerpoint_export(deck_dir, deck_dir / "deck.pptx")
+            self.assertEqual(hashlib.sha256(material.read_bytes()).hexdigest(), before)
+            popen.assert_not_called()
+
+    def test_powerpoint_export_rejects_zero_slide_pptx(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            pptx_path = deck_dir / "deck.pptx"
+            Presentation().save(pptx_path)
+            with patch.object(server.subprocess, "Popen") as popen:
+                with self.assertRaisesRegex(RuntimeError, "at least one slide"):
+                    server._powerpoint_export(deck_dir, pptx_path)
+            popen.assert_not_called()
+
+    def test_powerpoint_export_clears_stale_previews_and_preserves_legacy_materials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            pptx_path = deck_dir / "deck.pptx"
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(pptx_path)
+            qmd_path = deck_dir / "deck.qmd"
+            qmd_path.write_text("## Current slide\n", encoding="utf-8")
+            image_dir = deck_dir / "images"
+            image_dir.mkdir()
+            material_bytes = {
+                "slide-0001.png": b"old slide one material",
+                "slide-0002.png": b"old slide two material",
+                "photo.jpg": b"legacy photo",
+            }
+            for name, content in material_bytes.items():
+                (image_dir / name).write_bytes(content)
+            material_hashes = {name: hashlib.sha256(content).hexdigest() for name, content in material_bytes.items()}
+            preview_dir = deck_dir / "previews"
+            preview_dir.mkdir()
+            (preview_dir / "slide-0001.png").write_bytes(b"stale first")
+            (preview_dir / "slide-0002.png").write_bytes(b"stale second")
+
+            def communicate(timeout):
+                (preview_dir / "slide-0001.png").write_bytes(b"current first")
+                return "", ""
+
+            process = types.SimpleNamespace(communicate=communicate, returncode=0)
+            with patch.object(server, "_read_deck", return_value=(deck_dir, {}, qmd_path)), \
+                 patch.object(server.subprocess, "Popen", return_value=process), \
+                 patch.object(server, "_attach_windows_job"):
+                result = server.deck_preview("a" * 32)
+            summary = json.loads(result[0].text)
+            image_blocks = [item for item in result[1:] if getattr(item, "mimeType", None) == "image/png"]
+            self.assertEqual(summary["images"], ["slide-0001.png"])
+            self.assertEqual(summary["slide_count"], 1)
+            self.assertEqual(len(image_blocks), 1)
+            self.assertEqual(base64.b64decode(image_blocks[0].data), b"current first")
+            self.assertEqual([path.name for path in preview_dir.glob("slide-*.png")], ["slide-0001.png"])
+            self.assertEqual(
+                {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in image_dir.iterdir()},
+                material_hashes,
+            )
+
+    def test_deck_preview_timeout_returns_normal_response_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck_dir = Path(directory)
+            qmd = deck_dir / "deck.qmd"
+            qmd.write_text("## Slide\n", encoding="utf-8")
+            pptx = deck_dir / "deck.pptx"
+            Presentation().save(pptx)
+            with patch.object(server, "_read_deck", return_value=(deck_dir, {}, qmd)), \
+                 patch.object(server, "_render_lock", types.SimpleNamespace(acquire=lambda **kwargs: False)):
+                payload = json.loads(server.deck_preview("a" * 32)[0].text)
+        expected_keys = {
+            "deck_id", "qmd_path", "pptx_path", "slide_count", "presenter_notes", "warnings",
+            "missing_images", "images", "design_check", "status", "design_warning", "timed_out", "error",
+        }
+        self.assertTrue(expected_keys.issubset(payload))
+        self.assertEqual(payload["status"], "failed")
+        self.assertTrue(payload["timed_out"])
+        self.assertEqual(payload["design_check"]["state"], "not_checked")
+
     def test_powerpoint_export_failure_and_timeout_preserve_material_names_and_hashes(self):
         for timeout in (False, True):
             with self.subTest(timeout=timeout), tempfile.TemporaryDirectory() as directory:
                 should_timeout = timeout
                 deck_dir = Path(directory)
+                presentation = Presentation()
+                presentation.slides.add_slide(presentation.slide_layouts[6])
+                presentation.save(deck_dir / "deck.pptx")
                 image_dir = deck_dir / "images"
                 image_dir.mkdir()
                 materials = {
@@ -2010,6 +2119,40 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
 
     def _report(self, result):
         return json.loads(result[0].text)
+
+    def test_deck_preview_returns_incomplete_diagnostics_for_invalid_separated_design(self):
+        cases = {
+            "invalid_yaml": "slides: [\n  - slide_id: first\n    elements: [\n",
+            "slide_id_mismatch": "slides:\n  - slide_id: other\n    blocks: {}\n    elements: []\n",
+        }
+        for case, design in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                projects = root / "projects"
+                projects.mkdir()
+                folder, qmd, pptx = self._deck(projects, slots=False)
+                server._write_qmd(
+                    qmd, "Title", "", '## First {slide-id="first"}\n\n::: {#content}\nText\n:::\n',
+                    "separated", "company_blue",
+                )
+                (folder / "deck.design.yaml").write_text(design, encoding="utf-8")
+                preview_dir = folder / "previews"
+                preview_dir.mkdir()
+                preview = preview_dir / "slide-0001.png"
+                preview.write_bytes(b"current pptx preview")
+                roots = self._patch_deck_roots(root)
+                with roots[0], roots[1], roots[2], roots[3], \
+                     patch.object(server, "_powerpoint_export", return_value=[preview]):
+                    result = server.deck_preview("a" * 32)
+                summary = self._report(result)
+                self.assertEqual(summary["status"], "incomplete")
+                self.assertEqual(summary["design_check"]["state"], "not_checked")
+                self.assertEqual(summary["design_check"]["issues"][0]["code"], "design_diagnostics_unavailable")
+                self.assertTrue(summary["design_check"]["issues"][0]["message"])
+                self.assertEqual(summary["images"], ["slide-0001.png"])
+                self.assertTrue(summary["warnings"])
+                self.assertIsNotNone(summary["design_warning"])
+                self.assertEqual(len(result), 2)
 
     def test_worktree_common_git_directory_resolves_main_checkout(self):
         root = Path(tempfile.gettempdir()) / "main checkout"

@@ -838,9 +838,22 @@ def _render_in_container(qmd: Path) -> tuple[str, int]:
 
 def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
     image_dir = deck_dir / "previews"
-    image_dir.mkdir(exist_ok=True)
-    if image_dir.is_symlink() or image_dir.resolve().parent != deck_dir.resolve():
+    resolved_deck = deck_dir.resolve()
+    expected_image_dir = resolved_deck / "previews"
+    is_junction = getattr(os.path, "isjunction", None)
+    if (image_dir.is_symlink()
+            or (is_junction is not None and is_junction(image_dir))
+            or image_dir.resolve() != expected_image_dir):
         raise DeckError("deck previews directory must be a normal subdirectory of the deck")
+    image_dir.mkdir(exist_ok=True)
+    # Recheck after creation to catch a path replacement before any cleanup.
+    if (image_dir.is_symlink()
+            or (is_junction is not None and is_junction(image_dir))
+            or image_dir.resolve() != expected_image_dir):
+        raise DeckError("deck previews directory must be a normal subdirectory of the deck")
+    expected = len(Presentation(str(pptx_path)).slides)
+    if expected == 0:
+        raise RuntimeError("PowerPoint export requires at least one slide")
     pid_file = deck_dir / ".powerpoint-pid"
     helper = Path(__file__).with_name("export_powerpoint.py")
     if not _com_lock.acquire(timeout=_remaining_timeout(COM_TIMEOUT_SECONDS)):
@@ -873,7 +886,6 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
         finally:
             pid_file.unlink(missing_ok=True)
         images = sorted(image_dir.glob("slide-*.png"))
-        expected = len(Presentation(str(pptx_path)).slides)
         expected_names = [f"slide-{index:04d}.png" for index in range(1, expected + 1)]
         if [image.name for image in images] != expected_names:
             raise RuntimeError(f"PowerPoint export produced an incomplete preview set: expected {expected} slides")
@@ -898,6 +910,15 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
             notes = ""
         notes_by_slide.append({"slide_number": index, "has_notes": bool(notes)})
     slides_with_notes = sum(item["has_notes"] for item in notes_by_slide)
+    diagnostics_error = None
+    if metadata.get("render_failed"):
+        missing_images = []
+    else:
+        try:
+            missing_images = _missing_images(qmd)
+        except Exception as exc:
+            diagnostics_error = str(exc) or exc.__class__.__name__
+            missing_images = []
     summary = {
         "deck_id": deck_id,
         "qmd_path": str(qmd.resolve()),
@@ -913,12 +934,18 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         # A failed separated update intentionally keeps the previous PPTX
         # available for an incomplete preview. Its saved design may no longer
         # match the saved QMD, so do not present stale diagnostics as current.
-        "missing_images": [] if metadata.get("render_failed") else _missing_images(qmd),
+        "missing_images": missing_images,
         "images": [p.name for p in images],
     }
     mode = _qmd_generation_mode(qmd)
     if metadata.get("render_failed"):
         check = {"state": "not_checked", "generation_mode": mode, "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}], "next_action": "retry"}
+    elif diagnostics_error is not None:
+        check = {"state": "not_checked", "generation_mode": mode,
+                 "issues": [{"code": "design_diagnostics_unavailable", "slide_number": 1,
+                             "slide_id": None, "title": "", "blocking": True,
+                             "message": diagnostics_error}], "next_action": "revise_with_deck_update"}
+        summary["warnings"].append(f"Design diagnostics unavailable: {diagnostics_error}")
     else:
         check = _design_check(qmd, mode, len(presentation.slides))
     summary["design_check"] = check
@@ -1812,8 +1839,33 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
     """Return every slide preview and presenter notes coverage for the verification steps in get_creation_guide. Preview does not independently certify completion or clear an incomplete design check."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
-        return [TextContent(type="text", text=json.dumps({"deck_id": deck_id, "status": "failed", "timed_out": True,
-                                                            "error": f"preview lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}))]
+        try:
+            _deck_dir, _metadata, qmd = _read_deck(deck_id)
+            pptx_path = qmd.with_suffix(".pptx")
+            slide_count = len(Presentation(str(pptx_path)).slides) if pptx_path.is_file() else 0
+            qmd_path = str(qmd.resolve())
+            saved_pptx_path = str(pptx_path.resolve())
+            mode = _qmd_generation_mode(qmd)
+        except Exception:
+            slide_count = 0
+            qmd_path = ""
+            saved_pptx_path = ""
+            mode = "unknown"
+        error = f"preview lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"
+        check = {"state": "not_checked", "generation_mode": mode,
+                 "issues": [{"code": "preview_timeout", "slide_number": 1,
+                             "slide_id": None, "title": "", "blocking": True}],
+                 "next_action": "retry"}
+        summary = {
+            "deck_id": deck_id, "qmd_path": qmd_path, "pptx_path": saved_pptx_path,
+            "slide_count": 0,
+            "presenter_notes": {"slides_with_notes": 0, "slide_count": slide_count,
+                                "complete": False, "slides": []},
+            "warnings": [error], "missing_images": [], "images": [],
+            "design_check": check, "status": "failed", "design_warning": error,
+            "timed_out": True, "error": error,
+        }
+        return [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     try:
         return _render_deck(deck_id)
     finally:
