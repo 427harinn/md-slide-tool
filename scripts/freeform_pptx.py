@@ -654,6 +654,8 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
             MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW,
             Cm(center_x - length / 2), Cm(center_y - thickness / 2), Cm(length), Cm(thickness),
         )
+        shape.adjustments[0] = 0.5
+        shape.adjustments[1] = 0.5
         shape.rotation = math.degrees(math.atan2(dy, dx))
         shape.name = f"mdst-freeform-{element_id}"
         _fill(shape, item.get("color"), styles, palette, "accent")

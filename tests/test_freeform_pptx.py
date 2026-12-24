@@ -175,6 +175,12 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn("A paragraph that must remain visible.", body.text)
         self.assertEqual(card.line.color.rgb, RGBColor(0x25, 0x63, 0xEB))
         self.assertEqual(arrow.auto_shape_type, freeform_pptx.MSO_AUTO_SHAPE_TYPE.RIGHT_ARROW)
+        self.assertTrue(arrow.name.startswith("mdst-freeform-"))
+        adjustment_guides = arrow._element.spPr.prstGeom.xpath("./a:avLst/a:gd")
+        self.assertEqual(
+            [(guide.get("name"), guide.get("fmla")) for guide in adjustment_guides],
+            [("adj1", "val 50000"), ("adj2", "val 50000")],
+        )
         self.assertAlmostEqual(arrow.height / freeform_pptx.EMU_PER_CM, 1.2)
         self.assertEqual(arrow.fill.fore_color.rgb, RGBColor(0x25, 0x63, 0xEB))
         self.assertEqual(warnings, [])
