@@ -32,6 +32,39 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_template_info_imports_freeform_helpers_without_scripts_on_path(self):
+        script = r"""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+server_path = Path(sys.argv[1])
+scripts_path = str(server_path.parents[1] / "scripts")
+spec = importlib.util.spec_from_file_location("fresh_slide_mcp_server", server_path)
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+assert scripts_path not in sys.path
+results = {template_id: server._template_info(template_id)["template_id"]
+           for template_id in ("company_blue", "waves_blue", "garden_green")}
+print(json.dumps(results))
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(SERVER_PATH)],
+            cwd=SERVER_PATH.parents[1],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "company_blue": "company_blue",
+                "waves_blue": "waves_blue",
+                "garden_green": "garden_green",
+            },
+        )
+
     def test_complete_qmd_input_keeps_metadata_and_removes_front_matter(self):
         title, subtitle, body = server._normalize_qmd_input(
             '---\ntitle: "Imported title"\nsubtitle: Preserved\nformat:\n  pptx:\n    slide-level: 2\n---\n\n## Page\nText\n', "", ""
