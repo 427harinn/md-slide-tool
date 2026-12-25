@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
+import tempfile
+from copy import deepcopy
 import json
 import math
 import re
@@ -23,6 +27,9 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import nsdecls
 from pptx.util import Cm, Pt
+from pptx.parts.image import ImagePart
+from pptx.parts.image import Image as PptxImage
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 
 
 FORMAT_MARKER = "md-slide-tool-format"
@@ -34,6 +41,7 @@ NOTES_CLOSE_RE = re.compile(r"^\s*:::\s*$")
 EMU_PER_CM = 360000
 NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+ELEMENT_PREFIX = "mdst-freeform-"
 
 SEMANTIC_STYLES = {
     "waves_blue": {
@@ -387,11 +395,11 @@ def _validate_records(
     warnings = []
     common_keys = {"id", "type", "x", "y", "w", "h", "width", "height"}
     type_keys = {
-        "shape": {"shape", "fill", "line_color", "line_width", "width_pt", "text", "font_size", "color", "bold", "align", "bullet", "bullet_char", "markdown_strong"},
-        "text": {"text", "font_size", "color", "bold", "align", "bullet", "bullet_char", "markdown_strong"},
-        "image": {"src"},
-        "line": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt"},
-        "arrow": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt", "arrow_style", "thickness_cm"},
+        "shape": {"shape", "fill", "line_color", "line_width", "width_pt", "text", "font_size", "color", "bold", "align", "bullet", "bullet_char", "markdown_strong", "locked"},
+        "text": {"text", "font_size", "color", "bold", "align", "bullet", "bullet_char", "markdown_strong", "locked"},
+        "image": {"src", "locked"},
+        "line": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt", "locked"},
+        "arrow": {"x1", "y1", "x2", "y2", "color", "line_width", "width_pt", "arrow_style", "thickness_cm", "locked"},
     }
     for index, item in enumerate(records):
         if not isinstance(item, dict):
@@ -737,7 +745,95 @@ def _text_body(slide, lines: list[str], font_name: str, styles: dict[str, str], 
     return warnings
 
 
-def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
+def _reapply_preserved(prs, qmd_path: Path) -> list[str]:
+    manifest_path = qmd_path.parent / "deck.preserved.yaml"
+    if not manifest_path.is_file():
+        return []
+    try:
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise FreeformError(f"deck.preserved.yaml is unreadable: {exc}") from exc
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+        raise FreeformError("deck.preserved.yaml has an unsupported schema_version")
+    warnings: list[str] = []
+    for entry in manifest.get("entries", []):
+        slide_id = str(entry.get("slide_id", ""))
+        slide = next((candidate for candidate in prs.slides if candidate.name == slide_id), None)
+        if slide is None:
+            warnings.append(f"PRESERVED: orphan slide {slide_id} element {entry.get('element_id')} not found; manifest retained")
+            continue
+        snapshot = (qmd_path.parent / str(entry.get("snapshot", ""))).resolve()
+        try:
+            snapshot.relative_to(qmd_path.parent.resolve())
+        except ValueError as exc:
+            raise FreeformError("preserved snapshot path escapes deck directory") from exc
+        if not snapshot.is_file():
+            raise FreeformError(f"preserved snapshot is missing: {entry.get('snapshot')}")
+        try:
+            source_prs = Presentation(str(snapshot))
+            source_slide = next(candidate for candidate in source_prs.slides if candidate.name == slide_id)
+            source_shapes = [candidate for candidate in source_slide.shapes if candidate.name == entry.get("shape_name")]
+            source_shape = source_shapes[int(entry.get("occurrence", 0))]
+        except Exception as exc:
+            raise FreeformError(f"preserved shape could not be read for {slide_id}:{entry.get('element_id')}: {exc}") from exc
+
+        copied = deepcopy(source_shape._element)
+        rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        rel_ids = {value for element in copied.iter() for key, value in element.attrib.items() if key.startswith("{" + rel_ns + "}")}
+        source_rels = source_slide.part.rels
+        replacements: dict[str, str] = {}
+        for old_rid in rel_ids:
+            if old_rid not in source_rels:
+                raise FreeformError(f"unresolved relationship {old_rid} in preserved shape {entry.get('element_id')}")
+            relationship = source_rels[old_rid]
+            if relationship.is_external:
+                raise FreeformError(f"external relationship cannot be preserved for {entry.get('element_id')}")
+            if relationship.reltype == RT.IMAGE:
+                image = PptxImage.from_blob(relationship.target_part.blob)
+                image_part = ImagePart.new(prs.part.package, image)
+                new_rid = slide.part.relate_to(image_part, RT.IMAGE)
+            else:
+                raise FreeformError(f"unsupported preserved relationship {relationship.reltype} for {entry.get('element_id')}")
+            replacements[old_rid] = new_rid
+        for element in copied.iter():
+            for key, value in list(element.attrib.items()):
+                if key.startswith("{" + rel_ns + "}") and value in replacements:
+                    element.set(key, replacements[value])
+
+        element_id = str(entry.get("element_id", ""))
+        desired_name = entry.get("shape_name") if entry.get("kind") == "title" else f"{ELEMENT_PREFIX}{element_id}"
+        nv = copied.xpath(".//p:cNvPr")
+        if not nv:
+            raise FreeformError(f"preserved shape has no cNvPr id: {element_id}")
+        max_id = max((int(node.get("id", "0")) for node in slide.shapes._spTree.xpath(".//p:cNvPr")), default=0)
+        nv[0].set("id", str(max_id + 1))
+        nv[0].set("name", str(desired_name))
+        if entry.get("kind") == "title":
+            existing = next((candidate for candidate in slide.shapes
+                if candidate.is_placeholder and int(candidate.placeholder_format.type) in (1, 3)), None)
+        else:
+            existing = next((candidate for candidate in slide.shapes if candidate.name == desired_name), None)
+        if existing is not None:
+            slide.shapes._spTree.remove(existing._element)
+        position = max(2, min(2 + int(entry.get("z_index", len(slide.shapes))), len(slide.shapes._spTree)))
+        slide.shapes._spTree.insert(position, copied)
+        warnings.append(f"PRESERVED: slide {slide_id} element {element_id} reapplied (locked manual design)")
+    source = qmd_path.read_text(encoding="utf-8")
+    _metadata, body = _front_matter(source)
+    fmt = _metadata.get("format")
+    pptx_fmt = fmt.get("pptx") if isinstance(fmt, dict) else None
+    slide_level = pptx_fmt.get("slide-level", 2) if isinstance(pptx_fmt, dict) else 2
+    manifest_ids = {(str(entry.get("slide_id")), str(entry.get("element_id"))) for entry in manifest.get("entries", [])}
+    for index, spec in enumerate(_split_slides(body, slide_level), start=1):
+        slide_id = spec.get("slide_id", "")
+        _lines, records = _extract_elements(spec["lines"], index)
+        for record in records:
+            if record.get("locked") and (str(slide_id), str(record.get("id"))) not in manifest_ids:
+                warnings.append(f"PRESERVED: locked element {slide_id}:{record.get('id')} has no manifest entry; rendered from QMD")
+    return warnings
+
+
+def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True) -> list[str]:
     qmd_path, pptx_path = Path(qmd_path).resolve(), Path(pptx_path).resolve()
     original_qmd = qmd_path.read_bytes()
     source = original_qmd.decode("utf-8")
@@ -800,7 +896,17 @@ def generate(pptx_path: Path, qmd_path: Path) -> list[str]:
                 slide.notes_slide.notes_text_frame.text = notes
             except (AttributeError, ValueError):
                 warnings.append(f"slide {index}: presenter notes could not be embedded by this python-pptx version")
-    prs.save(str(pptx_path))
+    if apply_preserved:
+        warnings.extend(_reapply_preserved(prs, qmd_path))
+    pptx_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{pptx_path.name}.", suffix=".tmp", dir=str(pptx_path.parent))
+    os.close(fd)
+    temporary_path = Path(temporary_name)
+    try:
+        prs.save(str(temporary_path))
+        os.replace(temporary_path, pptx_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
     return warnings
 
 

@@ -503,6 +503,9 @@ class McpServerUnitTests(unittest.TestCase):
         self.assertIn("Report needed images as proposals", server.MCP_INSTRUCTIONS)
         self.assertIn("Preserve template colors and material roles by default; consult the guide before introducing or changing a color role.", server.MCP_INSTRUCTIONS)
         self.assertEqual(len(server.mcp._tool_manager._tools), 12)
+        self.assertIn("unlock_preserved", server.deck_update.__doc__)
+        self.assertIn("discard_manual_edits", server.deck_update.__doc__)
+        self.assertIn("preserve unsupported manual designs", server.deck_import_freeform_edits.__doc__.lower())
         self.assertEqual(server.deck_render.__defaults__[0], "freeform")
         for tool in (server.deck_render, server.deck_update):
             self.assertIn("Complete the content and wording review in the guide before submitting QMD.", tool.__doc__)
@@ -1684,9 +1687,98 @@ class McpServerUnitTests(unittest.TestCase):
                 self.assertEqual(result["updated_elements"], 1)
                 self.assertTrue(result["qmd_updated"])
                 self.assertIn("text: Edited", qmd.read_text(encoding="utf-8"))
+                metadata = json.loads((deck / "deck.json").read_text(encoding="utf-8"))
+                self.assertEqual(metadata["pptx_sha256"], hashlib.sha256(qmd.with_suffix(".pptx").read_bytes()).hexdigest())
                 qmd.write_text("---\ntitle: legacy\n---\n", encoding="utf-8")
-                with self.assertRaisesRegex(server.DeckError, "only supports"):
+                with self.assertRaisesRegex(server.DeckError, "not supported.*will not be preserved"):
                     server.deck_import_freeform_edits(deck_id)
+
+    def test_deck_get_qmd_returns_preserved_manifest_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text("## Slide\n", encoding="utf-8")
+            (deck / "deck.preserved.yaml").write_text(
+                "schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: item, kind: element, reasons: [effect]}\nmappings: []\n",
+                encoding="utf-8",
+            )
+            with patch.object(server, "_read_deck", return_value=(deck, {}, qmd)):
+                result = server.deck_get_qmd("d" * 32)
+            self.assertEqual(result["preserved_elements"][0]["element_id"], "item")
+
+    def test_deck_update_manual_pptx_hash_guard_runs_before_qmd_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            original_qmd = "---\ntitle: Original\nmd-slide-tool-format: freeform-v1\n---\n\n## Slide\n"
+            qmd.write_text(original_qmd, encoding="utf-8")
+            pptx = deck / "deck.pptx"
+            pptx.write_bytes(b"synthetic manual PPTX bytes")
+            metadata = {"pptx_sha256": hashlib.sha256(b"previous PPTX bytes").hexdigest()}
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)):
+                with self.assertRaisesRegex(server.DeckError, "deck_import_freeform_edits"):
+                    server.deck_update("c" * 32, "## Replaced")
+            self.assertEqual(qmd.read_text(encoding="utf-8"), original_qmd)
+
+    def test_deck_update_explicit_discard_allows_manual_pptx_hash_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text("---\ntitle: Original\nmd-slide-tool-format: freeform-v1\n---\n\n## Old\n", encoding="utf-8")
+            (deck / "deck.pptx").write_bytes(b"synthetic manual PPTX bytes")
+            metadata = {"pptx_sha256": hashlib.sha256(b"previous PPTX bytes").hexdigest()}
+            summary = server.TextContent(type="text", text=json.dumps({"status": "success"}))
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[summary]):
+                result = server.deck_update("c" * 32, "## Replaced", discard_manual_edits=True)
+            self.assertEqual(json.loads(result[0].text)["status"], "success")
+            self.assertIn("## Replaced", qmd.read_text(encoding="utf-8"))
+
+    def test_deck_update_without_saved_hash_backs_up_previous_pptx_and_warns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text("---\ntitle: Original\nmd-slide-tool-format: freeform-v1\n---\n\n## Old\n", encoding="utf-8")
+            pptx = deck / "deck.pptx"
+            pptx.write_bytes(b"synthetic PPTX without recorded hash")
+            expected_hash = hashlib.sha256(pptx.read_bytes()).hexdigest()
+            metadata = {}
+            summary = server.TextContent(type="text", text=json.dumps({"status": "success"}))
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[summary]):
+                result = server.deck_update("c" * 32, "## Replaced")
+            backup = deck / "preserved" / f"pre-update-{expected_hash[:8]}.pptx"
+            self.assertTrue(backup.is_file())
+            self.assertEqual(backup.read_bytes(), b"synthetic PPTX without recorded hash")
+            self.assertTrue(any("pre-update-" in warning for warning in json.loads(result[0].text)["warnings"]))
+
+    def test_preserved_list_helper_and_update_unlock_selector_are_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text(
+                "---\nmd-slide-tool-format: freeform-v1\n---\n\n## Slide {slide-id=\"slide-a\"}\n\n"
+                "```slide-elements\n- {id: item, type: text, text: Kept, x: 1, y: 1, w: 2, h: 1, locked: true}\n```\n",
+                encoding="utf-8",
+            )
+            manifest = deck / "deck.preserved.yaml"
+            manifest.write_text(
+                "schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: item, kind: element, reasons: [effect]}\nmappings: []\n",
+                encoding="utf-8",
+            )
+            summary = server.TextContent(type="text", text=json.dumps({"status": "success", "preserved_elements": []}))
+            metadata = {}
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[summary]):
+                response = server.deck_update("c" * 32, qmd.read_text(encoding="utf-8"), unlock_preserved=["slide-a:item"])
+            self.assertNotIn("locked: true", qmd.read_text(encoding="utf-8"))
+            self.assertNotIn("element_id: item", manifest.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(response[0].text)["status"], "success")
+            self.assertEqual(len(server.mcp._tool_manager._tools), 12)
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[summary]):
+                missing = server.deck_update("c" * 32, qmd.read_text(encoding="utf-8"), unlock_preserved=["slide-a:missing"])
+            self.assertTrue(any("slide-a:missing" in warning for warning in json.loads(missing[0].text)["warnings"]))
 
     def test_deck_render_creates_first_m3_assets_with_document_uuid(self):
         m3_entry = Path("/work/scripts/m3_entry.py")
@@ -2370,6 +2462,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             self.assertTrue(all(shape.crop_left > 0 and shape.crop_right > 0 or shape.crop_top > 0 and shape.crop_bottom > 0 for shape in pictures))
             metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
             self.assertEqual(set(metadata["image_fills"]), {"hero", "portrait.png"})
+            self.assertEqual(metadata["pptx_sha256"], hashlib.sha256(pptx_path.read_bytes()).hexdigest())
             persisted_src_match = re.search(r'src="(images/[^"]+)"', _qmd.read_text(encoding="utf-8"))
             self.assertIsNotNone(persisted_src_match)
             persisted_src = persisted_src_match.group(1)
@@ -2421,6 +2514,10 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             folder, qmd, pptx = self._deck(projects, slots=False)
             preview_dir = folder / "previews"
             preview_dir.mkdir()
+            (folder / "deck.preserved.yaml").write_text(
+                "schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: item, kind: element, reasons: [effect]}\nmappings: []\n",
+                encoding="utf-8",
+            )
             images = [preview_dir / "slide-0001.png", preview_dir / "slide-0002.png"]
             contents = [b"first preview", b"second preview"]
             for image, content in zip(images, contents):
@@ -2433,6 +2530,7 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             blocks = [item for item in result[1:] if getattr(item, "mimeType", None) == "image/png"]
             self.assertEqual(summary["images"], ["slide-0001.png", "slide-0002.png"])
             self.assertEqual(summary["slide_count"], 2)
+            self.assertEqual(summary["preserved_elements"][0]["element_id"], "item")
             self.assertEqual([base64.b64decode(item.data) for item in blocks], contents)
 
     def test_registered_image_materials_survive_render_preview_update_lifecycle(self):
