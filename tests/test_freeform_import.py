@@ -81,6 +81,25 @@ class FreeformImportTests(unittest.TestCase):
         self.assertEqual(records[0]["id"], "body")
         self.assertTrue(any("AMBIGUOUS" in warning and "element 'body'" in warning for warning in result["warnings"]))
 
+    def test_ambiguous_body_baseline_stays_ambiguous_after_one_shape_is_deleted(self):
+        self._write(
+            "- id: body\n  type: text\n  text: Original body element\n  x: 1\n  y: 2\n  w: 8\n  h: 2",
+            slide_heading='## Slide {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n\nProse body text.',
+        )
+        freeform_pptx.generate(self.pptx, self.qmd)
+        prs = Presentation(str(self.pptx))
+        element_shape = next(shape for shape in prs.slides[0].shapes if shape.name == "mdst-freeform-body" and shape.text == "Original body element")
+        prs.slides[0].shapes._spTree.remove(element_shape._element)
+        prs.save(str(self.pptx))
+
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        source = self.qmd.read_text(encoding="utf-8")
+        records = freeform_import._records(re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", source).group(1))
+
+        self.assertEqual(result["deleted_elements"], [])
+        self.assertEqual(records[0]["id"], "body")
+        self.assertTrue(any("AMBIGUOUS" in warning and "element 'body'" in warning for warning in result["warnings"]))
+
     def _write(self, elements: str, slide_heading: str = '## Slide {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}'):
         self.qmd.write_text(
             "---\ntitle: Test # keep comment\nmd-slide-tool-format: freeform-v1\n"

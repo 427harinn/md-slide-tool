@@ -10,7 +10,7 @@ This task addendum applies to the existing M7 freeform workflow. It does not cha
 - **AC-PRESERVE-04 — Regeneration:** Reapply preserved shapes/titles after normal generation, including dependencies, unique shape IDs, and z-order. Fail generation on missing/unreadable snapshots or unresolved dependencies; warn but retain orphan entries. Save atomically. With no manifest, behavior stays unchanged.
 - **AC-PRESERVE-05 — MCP contract:** Record PPTX hashes after successful render/import/image fill; guard `deck_update` before writes unless `discard_manual_edits=true`; provide legacy pre-update backup when no prior hash exists; support explicit `unlock_preserved`; expose preservation summaries and `deck_get_qmd` list without changing existing key meanings or the 12-tool count. Separated/legacy import reports unsupported behavior and lack of preservation.
 - **AC-PRESERVE-06 — Docs and safety:** Update the manual import guide, workflow and returned creation guide. State locked behavior, preservation list, explicit unlock, and separated/legacy limits. Do not use or share operational PPTX attachments or record company names.
-- **AC-PRESERVE-07 — Reserved body-name collision:** When QMD contains element ID `body`, match a sole `mdst-freeform-body` shape and import supported edits. If multiple shapes use that name, warn and do not use the ambiguous match to delete or update the QMD element. With no QMD `body` element, continue skipping the prose body shape.
+- **AC-PRESERVE-07 — Reserved body-name collision:** When QMD contains element ID `body`, match a sole `mdst-freeform-body` shape and import supported edits when its identity is clear. If the current PPTX or its generated baseline shows multiple shapes with that name, warn and do not use an ambiguous match to delete or update the QMD element. With no QMD `body` element, continue skipping the prose body shape.
 
 ## Test plan
 
@@ -21,7 +21,7 @@ This task addendum applies to the existing M7 freeform workflow. It does not cha
 - Cover partial title style preservation with text still imported; empty text as a change; supplemental shape deletion; reliable original-element deletion; and ambiguous deletion without removing an unrelated element.
 - Cover same-name duplicate source selection, deterministic `-copy` / `-copy2` assignment, both appearances and z-order, uncertain origin marker, mapping fingerprint, and second import with no new records.
 - Cover supported unmanaged autoshapes, textboxes, and no-crop image additions; image hash filename and no overwrite collision; unsupported/cropped/group addition preservation; placeholder/body-marker exclusions.
-- Cover QMD element ID `body` with manual position/text edits; prose-only body skip; and duplicate `mdst-freeform-body` ambiguity without QMD deletion.
+- Cover QMD element ID `body` with manual position/text edits; prose-only body skip; duplicate `mdst-freeform-body` ambiguity; and baseline ambiguity after one same-name shape is deleted, without QMD deletion.
 - Verify snapshot hash/path, manifest schema, mapping stability, and cleanup only of unreferenced snapshots.
 
 ### Generator

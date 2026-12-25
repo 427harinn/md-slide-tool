@@ -725,6 +725,10 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
             for shape in slide.shapes
             if shape.name.startswith(ELEMENT_PREFIX)
         }
+        baseline_body_shape_counts = {
+            slide.name: sum(1 for shape in slide.shapes if shape.name == "mdst-freeform-body")
+            for slide in baseline_prs.slides
+        }
         baseline_title_shapes = {
             slide.name: next((shape for shape in slide.shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3)), None)
             for slide in baseline_prs.slides
@@ -886,7 +890,10 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
         unmanaged_shapes: list[Any] = []
         body_named_shapes = [shape for shape in slide.shapes if shape.name == "mdst-freeform-body"]
         body_is_expected = "body" in expected
-        ambiguous_body = body_is_expected and len(body_named_shapes) > 1
+        ambiguous_body = body_is_expected and (
+            len(body_named_shapes) > 1
+            or (len(body_named_shapes) == 1 and baseline_body_shape_counts.get(slide_id, 0) > 1)
+        )
         if ambiguous_body:
             warnings.append(
                 f"AMBIGUOUS: slide {slide_id}: {len(body_named_shapes)} shapes are named "
