@@ -71,6 +71,8 @@ Check the rendered page: what belongs together, what should be read first, and w
 
 Keep an illustration and its name together when they describe one item.
 
+Do not add decorative accent lines or bars that are not part of the template or a specified design: a short colored rule under a title, a vertical bar beside a heading or at the slide edge, a color bar across the top or bottom, or a colored stripe on the edge of a card, quote, or callout. That such a line would look polished or "add an accent" is not a reason to add it. Show emphasis and grouping with whitespace, alignment, type size, weight or color, or a frame whose boundary has meaning. This does not remove decoration already in the template master or sample, override an explicit instruction or specified design, or prohibit functional lines that communicate separation, sequence, relationship, an axis, or a table rule.
+
 Apply Template materials when deciding whether to add or change color roles. Review shapes and accents against each page's content and role, and do not scatter them as decoration without a purpose. When the template offers little relevant material, infer suitable forms and colors from its master, theme, and sample. Keep the composition suited to each page, and never cover master logos or notices with shapes.
 
 ## Screenshots and titles
@@ -114,6 +116,9 @@ After production, a reviewer other than the producer (for example, an independen
 - [ ] **Text hierarchy:** Are the main point and supporting text clearly distinguished by weight, size, or color, rather than all text having the same emphasis? Check the heading and explanatory text within each group, not merely the number of bold or colored elements. Identify which element is primary and why its treatment is stronger.
 - [ ] **Alignment:** Is alignment chosen by role (for example, centered headings or short labels, left-aligned explanations) and consistent within each group?
 - [ ] **Color and fill roles:** Compare the rendered treatment with the template's selected materials and color roles. For any added or changed color or fill, identify what it communicates, why the existing treatment is insufficient, and whether its meaning is consistent across comparable elements and pages. Preserve explicit instructions and existing template treatments; judge the actual rendered effect, contrast and non-color cues rather than the number of colors. Distinguish concrete failures of instructions, material roles or readability from advisory aesthetic preferences.
+
+- [ ] **Decorative accent lines:** Flag any added title rule, heading or edge bar, top/bottom color bar, or card/callout stripe that is neither template material nor specified design. Do not flag existing master/sample decoration or functional dividers, connectors, axes, or table rules.
+
 - [ ] **Overlaps:** Do any elements overlap unintentionally, including numbers, labels, arrows, or captions covering text or card borders?
 - [ ] **Overflow and bounds:** Does any text overflow its box, break unnaturally mid-word, shrink unintentionally, or extend beyond the slide or its card?
 - [ ] **Image display:** Does every image actually appear, with the intended crop and aspect ratio, and without unintended reuse of the same image?

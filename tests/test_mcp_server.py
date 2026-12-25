@@ -493,7 +493,7 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertIn(phrase, result["workflow"])
         for phrase in ("主点", "必要画像の目的・素材状況", "image_proposals", "asset_status", "文字で成立する構図"):
             self.assertIn(phrase, result["workflow"])
-        for phrase in ("element the audience should look at first", "Identify what the audience must distinguish, associate, compare, follow, or notice first", "The audience's ability to interpret the relationship determines the treatment, independently of frame count", "Use arrows or numbering for an actual sequence or direction", "make it the primary element"):
+        for phrase in ("element the audience should look at first", "Identify what the audience must distinguish, associate, compare, follow, or notice first", "The audience's ability to interpret the relationship determines the treatment, independently of frame count", "Use arrows or numbering for an actual sequence or direction", "make it the primary element", "Do not add decorative accent lines or bars", "would look polished", "Decorative accent lines", "does not remove decoration already in the template master or sample", "functional lines that communicate separation"):
             self.assertIn(phrase, result["content"])
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
