@@ -884,8 +884,18 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
         duplicate_element_ids: set[str] = set()
         duplicate_shapes: dict[str, list[Any]] = {}
         unmanaged_shapes: list[Any] = []
+        body_named_shapes = [shape for shape in slide.shapes if shape.name == "mdst-freeform-body"]
+        body_is_expected = "body" in expected
+        ambiguous_body = body_is_expected and len(body_named_shapes) > 1
+        if ambiguous_body:
+            warnings.append(
+                f"AMBIGUOUS: slide {slide_id}: {len(body_named_shapes)} shapes are named "
+                "'mdst-freeform-body' while QMD contains element 'body'; the element was left unchanged"
+            )
         for shape in slide.shapes:
             if shape.name == "mdst-freeform-body":
+                if body_is_expected and not ambiguous_body and len(body_named_shapes) == 1:
+                    actual["body"] = shape
                 continue
             if shape.name.startswith(ELEMENT_PREFIX):
                 element_id = shape.name[len(ELEMENT_PREFIX):]
@@ -998,12 +1008,14 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
                 warnings.append(f"STRUCTURE / ADDED: slide {slide_id} element {manual_id} imported")
         shape_z_orders[slide_id] = {element_id: list(slide.shapes).index(shape) for element_id, shape in actual.items()}
         for element_id in expected.keys() - actual.keys():
-            if element_id in duplicate_element_ids:
+            if element_id in duplicate_element_ids or (element_id == "body" and ambiguous_body):
                 continue
             by_slide_updates.setdefault(slide_id, {}).setdefault("__delete__", {})[element_id] = True
         for element_id in actual.keys() - expected.keys():
             warnings.append(f"STRUCTURE: slide {slide_id}: added element {element_id!r} remains outside QMD")
         for element_id in expected.keys() & actual.keys():
+            if element_id == "body" and ambiguous_body:
+                continue
             if (slide_id, element_id) in unchanged_mapped_manual_ids:
                 matched.add((slide_id, element_id))
                 continue

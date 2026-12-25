@@ -36,6 +36,51 @@ class FreeformImportTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_body_element_is_imported_when_it_is_the_only_reserved_name_shape(self):
+        self._write(
+            "- id: body\n  type: text\n  text: Original body element\n  x: 1\n  y: 2\n  w: 8\n  h: 2"
+        )
+        self.qmd.write_text(self.qmd.read_text(encoding="utf-8").replace("Outside text stays.\n\n", ""), encoding="utf-8")
+        freeform_pptx.generate(self.pptx, self.qmd)
+        prs = Presentation(str(self.pptx))
+        body = next(shape for shape in prs.slides[0].shapes if shape.name == "mdst-freeform-body")
+        body.left += 360000
+        body.text_frame.paragraphs[0].runs[0].text = "Edited body element"
+        prs.save(str(self.pptx))
+
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        source = self.qmd.read_text(encoding="utf-8")
+        records = freeform_import._records(re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", source).group(1))
+
+        self.assertEqual(result["updated_elements"], 1)
+        self.assertEqual(result["deleted_elements"], [])
+        self.assertEqual(records[0]["id"], "body")
+        self.assertEqual(records[0]["text"], "Edited body element")
+        self.assertEqual(records[0]["x"], 2.0)
+
+    def test_prose_body_shape_is_skipped_when_qmd_has_no_body_element(self):
+        self._write("", slide_heading='## Slide {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}')
+        freeform_pptx.generate(self.pptx, self.qmd)
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+
+        self.assertEqual(result["updated_elements"], 0)
+        self.assertEqual(result["deleted_elements"], [])
+        self.assertEqual(result["warnings"], [])
+
+    def test_ambiguous_body_shapes_warn_and_do_not_delete_qmd_body_element(self):
+        self._write(
+            "- id: body\n  type: text\n  text: Original body element\n  x: 1\n  y: 2\n  w: 8\n  h: 2",
+            slide_heading='## Slide {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n\nProse body text.',
+        )
+        freeform_pptx.generate(self.pptx, self.qmd)
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        source = self.qmd.read_text(encoding="utf-8")
+        records = freeform_import._records(re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", source).group(1))
+
+        self.assertEqual(result["deleted_elements"], [])
+        self.assertEqual(records[0]["id"], "body")
+        self.assertTrue(any("AMBIGUOUS" in warning and "element 'body'" in warning for warning in result["warnings"]))
+
     def _write(self, elements: str, slide_heading: str = '## Slide {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}'):
         self.qmd.write_text(
             "---\ntitle: Test # keep comment\nmd-slide-tool-format: freeform-v1\n"
