@@ -2028,6 +2028,20 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertIn("locked: true", qmd.read_text(encoding="utf-8"))
             self.assertIn("element_id: item", manifest.read_text(encoding="utf-8"))
 
+            normal_update_read_paths = []
+            original_read_bytes = Path.read_bytes
+
+            def track_normal_update_reads(path):
+                normal_update_read_paths.append(path)
+                return original_read_bytes(path)
+
+            with patch.object(Path, "read_bytes", new=track_normal_update_reads), \
+                 patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[succeeded]):
+                server.deck_update("f" * 32, cancel_body)
+            self.assertNotIn(pptx, normal_update_read_paths)
+            self.assertTrue(set(normal_update_read_paths).isdisjoint({overwritten_image, deleted_image}))
+
             before_write_failure = {
                 qmd: qmd.read_bytes(),
                 manifest: manifest.read_bytes(),

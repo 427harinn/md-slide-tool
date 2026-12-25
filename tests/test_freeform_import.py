@@ -284,8 +284,6 @@ class FreeformImportTests(unittest.TestCase):
         freeform_pptx.generate(self.pptx, self.qmd)
         presentation = Presentation(str(self.pptx))
         slide = presentation.slides[0]
-        card = next(item for item in slide.shapes if item.name == "mdst-freeform-card-copy")
-        card.left += 360000
         photo = next(item for item in slide.shapes if item.name == "mdst-freeform-photo")
         photo.left += 720000
         presentation.save(str(self.pptx))
@@ -338,10 +336,12 @@ class FreeformImportTests(unittest.TestCase):
         source = self.qmd.read_text(encoding="utf-8")
         records = freeform_import._records(re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", source).group(1))
         by_id = {item["id"]: item for item in records}
-        self.assertEqual(by_id["card-copy"]["x"], 2.0)
+        self.assertEqual(by_id["card-copy"]["x"], 1.0)
         self.assertEqual(by_id["photo"]["x"], 9.0)
-        self.assertTrue(any(item["element_id"] == "card-copy" for item in result["preserved_elements"]),
-                        result["warnings"])
+        card_preservation = next(item for item in result["preserved_elements"]
+                                 if item["element_id"] == "card-copy")
+        self.assertEqual(card_preservation["reasons"], ["unsupported text or shape style property"],
+                         result["warnings"])
 
     def test_warns_for_added_deleted_and_unrepresentable_changes_without_removing_qmd_elements(self):
         self._write(

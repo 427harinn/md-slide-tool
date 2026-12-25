@@ -2005,34 +2005,37 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
                 locked_changes = []
         else:
             locked_changes = []
-        update_snapshot = {}
         design_path = deck_dir / "deck.design.yaml"
         image_dir = deck_dir / "images"
         assets_path = qmd.with_suffix(".assets.json")
-        for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path, design_path, assets_path):
-            update_snapshot[path] = path.read_bytes() if path.is_file() else None
-        if assets_path.is_file():
-            try:
-                assets = json.loads(assets_path.read_text(encoding="utf-8"))
-                document_id = assets.get("documentId") if isinstance(assets, dict) else None
-                scripts_path = str(ROOT / "scripts")
-                if scripts_path not in sys.path:
-                    sys.path.insert(0, scripts_path)
-                from m3_core import valid_document_id
+        update_snapshot = {}
+        image_dir_existed = False
+        original_image_paths: set[Path] = set()
+        if unlock_manifest is not None:
+            for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path, design_path, assets_path):
+                update_snapshot[path] = path.read_bytes() if path.is_file() else None
+            if assets_path.is_file():
+                try:
+                    assets = json.loads(assets_path.read_text(encoding="utf-8"))
+                    document_id = assets.get("documentId") if isinstance(assets, dict) else None
+                    scripts_path = str(ROOT / "scripts")
+                    if scripts_path not in sys.path:
+                        sys.path.insert(0, scripts_path)
+                    from m3_core import valid_document_id
 
-                if valid_document_id(document_id):
-                    from m3_checkpoint import baseline_path, checkpoint_path
+                    if valid_document_id(document_id):
+                        from m3_checkpoint import baseline_path, checkpoint_path
 
-                    for path in (checkpoint_path(deck_dir, document_id), baseline_path(deck_dir, document_id)):
-                        update_snapshot[path] = path.read_bytes() if path.is_file() else None
-            except (OSError, ValueError, TypeError):
-                # Non-M3 or malformed assets have no associated M3 checkpoint files.
-                pass
-        image_dir_existed = image_dir.is_dir() and not image_dir.is_symlink()
-        original_image_paths = set(image_dir.iterdir()) if image_dir_existed else set()
-        for path in original_image_paths:
-            if path.is_file():
-                update_snapshot[path] = path.read_bytes()
+                        for path in (checkpoint_path(deck_dir, document_id), baseline_path(deck_dir, document_id)):
+                            update_snapshot[path] = path.read_bytes() if path.is_file() else None
+                except (OSError, ValueError, TypeError):
+                    # Non-M3 or malformed assets have no associated M3 checkpoint files.
+                    pass
+            image_dir_existed = image_dir.is_dir() and not image_dir.is_symlink()
+            original_image_paths = set(image_dir.iterdir()) if image_dir_existed else set()
+            for path in original_image_paths:
+                if path.is_file():
+                    update_snapshot[path] = path.read_bytes()
         try:
             if design_yaml is not None:
                 design_path.write_text(design_yaml, encoding="utf-8", newline="\n")
