@@ -5,6 +5,8 @@
 ## 1. 制作開始
 - MCP APIで制作する。PowerPoint GUI / computer-useで別のPPTXを組み立てない。
 - QMDを書く前に get_creation_guide → templates_list → template_info の順に取得する。既存デッキでは対象テンプレートと保存QMDも確認する。
+- template_info の facts には実測したスライド寸法、マスター、各マスター内のレイアウト index、placeholder 種別とタイトル位置、テーマ色、フォント、マスター図形要約が含まれる。roles は既知3テンプレートの設計素材を返し、未知テンプレートでは null と理由を返す。未知テンプレートの facts を既知テンプレートの値で補わない。未知テンプレートで generic_style_defaults が使われる場合、その値はテンプレートの測定値や役割ではなく汎用レンダラー既定値として明示される。
+- 特定のマスター／レイアウトを使うときは `deck_render` の `template_selection` に `master_index` と、そのマスター内の `layout_index` を指定する。`cover_layout_index` は最初のスライド専用で省略時は layout_index を全スライドに使う。任意の `master_name` と `layout_name` は index の検証に使われ、不一致や placeholder 不足はエラーになる。
 - template_info の材料、要素指定、sample_deck_path を確認し、見本があれば実際に確認する。取得・確認できない資料は未確認として記録する。
 
 ## 2. 設計
@@ -50,6 +52,7 @@ slides:
 ```
 - separated デッキの `deck_update` は保存済み `deck.design.yaml` を再利用する。配置を変えるときは `design_yaml` を明示して差し替える。本文だけを直す場合は design_yaml を省略する。
 - 同じ資料の修正は同じ deck_id に deck_update で完全なQMDを渡す。既存モードを維持し、明示的な変更指示がある場合だけ変更する。
+- `deck_update` で template_selection を省略すると保存済み選択を再利用する。選択オブジェクトを渡すと差し替え、`{"clear": true}` を渡すと解除して自動選択へ戻す。
 - 修正前に deck_get_qmd で保存QMDを取得し、修正対象と維持する対象を判断する。完全QMDの置換では、ページID、必要な内容・ノート・画像・設計済みの slide-elements を確認してから送信する。目的に関係しないページや構図を消さない。構文や配置の不具合を直すために要素を削除した場合は、同じページの役割に沿った有効な構図へ置き換える。意図的なページ追加・削除・構図変更は、理由と影響範囲を記録する。
 - 選択した材料の値を対応するQMDプロパティに明示する。スキーマは template_info と [FREEFORM_MANUAL_IMPORT.md](FREEFORM_MANUAL_IMPORT.md)、tests/fixtures/freeform/ を参照し、未対応プロパティを作らない。
 - 構図のQMD実装例が必要な場合は [SLIDE_COMPOSITION_EXAMPLES.md](SLIDE_COMPOSITION_EXAMPLES.md) を参照する。MCPのみ利用できる環境では get_creation_guide(include_examples=True) で取得する。

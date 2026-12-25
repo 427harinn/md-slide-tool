@@ -1085,6 +1085,16 @@ def generate(
 
     presentation = Presentation(str(pptx_path))
     front = _front_matter(qmd_path)
+    deck_metadata_path = qmd_path.parent / "deck.json"
+    try:
+        import json
+        deck_metadata = json.loads(deck_metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        deck_metadata = {}
+    selection = deck_metadata.get("template_selection") if isinstance(deck_metadata, dict) else None
+    if selection is not None:
+        from freeform_pptx import apply_template_selection
+        apply_template_selection(presentation, selection)
     warnings = list(m6_warnings)
     warnings.extend(ensure_cover_title(
         presentation,
