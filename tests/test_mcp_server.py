@@ -1752,6 +1752,66 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertEqual(backup.read_bytes(), b"synthetic PPTX without recorded hash")
             self.assertTrue(any("pre-update-" in warning for warning in json.loads(result[0].text)["warnings"]))
 
+    def test_deck_write_path_rejects_escape_and_symlink_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "deck"
+            root.mkdir()
+            with self.assertRaisesRegex(server.DeckError, "escapes deck directory"):
+                server._safe_deck_write_path(root, "../outside/file.pptx")
+            outside = Path(directory) / "outside"
+            outside.mkdir()
+            link = root / "preserved"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"directory symlink/junction creation unavailable: {exc}")
+            with self.assertRaisesRegex(server.DeckError, "escapes deck directory"):
+                server._safe_deck_write_path(root, "preserved/pre-update.pptx")
+            pptx = root / "deck.pptx"
+            pptx.write_bytes(b"manual edit")
+            with self.assertRaisesRegex(server.DeckError, "escapes deck directory"):
+                server._guard_pptx_before_write(root, {}, pptx)
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_deck_update_reports_locked_element_text_change_as_ignored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            original = ('---\nmd-slide-tool-format: freeform-v1\n---\n\n'
+                        '## Slide {slide-id="slide-a"}\n\n'
+                        '```slide-elements\n- {id: item, type: text, text: Original, x: 1, y: 1, w: 2, h: 1, locked: true}\n```\n')
+            qmd.write_text(original, encoding="utf-8")
+            (deck / "deck.preserved.yaml").write_text(
+                'schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: item, kind: element, text: Original, snapshot: preserved/source.pptx}\nmappings: []\n',
+                encoding="utf-8")
+            summary = server.TextContent(type="text", text=json.dumps({"status": "success", "warnings": []}))
+            body = ('## Slide {slide-id="slide-a"}\n\n'
+                    '```slide-elements\n- {id: item, type: text, text: Changed, x: 1, y: 1, w: 2, h: 1, locked: true}\n```\n')
+            with patch.object(server, "_read_deck", return_value=(deck, {}, qmd)), \
+                 patch.object(server, "_run_render", return_value=[summary]):
+                result = server.deck_update("c" * 32, body)
+            payload = json.loads(result[0].text)
+            self.assertEqual(payload["locked_changes_ignored"], [{"slide_id": "slide-a", "element_id": "item", "field": "text"}])
+            self.assertTrue(any("保全中のため変更は反映されていない" in warning for warning in payload["warnings"]))
+            self.assertIn("text: Changed", qmd.read_text(encoding="utf-8"))
+
+    def test_deck_update_reports_preserved_title_change_as_ignored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text('---\nmd-slide-tool-format: freeform-v1\n---\n\n## Old title {slide-id="slide-a"}\n', encoding="utf-8")
+            (deck / "deck.preserved.yaml").write_text(
+                'schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: __title__, kind: title, text: Old title, snapshot: preserved/source.pptx}\nmappings: []\n',
+                encoding="utf-8")
+            summary = server.TextContent(type="text", text=json.dumps({"status": "success", "warnings": []}))
+            with patch.object(server, "_read_deck", return_value=(deck, {}, qmd)), \
+                 patch.object(server, "_run_render", return_value=[summary]):
+                result = server.deck_update("c" * 32, '## New title {slide-id="slide-a"}\n')
+            payload = json.loads(result[0].text)
+            self.assertEqual(payload["locked_changes_ignored"], [{"slide_id": "slide-a", "element_id": "__title__", "field": "text"}])
+            self.assertTrue(any("unlock_preserved" in warning for warning in payload["warnings"]))
+            self.assertIn("New title", qmd.read_text(encoding="utf-8"))
+
     def test_preserved_list_helper_and_update_unlock_selector_are_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
             deck = Path(directory)
@@ -1855,6 +1915,10 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             card_label.text = "portrait.png\n人物写真"
         pptx = folder / "deck.pptx"
         presentation.save(pptx)
+        metadata_path = folder / "deck.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["pptx_sha256"] = hashlib.sha256(pptx.read_bytes()).hexdigest()
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
         return folder, qmd, pptx
 
     def _overlapping_slots_deck(self, root: Path, coordinate: bool, card_image: bool):
@@ -1899,6 +1963,10 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
 
         pptx = folder / "deck.pptx"
         presentation.save(pptx)
+        metadata_path = folder / "deck.json"
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["pptx_sha256"] = hashlib.sha256(pptx.read_bytes()).hexdigest()
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
         return deck_id, folder, pptx
 
     def _fill_overlap_fixture(self, coordinate: bool, card_image: bool):
@@ -2478,6 +2546,47 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             self.assertIn(f'src="{persisted_src}"', _qmd.read_text(encoding="utf-8"))
             self.assertTrue((folder / persisted_src).is_file())
 
+    def test_deck_fill_images_rejects_unimported_manual_pptx_before_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            folder, qmd, pptx_path = self._deck(projects, slots=True)
+            original_qmd = qmd.read_bytes()
+            original_pptx = pptx_path.read_bytes()
+            metadata_path = folder / "deck.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata["pptx_sha256"] = hashlib.sha256(b"previous PPTX").hexdigest()
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+            metadata_before = metadata_path.read_bytes()
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3]:
+                report = self._report(server.deck_fill_images("a" * 32, []))
+            self.assertEqual(report["status"], "error")
+            self.assertTrue(any("deck_import_freeform_edits" in str(error) for error in report["errors"]))
+            self.assertEqual(qmd.read_bytes(), original_qmd)
+            self.assertEqual(pptx_path.read_bytes(), original_pptx)
+            self.assertEqual(metadata_path.read_bytes(), metadata_before)
+
+    def test_deck_fill_images_backs_up_legacy_deck_without_saved_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "projects"
+            projects.mkdir()
+            folder, _qmd, pptx_path = self._deck(projects, slots=False)
+            metadata_path = folder / "deck.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata.pop("pptx_sha256", None)
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+            pptx_bytes = pptx_path.read_bytes()
+            backup = folder / "preserved" / f"pre-update-{hashlib.sha256(pptx_bytes).hexdigest()[:8]}.pptx"
+            roots = self._patch_deck_roots(root)
+            with roots[0], roots[1], roots[2], roots[3]:
+                report = self._report(server.deck_fill_images("a" * 32, []))
+            self.assertTrue(backup.is_file())
+            self.assertEqual(backup.read_bytes(), pptx_bytes)
+            self.assertTrue(any("pre-update-" in str(item) for item in report["warnings"]))
+
     def test_deck_fill_images_returns_the_exported_preview_not_a_same_named_material(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2715,6 +2824,10 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
                 label = slide.shapes.add_textbox(Inches(1.1), Inches(1.1), Inches(1.8), Inches(.8))
                 label.text = "画像スロット：same\nDescription"
             presentation.save(pptx_path)
+            metadata_path = folder / "deck.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata["pptx_sha256"] = hashlib.sha256(pptx_path.read_bytes()).hexdigest()
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
             before = hashlib.sha256(pptx_path.read_bytes()).hexdigest()
             hero = self._png(root, "hero.png")
             roots = self._patch_deck_roots(root)

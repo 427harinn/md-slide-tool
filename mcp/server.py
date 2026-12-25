@@ -981,6 +981,72 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _safe_deck_write_path(deck_dir: Path, relative_path: str | Path) -> Path:
+    """Resolve a deck-local destination and reject symlinks/junctions that escape it."""
+    root = Path(deck_dir).resolve()
+    candidate = (root / relative_path).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise DeckError(f"deck-local write path escapes deck directory: {relative_path}") from exc
+    return candidate
+
+
+def _locked_text_changes(body: str, entries: list[dict[str, Any]], slide_level: int,
+                         unlocked: set[str]) -> list[dict[str, str]]:
+    scripts_path = str(ROOT / "scripts")
+    if scripts_path not in sys.path:
+        sys.path.insert(0, scripts_path)
+    from freeform_pptx import _extract_elements, _split_slides
+
+    slide_values: dict[str, tuple[str, dict[str, dict[str, Any]]]] = {}
+    for slide in _split_slides(body, slide_level):
+        slide_id = str(slide.get("slide_id") or "")
+        _lines, records = _extract_elements(slide["lines"], 1)
+        slide_values[slide_id] = (str(slide.get("title") or ""),
+                                  {str(item.get("id")): item for item in records if isinstance(item, dict)})
+    ignored: list[dict[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        slide_id = str(entry.get("slide_id") or "")
+        element_id = str(entry.get("element_id") or "")
+        if f"{slide_id}:{element_id}" in unlocked:
+            continue
+        values = slide_values.get(slide_id)
+        if values is None or "text" not in entry:
+            continue
+        if entry.get("kind") == "title" or element_id == "__title__":
+            incoming = values[0]
+        else:
+            record = values[1].get(element_id)
+            if record is None:
+                continue
+            incoming = record.get("text", "")
+        if str(incoming or "") != str(entry.get("text") or ""):
+            ignored.append({"slide_id": slide_id, "element_id": element_id, "field": "text"})
+    return ignored
+
+
+def _guard_pptx_before_write(deck_dir: Path, metadata: dict[str, Any], pptx_path: Path) -> list[str]:
+    """Reject unimported PPTX edits, or safely back up decks without a recorded hash."""
+    if not pptx_path.is_file():
+        return []
+    current_hash = _sha256(pptx_path)
+    saved_hash = metadata.get("pptx_sha256")
+    if saved_hash and current_hash != saved_hash:
+        raise DeckError("Saved PPTX has unimported manual edits. Call deck_import_freeform_edits before changing it.")
+    if not saved_hash:
+        backup_rel = Path("preserved") / f"pre-update-{current_hash[:8]}.pptx"
+        backup = _safe_deck_write_path(deck_dir, backup_rel)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup = _safe_deck_write_path(deck_dir, backup_rel)
+        if not backup.exists():
+            shutil.copy2(pptx_path, backup)
+        return [f"No saved PPTX hash existed; prior PPTX backed up to {backup_rel.as_posix()}"]
+    return []
+
+
 def _preserved_elements(deck_dir: Path) -> list[dict[str, Any]]:
     manifest_path = Path(deck_dir) / "deck.preserved.yaml"
     if not manifest_path.is_file():
@@ -1424,6 +1490,12 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
         report["status"] = "error"
         report["errors"].append(f"Rendered PowerPoint is missing: {deck_id}")
         return [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
+    try:
+        report["warnings"].extend(_guard_pptx_before_write(deck_dir, metadata, pptx_path))
+    except DeckError as exc:
+        report["status"] = "error"
+        report["errors"].append(f"{exc} First call deck_import_freeform_edits to import the edits.")
+        return [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
 
     try:
         presentation = Presentation(str(pptx_path))
@@ -1809,11 +1881,8 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             if saved_hash and current_hash != saved_hash and not discard_manual_edits:
                 raise DeckError("Saved PPTX has unimported manual edits. Call deck_import_freeform_edits before deck_update, or set discard_manual_edits=true to overwrite them.")
             if not saved_hash:
-                backup = deck_dir / "preserved" / f"pre-update-{current_hash[:8]}.pptx"
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                if not backup.exists():
-                    shutil.copy2(pptx_path, backup)
-                update_warnings.append(f"No saved PPTX hash existed; prior PPTX backed up to {backup.relative_to(deck_dir)}")
+                backup_warnings = _guard_pptx_before_write(deck_dir, metadata, pptx_path)
+                update_warnings.extend(backup_warnings)
         unlock_warnings: list[str] = []
         unlock_manifest: dict[str, Any] | None = None
         requested_unlocks = set(unlock_preserved or [])
@@ -1849,6 +1918,17 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
             qmd_body = preserve_matching_slide_ids(qmd_body, old_body, slide_level)
             qmd_body = _remove_unlocked_markers(qmd_body, requested_unlocks, slide_level)
+            manifest_path = deck_dir / "deck.preserved.yaml"
+            if manifest_path.is_file():
+                import yaml
+                manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+                entries = manifest.get("entries", []) if isinstance(manifest, dict) else []
+                locked_changes = _locked_text_changes(qmd_body, entries if isinstance(entries, list) else [],
+                                                      slide_level, requested_unlocks)
+            else:
+                locked_changes = []
+        else:
+            locked_changes = []
         if design_yaml is not None:
             (deck_dir / "deck.design.yaml").write_text(design_yaml, encoding="utf-8", newline="\n")
         _store_image_payloads(deck_dir, decoded_images)
@@ -1862,6 +1942,13 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             import yaml
             (deck_dir / "deck.preserved.yaml").write_text(yaml.safe_dump(unlock_manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
         result = _run_render(deck_id)
+        if locked_changes and result and result[0].type == "text":
+            payload = json.loads(result[0].text)
+            payload["locked_changes_ignored"] = locked_changes
+            payload.setdefault("warnings", []).append(
+                "保全中のため変更は反映されていない。反映するには unlock_preserved で明示解除すること"
+            )
+            result[0] = TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))
         if (unlock_warnings or update_warnings) and result and result[0].type == "text":
             payload = json.loads(result[0].text)
             payload.setdefault("warnings", []).extend(update_warnings + unlock_warnings)

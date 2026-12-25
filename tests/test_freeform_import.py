@@ -48,6 +48,40 @@ class FreeformImportTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_preserved_and_image_write_targets_reject_paths_outside_deck(self):
+        with self.assertRaisesRegex(ValueError, "escapes deck directory"):
+            freeform_import._safe_deck_child(self.root, "../outside/manual.png")
+        outside_temp = tempfile.TemporaryDirectory(dir=self.root.parent)
+        outside = Path(outside_temp.name)
+        link = self.root / "preserved"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            outside_temp.cleanup()
+            self.skipTest(f"directory symlink/junction creation unavailable; direct containment check passed: {exc}")
+        with self.assertRaisesRegex(ValueError, "escapes deck directory"):
+            freeform_import._safe_deck_child(self.root, "preserved/source.pptx")
+        outside_temp.cleanup()
+
+    def test_manual_image_import_does_not_write_through_images_symlink(self):
+        outside_temp = tempfile.TemporaryDirectory(dir=self.root.parent)
+        outside = Path(outside_temp.name)
+        image_dir = self.root / "images"
+        try:
+            image_dir.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            outside_temp.cleanup()
+            self.skipTest(f"directory symlink/junction creation unavailable; containment helper test covers target rejection: {exc}")
+        image_path = self.root / "manual-source.png"
+        Image.new("RGB", (12, 8), (20, 30, 40)).save(image_path)
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        shape = slide.shapes.add_picture(str(image_path), 0, 0)
+        with self.assertRaisesRegex(ValueError, "escapes deck directory"):
+            freeform_import._manual_element_record(shape, "manual-1", self.root)
+        self.assertEqual(list(outside.iterdir()), [])
+        outside_temp.cleanup()
+
     def test_imports_geometry_text_color_and_uniform_font_size_only_in_element(self):
         self._write(
             "- id: label\n  type: text\n  text: Original\n  x: 1\n  y: 2\n  w: 8\n  h: 2\n  color: '#0F2A4D'\n  font_size: 18"

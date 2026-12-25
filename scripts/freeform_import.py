@@ -564,8 +564,9 @@ def _manual_element_record(shape, element_id: str, qmd_dir: Path) -> dict[str, A
         ext = shape.image.ext
         full_digest = hashlib.sha256(blob).hexdigest()
         digest_length = 8
-        image_dir = qmd_dir / "images"
+        image_dir = _safe_deck_child(qmd_dir, "images")
         image_dir.mkdir(parents=True, exist_ok=True)
+        image_dir = _safe_deck_child(qmd_dir, "images")
         filename = f"manual-{full_digest[:digest_length]}.{ext}"
         destination = image_dir / filename
         while destination.exists() and destination.read_bytes() != blob and digest_length < len(full_digest):
@@ -669,6 +670,17 @@ def _manual_element_record(shape, element_id: str, qmd_dir: Path) -> dict[str, A
     return None
 
 
+def _safe_deck_child(deck_dir: Path, relative_path: str | Path) -> Path:
+    """Resolve a deck-local path and reject symlinks/junctions that escape the deck."""
+    root = Path(deck_dir).resolve()
+    candidate = (root / relative_path).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"deck-local write path escapes deck directory: {relative_path}") from exc
+    return candidate
+
+
 def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
     """Apply supported edits from a saved PPTX; keep unsupported QMD content intact."""
     pptx_path, qmd_path = Path(pptx_path), Path(qmd_path)
@@ -740,7 +752,7 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
     preserved_added_ids = {(entry.get("slide_id"), entry.get("element_id")) for entry in manifest["entries"] if entry.get("kind") == "added"}
     snapshot_hash = hashlib.sha256(pptx_path.read_bytes()).hexdigest()
     snapshot_rel = f"preserved/source-{snapshot_hash[:16]}.pptx"
-    snapshot_path = qmd_path.parent / snapshot_rel
+    snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
     title_text_updates: dict[str, str] = {}
     duplicate_new_records: dict[str, dict[str, dict[str, Any]]] = {}
     manifest_modified = False
@@ -782,7 +794,8 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
             if fingerprint_collision or (len(source_matches) > 1 and not fingerprint_matches):
                 origin_uncertain = True
             if not snapshot_path.exists():
-                snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+                _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
                 shutil.copy2(pptx_path, snapshot_path)
                 manifest_modified = True
             if entry.get("snapshot") != snapshot_rel:
@@ -838,7 +851,8 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
             preserved_elements.append({"page": pptx_slide_ids.index(slide.name) + 1, "slide_id": slide.name,
                 "element_id": "__title__", "kind": "title", "reasons": reasons, "origin_uncertain": False})
             if not snapshot_path.exists():
-                snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+                _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
                 shutil.copy2(pptx_path, snapshot_path)
             title_name = title.name
             manifest["entries"] = [entry for entry in manifest["entries"] if not (entry.get("slide_id") == slide.name and entry.get("element_id") == "__title__")]
@@ -967,7 +981,8 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
             record = _manual_element_record(shape, manual_id, qmd_path.parent)
             if record is None:
                 if not snapshot_path.exists():
-                    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+                    _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                    snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
                     shutil.copy2(pptx_path, snapshot_path)
                 manifest["entries"].append({"slide_id": slide_id, "element_id": manual_id, "kind": "added",
                     "reasons": ["addition cannot be represented in QMD"], "z_index": list(slide.shapes).index(shape),
@@ -1149,7 +1164,8 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
                                            "kind": "element", "reasons": reasons, "origin_uncertain": origin_uncertain})
                 warnings.append(f"UNREPRESENTABLE / PRESERVED: slide {slide_id} element {element_id}: {', '.join(reasons)}")
                 if not snapshot_path.exists():
-                    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+                    _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                    snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
                     shutil.copy2(pptx_path, snapshot_path)
                 manifest["entries"] = [entry for entry in manifest["entries"]
                                        if not (entry.get("slide_id") == slide_id and entry.get("element_id") == element_id)]
