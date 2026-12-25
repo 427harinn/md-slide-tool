@@ -1047,6 +1047,28 @@ def _guard_pptx_before_write(deck_dir: Path, metadata: dict[str, Any], pptx_path
     return []
 
 
+def _restore_update_files(snapshot: dict[Path, bytes | None]) -> None:
+    """Restore deck state after a failed render, atomically replacing each file."""
+    for path, original in snapshot.items():
+        if original is None:
+            with suppress(FileNotFoundError):
+                path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".restore", delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(original)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                with suppress(FileNotFoundError):
+                    temporary.unlink()
+
+
 def _preserved_elements(deck_dir: Path) -> list[dict[str, Any]]:
     manifest_path = Path(deck_dir) / "deck.preserved.yaml"
     if not manifest_path.is_file():
@@ -1929,6 +1951,9 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
                 locked_changes = []
         else:
             locked_changes = []
+        update_snapshot = {}
+        for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path):
+            update_snapshot[path] = path.read_bytes() if path.is_file() else None
         if design_yaml is not None:
             (deck_dir / "deck.design.yaml").write_text(design_yaml, encoding="utf-8", newline="\n")
         _store_image_payloads(deck_dir, decoded_images)
@@ -1941,7 +1966,23 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         if unlock_manifest is not None:
             import yaml
             (deck_dir / "deck.preserved.yaml").write_text(yaml.safe_dump(unlock_manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        result = _run_render(deck_id)
+        try:
+            result = _run_render(deck_id)
+            failed_render = False
+            if result and result[0].type == "text":
+                try:
+                    render_payload = json.loads(result[0].text)
+                    status = render_payload.get("status")
+                    failed_render = (status is not None and status != "success") or bool(render_payload.get("error"))
+                except (TypeError, json.JSONDecodeError):
+                    pass
+            if failed_render and unlock_manifest is not None:
+                _restore_update_files(update_snapshot)
+                return result
+        except Exception:
+            if unlock_manifest is not None:
+                _restore_update_files(update_snapshot)
+            raise
         if locked_changes and result and result[0].type == "text":
             payload = json.loads(result[0].text)
             payload["locked_changes_ignored"] = locked_changes
