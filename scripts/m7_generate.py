@@ -1106,6 +1106,12 @@ def generate(
         _yaml_scalar(front, "title"),
         _yaml_scalar(front, "subtitle"),
     ))
+    if (selection is not None
+            and (_yaml_scalar(front, "title") or _yaml_scalar(front, "subtitle"))
+            and _cover_slide(presentation) is None):
+        raise RuntimeError(
+            "表紙レイアウトを一意に特定できず、title/subtitle と本文ページを安全に配置できません"
+        )
     blocks = [block for block in _parse_qmd_blocks(qmd_path, style_path)
               if block["kind"] not in m6_parts]
     ordinary_lines = _ordinary_body_line_counts(qmd_path)

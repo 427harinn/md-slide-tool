@@ -779,6 +779,21 @@ def apply_template_selection(prs, selection: dict[str, Any] | None) -> None:
         if rel is None:
             raise FreeformError(f"slide {index + 1} has no slide-layout relationship")
         rel._target = target.part
+        target_by_type = {}
+        for placeholder in target.placeholders:
+            target_by_type.setdefault(int(placeholder.placeholder_format.type), placeholder)
+        for placeholder in slide.placeholders:
+            destination = target_by_type.get(int(placeholder.placeholder_format.type))
+            if destination is None:
+                continue
+            ph = placeholder._element.xpath("./p:nvSpPr/p:nvPr/p:ph")
+            if not ph:
+                continue
+            ph[0].set("idx", str(destination.placeholder_format.idx))
+            placeholder.left = destination.left
+            placeholder.top = destination.top
+            placeholder.width = destination.width
+            placeholder.height = destination.height
 
 
 def _clear_body_placeholders(slide) -> None:
