@@ -313,9 +313,10 @@ def _has_non_item_content(block: dict) -> bool:
     return any(line.strip() and not ITEM_LINE.match(line) for line in block.get("content", []))
 
 
-def _theme_rgb(presentation, theme_name: str) -> Optional[RGBColor]:
+def _theme_rgb(presentation, theme_name: str, selected_master=None) -> Optional[RGBColor]:
     theme = None
-    for master in presentation.slide_masters:
+    masters = [selected_master] if selected_master is not None else presentation.slide_masters
+    for master in masters:
         relationship = next((rel for rel in master.part.rels.values() if rel.reltype == RT.THEME), None)
         if relationship is not None:
             theme = parse_xml(relationship.target_part.blob)
@@ -335,9 +336,10 @@ def _theme_rgb(presentation, theme_name: str) -> Optional[RGBColor]:
     return RGBColor.from_string(value)
 
 
-def _accent_color(presentation) -> Optional[RGBColor]:
+def _accent_color(presentation, selected_master=None) -> Optional[RGBColor]:
     # A broad, shallow master/layout shape is treated as the template's band.
-    for master in presentation.slide_masters:
+    masters = [selected_master] if selected_master is not None else presentation.slide_masters
+    for master in masters:
         candidates = list(master.shapes)
         for layout in master.slide_layouts:
             candidates.extend(layout.shapes)
@@ -367,12 +369,12 @@ def _accent_color(presentation) -> Optional[RGBColor]:
                             int(MSO_THEME_COLOR.BACKGROUND_2): "lt2",
                             int(MSO_THEME_COLOR.TEXT_2): "dk2",
                         }.get(int(theme_color), "")
-                        theme_rgb = _theme_rgb(presentation, theme_name)
+                        theme_rgb = _theme_rgb(presentation, theme_name, selected_master or master)
                         if theme_rgb:
                             return theme_rgb
                 except (AttributeError, ValueError, TypeError):
                     pass
-    return _theme_rgb(presentation, "accent1")
+    return _theme_rgb(presentation, "accent1", selected_master)
 
 
 def _lighten(color: RGBColor) -> RGBColor:
@@ -1095,6 +1097,9 @@ def generate(
     if selection is not None:
         from freeform_pptx import apply_template_selection
         apply_template_selection(presentation, selection)
+    selected_master = (presentation.slide_masters[selection["master_index"]]
+                       if isinstance(selection, dict) and isinstance(selection.get("master_index"), int)
+                       and 0 <= selection["master_index"] < len(presentation.slide_masters) else None)
     warnings = list(m6_warnings)
     warnings.extend(ensure_cover_title(
         presentation,
@@ -1105,7 +1110,7 @@ def generate(
               if block["kind"] not in m6_parts]
     ordinary_lines = _ordinary_body_line_counts(qmd_path)
     if blocks:
-        accent = _accent_color(presentation)
+        accent = _accent_color(presentation, selected_master)
         cover = _cover_slide(presentation)
         # Quarto may add a cover slide before the QMD's first ## slide.
         offset = 1 if cover is not None else 0

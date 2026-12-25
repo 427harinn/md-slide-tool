@@ -102,12 +102,22 @@ def _template_path(metadata: dict[str, Any], qmd_path: Path) -> Path:
     return path
 
 
-def _font_scheme(pptx_path: Path) -> dict[str, str]:
-    with ZipFile(pptx_path) as archive:
-        theme_name = next((n for n in archive.namelist() if re.fullmatch(r"ppt/theme/theme\d+\.xml", n)), None)
-        if not theme_name:
-            return {"major": "Aptos Display", "minor": "Aptos"}
-        root = ElementTree.fromstring(archive.read(theme_name))
+def _master_theme_root(master):
+    relationship = next((rel for rel in master.part.rels.values()
+                         if rel.reltype == RT.THEME), None)
+    return (ElementTree.fromstring(relationship.target_part.blob)
+            if relationship is not None else None)
+
+
+def _font_scheme(pptx_path: Path, master=None) -> dict[str, str]:
+    if master is not None:
+        root = _master_theme_root(master)
+    else:
+        with ZipFile(pptx_path) as archive:
+            theme_name = next((n for n in archive.namelist() if re.fullmatch(r"ppt/theme/theme\d+\.xml", n)), None)
+            root = ElementTree.fromstring(archive.read(theme_name)) if theme_name else None
+    if root is None:
+        return {"major": "Aptos Display", "minor": "Aptos"}
     scheme = root.find(f".//{{{NS_A}}}fontScheme")
     result: dict[str, str] = {}
     for key, tag in (("major", "majorFont"), ("minor", "minorFont")):
@@ -116,12 +126,15 @@ def _font_scheme(pptx_path: Path) -> dict[str, str]:
     return result
 
 
-def _theme_palette(pptx_path: Path) -> dict[str, str]:
-    with ZipFile(pptx_path) as archive:
-        theme_name = next((n for n in archive.namelist() if re.fullmatch(r"ppt/theme/theme\d+\.xml", n)), None)
-        if not theme_name:
-            return {}
-        root = ElementTree.fromstring(archive.read(theme_name))
+def _theme_palette(pptx_path: Path, master=None) -> dict[str, str]:
+    if master is not None:
+        root = _master_theme_root(master)
+    else:
+        with ZipFile(pptx_path) as archive:
+            theme_name = next((n for n in archive.namelist() if re.fullmatch(r"ppt/theme/theme\d+\.xml", n)), None)
+            root = ElementTree.fromstring(archive.read(theme_name)) if theme_name else None
+    if root is None:
+        return {}
     colors = root.find(f".//{{{NS_A}}}clrScheme")
     palette: dict[str, str] = {}
     if colors is not None:
@@ -134,13 +147,16 @@ def _theme_palette(pptx_path: Path) -> dict[str, str]:
     return palette
 
 
-def _master_body_text_style(pptx_path: Path) -> dict[str, Any]:
+def _master_body_text_style(pptx_path: Path, master=None) -> dict[str, Any]:
     """Resolve body-level typography and bullet geometry because textboxes do not inherit it."""
     with ZipFile(pptx_path) as archive:
-        master_name = next((n for n in archive.namelist() if re.fullmatch(r"ppt/slideMasters/slideMaster\d+\.xml", n)), None)
-        if not master_name:
+        if master is None:
+            master_name = next((n for n in archive.namelist() if re.fullmatch(r"ppt/slideMasters/slideMaster\d+\.xml", n)), None)
+            root = ElementTree.fromstring(archive.read(master_name)) if master_name else None
+        else:
+            root = ElementTree.fromstring(master.part.blob)
+        if root is None:
             return {"font_size_pt": 24, "bullet_char": "•", "bullet_font": "Arial", "left_indent_emu": 0, "hanging_indent_emu": 0, "space_before_pt": 0}
-        root = ElementTree.fromstring(archive.read(master_name))
     p_ns = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
     a_ns = f"{{{NS_A}}}"
     level = root.find(f".//{p_ns}txStyles/{p_ns}bodyStyle/{a_ns}lvl1pPr")
@@ -182,7 +198,8 @@ def template_info(template_id: str, pptx_path: Path) -> dict[str, Any]:
         if title_layout is None and any(t in (1, 3) for t in types) and any(t in (2, 7) for t in types):
             title_layout = layout_info
     master_pictures = sum(1 for master in prs.slide_masters for shape in master.shapes if shape.shape_type == 13)
-    fonts = _font_scheme(pptx_path)
+    default_master = prs.slide_masters[0] if prs.slide_masters else None
+    fonts = _font_scheme(pptx_path, default_master)
     return {
         "template_id": template_id,
         "slide_size_cm": {"width": round(prs.slide_width / EMU_PER_CM, 2), "height": round(prs.slide_height / EMU_PER_CM, 2)},
@@ -190,8 +207,14 @@ def template_info(template_id: str, pptx_path: Path) -> dict[str, Any]:
         "title_layout": title_layout,
         "master_decoration": {"master_count": len(prs.slide_masters), "picture_count": master_pictures},
         "fonts": fonts,
-        "text_box_defaults": _master_body_text_style(pptx_path),
-        "theme_palette": _theme_palette(pptx_path),
+        "text_box_defaults": _master_body_text_style(pptx_path, default_master),
+        "theme_palette": _theme_palette(pptx_path, default_master),
+        "master_styles": [
+            {"master_index": index, "theme_palette": _theme_palette(pptx_path, master),
+             "fonts": _font_scheme(pptx_path, master),
+             "text_box_defaults": _master_body_text_style(pptx_path, master)}
+            for index, master in enumerate(prs.slide_masters)
+        ],
         "semantic_styles": SEMANTIC_STYLES.get(template_id),
         "generic_style_fallback": {
             "values": dict(GENERIC_STYLE_DEFAULTS),
@@ -911,9 +934,6 @@ def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True) -> l
     prs = Presentation(str(template_path))
     slide_width, slide_height = prs.slide_width / EMU_PER_CM, prs.slide_height / EMU_PER_CM
     info = template_info(template_id, template_path)
-    styles = info["semantic_styles"] or info["generic_style_fallback"]["values"]
-    palette = info["theme_palette"]
-    body_style = info["text_box_defaults"]
     requested_font = metadata.get("font_family")
     font_name = str(requested_font) if requested_font else None
     deck_selection = None
@@ -924,6 +944,10 @@ def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True) -> l
     except (OSError, json.JSONDecodeError):
         pass
     layout, cover_layout = _selected_layouts(prs, deck_selection)
+    selected_master = layout.slide_master
+    styles = info["semantic_styles"] or info["generic_style_fallback"]["values"]
+    palette = _theme_palette(template_path, selected_master)
+    body_style = _master_body_text_style(template_path, selected_master)
     _remove_existing_slides(prs)
     format_meta = metadata.get("format")
     pptx_meta = format_meta.get("pptx") if isinstance(format_meta, dict) else None

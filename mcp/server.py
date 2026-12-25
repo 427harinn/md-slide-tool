@@ -576,6 +576,8 @@ def _template_info(template_id: str) -> dict[str, Any]:
         for shape in presentation.slide_masters[0].shapes
     ]
     master_facts = []
+    from xml.etree import ElementTree
+    from freeform_pptx import _font_scheme, _master_body_text_style, _master_theme_root, _theme_palette
     for master_index, master in enumerate(presentation.slide_masters):
         master_layouts = []
         for layout_index, layout in enumerate(master.slide_layouts):
@@ -605,8 +607,48 @@ def _template_info(template_id: str) -> dict[str, Any]:
              "width_cm": round(shape.width / 360000, 2), "height_cm": round(shape.height / 360000, 2)}
             for shape in master.shapes
         ]
-        master_facts.append({"index": master_index, "name": master.name, "layouts": master_layouts,
-                             "shape_count": len(shapes), "shapes": shapes})
+        theme_rel = next((rel for rel in master.part.rels.values()
+                          if rel.reltype.endswith("/theme")), None)
+        theme_root = _master_theme_root(master)
+        body_style = _master_body_text_style(folder / "template.pptx", master)
+        p_ns = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+        a_ns = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        master_xml = ElementTree.fromstring(master.part.blob)
+        body_level = master_xml.find(f".//{p_ns}txStyles/{p_ns}bodyStyle/{a_ns}lvl1pPr")
+        color_scheme = theme_root.find(f".//{a_ns}clrScheme") if theme_root is not None else None
+        font_scheme_node = theme_root.find(f".//{a_ns}fontScheme") if theme_root is not None else None
+        font_values = {}
+        font_reasons = {}
+        for key, node_name in (("major", "majorFont"), ("minor", "minorFont")):
+            latin = (font_scheme_node.find(f"{a_ns}{node_name}/{a_ns}latin")
+                     if font_scheme_node is not None else None)
+            typeface = latin.attrib.get("typeface") if latin is not None else None
+            font_values[key] = typeface or None
+            if not typeface:
+                font_reasons[key] = ("theme fontScheme is unavailable" if font_scheme_node is None
+                                     else f"{node_name}/latin typeface is unavailable")
+        master_facts.append({
+            "index": master_index, "name": master.name, "layouts": master_layouts,
+            "shape_count": len(shapes), "shapes": shapes,
+            "theme": ({"part": str(theme_rel.target_part.partname),
+                       "palette": (_theme_palette(folder / "template.pptx", master)
+                                   if color_scheme is not None else None),
+                       **({} if color_scheme is not None else
+                          {"reason": "theme clrScheme is unavailable"})}
+                      if theme_rel is not None and theme_root is not None else
+                      {"part": None, "palette": None,
+                       "reason": "master has no resolvable theme relationship"}),
+            "fonts": ({**font_values, "source_part": str(theme_rel.target_part.partname),
+                       **({"reasons": font_reasons} if font_reasons else {})}
+                      if theme_root is not None and theme_rel is not None else
+                      {"major": None, "minor": None,
+                       "reason": "master has no resolvable theme relationship"}),
+            "body_text_style": ({**body_style, "source_part": str(master.part.partname),
+                                 "measurement": "master txStyles/bodyStyle/lvl1pPr"}
+                                if body_level is not None else
+                                {"values": None, "source_part": str(master.part.partname),
+                                 "reason": "master bodyStyle lvl1pPr is unavailable"}),
+        })
     font_scheme = _template_font_scheme(folder / "template.pptx")
     semantic_styles = (
         {"accent": "#2563EB", "surface": "#E2E8F0", "outline": "#2563EB", "text": "#0F2A4D", "muted": "#64748B", "white": "#FFFFFF"}
