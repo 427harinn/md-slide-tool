@@ -57,6 +57,10 @@ SEMANTIC_STYLES = {
         "text": "dk1", "muted": "dk2", "white": "lt1",
     },
 }
+GENERIC_STYLE_DEFAULTS = {
+    "accent": "#4472C4", "surface": "#F2F2F2", "outline": "#4472C4",
+    "text": "#202124", "muted": "#5F6368", "white": "#FFFFFF",
+}
 
 
 class FreeformError(ValueError):
@@ -188,7 +192,11 @@ def template_info(template_id: str, pptx_path: Path) -> dict[str, Any]:
         "fonts": fonts,
         "text_box_defaults": _master_body_text_style(pptx_path),
         "theme_palette": _theme_palette(pptx_path),
-        "semantic_styles": SEMANTIC_STYLES.get(template_id, SEMANTIC_STYLES["company_blue"]),
+        "semantic_styles": SEMANTIC_STYLES.get(template_id),
+        "generic_style_fallback": {
+            "values": dict(GENERIC_STYLE_DEFAULTS),
+            "source": "Generic renderer defaults; not measured template roles.",
+        },
         "slide_elements": {
             "fence": "```slide-elements",
             "unit": "cm; origin: top-left; order: back-to-front",
@@ -702,6 +710,54 @@ def _choose_layout(prs):
     raise FreeformError("template has no layout with both a title and body placeholder")
 
 
+def _selected_layouts(prs, selection: dict[str, Any] | None):
+    """Resolve and validate the explicitly selected master and its layouts."""
+    if selection is None:
+        layout = _choose_layout(prs)
+        return layout, layout
+    if not isinstance(selection, dict):
+        raise FreeformError("template_selection must be an object")
+    master_index = selection.get("master_index")
+    layout_index = selection.get("layout_index")
+    cover_index = selection.get("cover_layout_index", layout_index)
+    for key, value in (("master_index", master_index), ("layout_index", layout_index),
+                       ("cover_layout_index", cover_index)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise FreeformError(f"template_selection.{key} must be an integer")
+    if not 0 <= master_index < len(prs.slide_masters):
+        raise FreeformError(f"template_selection.master_index {master_index} is out of range (0..{len(prs.slide_masters) - 1})")
+    master = prs.slide_masters[master_index]
+    layouts = master.slide_layouts
+    for key, index in (("layout_index", layout_index), ("cover_layout_index", cover_index)):
+        if not 0 <= index < len(layouts):
+            raise FreeformError(f"template_selection.{key} {index} is out of range for master {master_index} (0..{len(layouts) - 1})")
+    layout = layouts[layout_index]
+    cover = layouts[cover_index]
+    expected_master_name = selection.get("master_name")
+    expected_layout_name = selection.get("layout_name")
+    if expected_master_name is not None and (not isinstance(expected_master_name, str) or expected_master_name != master.name):
+        raise FreeformError(f"template_selection.master_name does not match master {master_index} ({master.name!r})")
+    if expected_layout_name is not None and (not isinstance(expected_layout_name, str) or expected_layout_name != layout.name):
+        raise FreeformError(f"template_selection.layout_name does not match layout {layout_index} ({layout.name!r})")
+    for key, candidate in (("layout_index", layout), ("cover_layout_index", cover)):
+        if not any(int(shape.placeholder_format.type) in (1, 3) for shape in candidate.placeholders):
+            raise FreeformError(f"template_selection.{key} layout {candidate.name!r} has no title placeholder")
+    return layout, cover
+
+
+def apply_template_selection(prs, selection: dict[str, Any] | None) -> None:
+    """Apply selected master/layout to existing slides, retaining slide content."""
+    if selection is None or not prs.slides:
+        return
+    layout, cover = _selected_layouts(prs, selection)
+    for index, slide in enumerate(prs.slides):
+        target = cover if index == 0 else layout
+        rel = next((item for item in slide.part.rels.values() if item.reltype.endswith("/slideLayout")), None)
+        if rel is None:
+            raise FreeformError(f"slide {index + 1} has no slide-layout relationship")
+        rel._target = target.part
+
+
 def _clear_body_placeholders(slide) -> None:
     for shape in list(slide.shapes):
         if getattr(shape, "is_placeholder", False) and int(shape.placeholder_format.type) in (2, 7):
@@ -850,16 +906,24 @@ def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True) -> l
         except (OSError, json.JSONDecodeError):
             template_id = ""
     if not template_id:
-        template_id = "waves_blue" if "waves_blue" in template_path.as_posix() else "company_blue"
+        candidate_id = template_path.parent.name
+        template_id = candidate_id if candidate_id in SEMANTIC_STYLES else "unknown"
     prs = Presentation(str(template_path))
     slide_width, slide_height = prs.slide_width / EMU_PER_CM, prs.slide_height / EMU_PER_CM
     info = template_info(template_id, template_path)
-    styles = info["semantic_styles"]
+    styles = info["semantic_styles"] or info["generic_style_fallback"]["values"]
     palette = info["theme_palette"]
     body_style = info["text_box_defaults"]
     requested_font = metadata.get("font_family")
     font_name = str(requested_font) if requested_font else None
-    layout = _choose_layout(prs)
+    deck_selection = None
+    metadata_path = qmd_path.parent / "deck.json"
+    try:
+        deck_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        deck_selection = deck_metadata.get("template_selection") if isinstance(deck_metadata, dict) else None
+    except (OSError, json.JSONDecodeError):
+        pass
+    layout, cover_layout = _selected_layouts(prs, deck_selection)
     _remove_existing_slides(prs)
     format_meta = metadata.get("format")
     pptx_meta = format_meta.get("pptx") if isinstance(format_meta, dict) else None
@@ -874,7 +938,7 @@ def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True) -> l
         notes = _extract_notes(spec)
         lines, records = _extract_elements(spec["lines"], index)
         warnings.extend(_validate_records(records, index, set(), slide_width, slide_height, styles, palette))
-        slide = prs.slides.add_slide(layout)
+        slide = prs.slides.add_slide(cover_layout if index == 1 else layout)
         title = next((shape for shape in slide.shapes if getattr(shape, "is_placeholder", False) and int(shape.placeholder_format.type) in (1, 3)), None)
         title_text = spec["title"] or (str(metadata.get("title", "")) if index == 1 else "")
         if title is None:

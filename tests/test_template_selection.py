@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+import json
+import importlib.util
+import hashlib
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+from pptx import Presentation
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import nsdecls, qn
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+
+ROOT = Path(__file__).parents[1]
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+SERVER_PATH = ROOT / "mcp" / "server.py"
+SPEC = importlib.util.spec_from_file_location("slide_mcp_server_template_selection", SERVER_PATH)
+server = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(server)
+
+def add_second_master_reference(pptx_path: Path) -> None:
+    """Clone a master and its layouts into distinct package parts for a synthetic fixture."""
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ct_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
+    ET.register_namespace("", rel_ns)
+    ET.register_namespace("p", p_ns)
+    ET.register_namespace("r", r_ns)
+    ET.register_namespace("ct", ct_ns)
+    with zipfile.ZipFile(pptx_path, "r") as source:
+        files = {item.filename: source.read(item.filename) for item in source.infolist()}
+
+    master_path = "ppt/slideMasters/slideMaster1.xml"
+    master_rels_path = "ppt/slideMasters/_rels/slideMaster1.xml.rels"
+    master_rels = ET.fromstring(files[master_rels_path])
+    layout_relations = [rel for rel in master_rels if rel.get("Type", "").endswith("/slideLayout")]
+    layout_mapping = {}
+    for index, relation in enumerate(layout_relations, start=1):
+        old_target = relation.get("Target")
+        old_path = "ppt/slideLayouts/" + Path(old_target).name
+        new_name = f"slideLayoutSecond{index}.xml"
+        new_path = "ppt/slideLayouts/" + new_name
+        layout_mapping[old_path] = new_path
+        relation.set("Target", "../slideLayouts/" + new_name)
+        layout_xml = ET.fromstring(files[old_path])
+        c_sld = layout_xml.find(f"{{{p_ns}}}cSld")
+        if c_sld is not None:
+            c_sld.set("name", f"Synthetic Second Master Layout {index}")
+        files[new_path] = ET.tostring(layout_xml, encoding="utf-8", xml_declaration=True)
+        old_rels_path = "ppt/slideLayouts/_rels/" + Path(old_path).name + ".rels"
+        if old_rels_path in files:
+            cloned_rels = ET.fromstring(files[old_rels_path])
+            for rel in cloned_rels:
+                if rel.get("Type", "").endswith("/slideMaster"):
+                    rel.set("Target", "../slideMasters/slideMasterSecond.xml")
+            files["ppt/slideLayouts/_rels/" + new_name + ".rels"] = ET.tostring(
+                cloned_rels, encoding="utf-8", xml_declaration=True)
+
+    master_xml = ET.fromstring(files[master_path])
+    c_sld = master_xml.find(f"{{{p_ns}}}cSld")
+    if c_sld is not None:
+        c_sld.set("name", "Synthetic Independent Second Master")
+    files["ppt/slideMasters/slideMasterSecond.xml"] = ET.tostring(
+        master_xml, encoding="utf-8", xml_declaration=True)
+    files["ppt/slideMasters/_rels/slideMasterSecond.xml.rels"] = ET.tostring(
+        master_rels, encoding="utf-8", xml_declaration=True)
+
+    presentation_rels_path = "ppt/_rels/presentation.xml.rels"
+    presentation_rels = ET.fromstring(files[presentation_rels_path])
+    used_ids = {rel.get("Id") for rel in presentation_rels}
+    relationship_id = next(f"rId{number}" for number in range(1, 1000)
+                           if f"rId{number}" not in used_ids)
+    ET.SubElement(presentation_rels, f"{{{rel_ns}}}Relationship", {
+        "Id": relationship_id,
+        "Type": RT.SLIDE_MASTER,
+        "Target": "slideMasters/slideMasterSecond.xml",
+    })
+    files[presentation_rels_path] = ET.tostring(
+        presentation_rels, encoding="utf-8", xml_declaration=True)
+
+    presentation_xml_path = "ppt/presentation.xml"
+    presentation_xml = ET.fromstring(files[presentation_xml_path])
+    master_list = presentation_xml.find(f"{{{p_ns}}}sldMasterIdLst")
+    master_list.append(ET.Element(f"{{{p_ns}}}sldMasterId", {
+        "id": "2147483648", f"{{{r_ns}}}id": relationship_id,
+    }))
+    files[presentation_xml_path] = ET.tostring(
+        presentation_xml, encoding="utf-8", xml_declaration=True)
+
+    content_types_path = "[Content_Types].xml"
+    content_types = ET.fromstring(files[content_types_path])
+    for path, content_type in [
+        ("/ppt/slideMasters/slideMasterSecond.xml",
+         "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"),
+        *(("/" + path, "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml")
+          for path in layout_mapping.values()),
+    ]:
+        ET.SubElement(content_types, f"{{{ct_ns}}}Override", {
+            "PartName": path, "ContentType": content_type,
+        })
+    files[content_types_path] = ET.tostring(content_types, encoding="utf-8", xml_declaration=True)
+
+    with zipfile.ZipFile(pptx_path, "w", zipfile.ZIP_DEFLATED) as target:
+        for name, data in files.items():
+            target.writestr(name, data)
+
+
+def summary_response(deck_id: str) -> list:
+    return [server.TextContent(type="text", text=json.dumps({
+        "deck_id": deck_id,
+        "status": "success",
+        "design_check": {"state": "passed"},
+        "warnings": [],
+    }))]
+
+
+class TemplateSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _composite_template(self) -> Path:
+        source = ROOT / "mcp" / "templates" / "company_blue" / "template.pptx"
+        target = self.root / "composite.pptx"
+        shutil.copy2(source, target)
+        add_second_master_reference(target)
+        return target
+
+    def test_mcp_tool_count_remains_twelve(self):
+        source = SERVER_PATH.read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"(?m)^@mcp\.tool\(\)", source)), 12)
+
+    def test_second_master_layout_and_cover_layout_are_applied(self):
+        template = self._composite_template()
+        prs = Presentation(str(template))
+        self.assertEqual(len(prs.slide_masters), 2)
+        master = prs.slide_masters[1]
+        self.assertNotEqual(prs.slide_masters[0].part.partname, master.part.partname)
+        self.assertEqual(master.name, "Synthetic Independent Second Master")
+        title_layouts = [i for i, layout in enumerate(master.slide_layouts)
+                         if any(getattr(shape, "is_placeholder", False)
+                                and int(shape.placeholder_format.type) in (1, 3)
+                                for shape in layout.shapes)]
+        normal_index = title_layouts[0]
+        cover_index = title_layouts[-1]
+        normal = master.slide_layouts[normal_index]
+        cover = master.slide_layouts[cover_index]
+        prs.slides.add_slide(prs.slide_layouts[0])
+        prs.slides.add_slide(prs.slide_layouts[0])
+
+        from scripts.freeform_pptx import apply_template_selection
+
+        apply_template_selection(prs, {
+            "master_index": 1,
+            "layout_index": normal_index,
+            "cover_layout_index": cover_index,
+            "master_name": master.name,
+            "layout_name": normal.name,
+        })
+        self.assertIs(prs.slides[0].slide_layout.part, cover.part)
+        self.assertIs(prs.slides[1].slide_layout.part, normal.part)
+        self.assertIs(prs.slides[0].slide_layout.slide_master.part, master.part)
+        self.assertIs(prs.slides[1].slide_layout.slide_master.part, master.part)
+
+    def test_freeform_generation_uses_selected_master_and_cover_layout(self):
+        template = self._composite_template()
+        source = Presentation(str(template))
+        master = source.slide_masters[1]
+        title_indices = [i for i, layout in enumerate(master.slide_layouts)
+                         if any(getattr(shape, "is_placeholder", False)
+                                and int(shape.placeholder_format.type) in (1, 3)
+                                for shape in layout.shapes)]
+        normal_index, cover_index = title_indices[-1], title_indices[0]
+        deck = self.root / "deck"
+        deck.mkdir()
+        shutil.copy2(template, deck / "template.pptx")
+        (deck / "deck.json").write_text(json.dumps({
+            "template_id": "company_blue",
+            "template_selection": {"master_index": 1, "layout_index": normal_index,
+                                   "cover_layout_index": cover_index},
+        }), encoding="utf-8")
+        qmd = deck / "deck.qmd"
+        qmd.write_text(
+            "---\nmd-slide-tool-format: freeform-v1\ntemplate-id: company_blue\n"
+            "reference-doc: template.pptx\nformat:\n  pptx:\n    slide-level: 2\n---\n\n"
+            "## Cover\n\n```slide-elements\n- id: cover-shape\n  type: shape\n  shape: rectangle\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n\n"
+            "## Body\n\n```slide-elements\n- id: body-shape\n  type: shape\n  shape: rectangle\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n",
+            encoding="utf-8",
+        )
+        from scripts.freeform_pptx import generate
+
+        generate(deck / "deck.pptx", qmd)
+        result = Presentation(str(deck / "deck.pptx"))
+        expected_master = result.slide_masters[1]
+        self.assertIs(result.slides[0].slide_layout.part, expected_master.slide_layouts[cover_index].part)
+        self.assertIs(result.slides[1].slide_layout.part, expected_master.slide_layouts[normal_index].part)
+        self.assertIs(result.slides[0].slide_layout.slide_master.part, expected_master.part)
+        self.assertIs(result.slides[1].slide_layout.slide_master.part, expected_master.part)
+
+    def test_builtin_template_freeform_generation_remains_clean(self):
+        from scripts.freeform_pptx import generate
+
+        body = (
+            "## One\n\n```slide-elements\n- id: item-1\n  type: shape\n"
+            "  shape: rectangle\n  x: 1\n  y: 1\n  w: 4\n  h: 2\n```\n"
+        )
+        for template_id in ("company_blue", "waves_blue", "garden_green"):
+            with self.subTest(template_id=template_id):
+                deck = self.root / template_id
+                deck.mkdir()
+                shutil.copy2(ROOT / "mcp" / "templates" / template_id / "template.pptx",
+                             deck / "template.pptx")
+                (deck / "deck.json").write_text(json.dumps({"template_id": template_id}), encoding="utf-8")
+                qmd = deck / "deck.qmd"
+                qmd.write_text(
+                    "---\nmd-slide-tool-format: freeform-v1\n"
+                    f"template-id: {template_id}\nreference-doc: template.pptx\n"
+                    "format:\n  pptx:\n    slide-level: 2\n---\n\n" + body,
+                    encoding="utf-8",
+                )
+                warnings = generate(deck / "deck.pptx", qmd)
+                self.assertEqual(warnings, [])
+                self.assertEqual(server._design_check(qmd, "freeform", 1)["state"], "passed")
+
+    def test_legacy_and_separated_postprocess_apply_selected_layout(self):
+        template = self._composite_template()
+        source = Presentation(str(template))
+        master = source.slide_masters[1]
+        for mode in ("legacy", "separated"):
+            with self.subTest(mode=mode):
+                deck = self.root / mode
+                deck.mkdir()
+                shutil.copy2(template, deck / "template.pptx")
+                pptx = deck / "deck.pptx"
+                presentation = Presentation(str(deck / "template.pptx"))
+                for label in ("Cover", "Body"):
+                    slide = presentation.slides.add_slide(presentation.slide_layouts[0])
+                    for shape in slide.shapes:
+                        if getattr(shape, "is_placeholder", False) and int(shape.placeholder_format.type) in (1, 3):
+                            shape.text = label
+                presentation.save(str(pptx))
+                cover_index = next(i for i, layout in enumerate(master.slide_layouts)
+                                   if any(getattr(shape, "is_placeholder", False)
+                                          and int(shape.placeholder_format.type) in (1, 3)
+                                          for shape in layout.shapes))
+                normal_index = next(i for i, layout in enumerate(master.slide_layouts)
+                                    if i != cover_index and any(
+                                        getattr(shape, "is_placeholder", False)
+                                        and int(shape.placeholder_format.type) in (1, 3)
+                                        for shape in layout.shapes))
+                (deck / "deck.json").write_text(json.dumps({
+                    "template_selection": {"master_index": 1, "layout_index": normal_index,
+                                           "cover_layout_index": cover_index},
+                }), encoding="utf-8")
+                qmd = deck / "deck.qmd"
+                qmd.write_text("---\ntitle: Deck\nsubtitle: Sub\n---\n\n## Cover\n\nBody\n\n## Body\n\nMore body\n", encoding="utf-8")
+                from scripts.m7_generate import generate
+
+                generate(pptx, qmd, ROOT / "mcp" / "templates" / "company_blue" / "style.css")
+                rendered = Presentation(str(pptx))
+                selected_master = rendered.slide_masters[1]
+                self.assertGreaterEqual(len(rendered.slides), 2)
+                self.assertIs(rendered.slides[0].slide_layout.part,
+                              selected_master.slide_layouts[cover_index].part)
+                for slide_index in range(1, len(rendered.slides)):
+                    slide = rendered.slides[slide_index]
+                    self.assertIs(slide.slide_layout.part,
+                                  selected_master.slide_layouts[normal_index].part)
+                    self.assertIs(slide.slide_layout.slide_master.part, selected_master.part)
+
+    def test_deck_update_rejects_invalid_saved_or_replacement_selection_before_writes(self):
+        template_root = self.root / "templates"
+        shutil.copytree(ROOT / "mcp" / "templates" / "company_blue",
+                        template_root / "company_blue")
+        basic_template = template_root / "company_blue" / "template.pptx"
+        basic_deck_template = self.root / "basic-deck-template.pptx"
+        shutil.copy2(basic_template, basic_deck_template)
+        composite = self._composite_template()
+        deck_root = self.root / "decks"
+        cases = (
+            ("saved_out_of_range", {"master_index": 9, "layout_index": 0}, None, composite),
+            ("saved_name_mismatch", {"master_index": 1, "layout_index": 0,
+                                      "master_name": "wrong"}, None, composite),
+            ("saved_no_title", {"master_index": 1, "layout_index": 0}, None, composite),
+            ("replacement_bad", {"master_index": 0, "layout_index": 0},
+             {"master_index": 9, "layout_index": 0}, composite),
+            # The template source accepts master 1, while the deck copy used by
+            # rendering has only master 0. Validation must inspect this copy.
+            ("deck_copy_differs_from_source", {"master_index": 1, "layout_index": 0}, None,
+             basic_deck_template),
+        )
+        prs = Presentation(str(composite))
+        no_title_index = next(i for i, layout in enumerate(prs.slide_masters[1].slide_layouts)
+                              if not any(getattr(shape, "is_placeholder", False)
+                                         and int(shape.placeholder_format.type) in (1, 3)
+                                         for shape in layout.shapes))
+        cases = tuple(
+            (name, ({**selection, "layout_index": no_title_index}
+                    if name == "saved_no_title" else selection), replacement, deck_template)
+            for name, selection, replacement, deck_template in cases
+        )
+        shutil.copy2(composite, basic_template)
+        with patch.object(server, "DECKS_ROOT", deck_root), \
+             patch.object(server, "TEMPLATE_ROOT", template_root), \
+             patch.object(server, "_run_render") as run_render:
+            for name, saved_selection, replacement, deck_template in cases:
+                with self.subTest(name=name):
+                    deck_id = hashlib.md5(name.encode("ascii")).hexdigest()
+                    deck_dir = deck_root / deck_id
+                    deck_dir.mkdir(parents=True)
+                    shutil.copy2(deck_template, deck_dir / "template.pptx")
+                    qmd = deck_dir / "deck.qmd"
+                    qmd.write_text("---\ntitle: Before\n---\n\n## Before\n", encoding="utf-8")
+                    metadata_path = deck_dir / "deck.json"
+                    metadata_path.write_text(json.dumps({
+                        "deck_id": deck_id,
+                        "template_id": "company_blue",
+                        "template_selection": saved_selection,
+                    }), encoding="utf-8")
+                    pptx = deck_dir / "deck.pptx"
+                    pptx.write_bytes(b"existing presentation bytes")
+                    before = {path: path.read_bytes() for path in (qmd, metadata_path, pptx)}
+
+                    response = server.deck_update(deck_id, "## After\n", template_selection=replacement)
+                    payload = json.loads(response[0].text)
+                    self.assertEqual(payload["status"], "failed")
+                    self.assertIn("error", payload)
+                    self.assertEqual({path: path.read_bytes() for path in before}, before)
+            run_render.assert_not_called()
+
+    def test_out_of_range_name_mismatch_and_missing_title_are_rejected(self):
+        template = self._composite_template()
+        prs = Presentation(str(template))
+        with self.assertRaisesRegex(ValueError, "master_index.*out of range"):
+            server._validate_template_selection("company_blue", {"master_index": 9, "layout_index": 0})
+        good_index = next(i for i, layout in enumerate(prs.slide_masters[1].slide_layouts)
+                          if any(getattr(shape, "is_placeholder", False)
+                                 and int(shape.placeholder_format.type) in (1, 3)
+                                 for shape in layout.shapes))
+        with self.assertRaisesRegex(ValueError, "layout_name does not match"):
+            from scripts.freeform_pptx import _selected_layouts
+            _selected_layouts(prs, {"master_index": 1, "layout_index": good_index, "layout_name": "wrong"})
+        no_title = next(i for i, layout in enumerate(prs.slide_masters[1].slide_layouts)
+                        if not any(getattr(shape, "is_placeholder", False)
+                                   and int(shape.placeholder_format.type) in (1, 3)
+                                   for shape in layout.shapes))
+        with self.assertRaisesRegex(ValueError, "no title placeholder"):
+            _selected_layouts(prs, {"master_index": 1, "layout_index": no_title})
+
+    def test_deck_selection_persists_replaces_and_clears(self):
+        deck_root = self.root / "decks"
+        template_root = self.root / "templates"
+        shutil.copytree(ROOT / "mcp" / "templates" / "company_blue", template_root / "company_blue")
+        with patch.object(server, "DECKS_ROOT", deck_root), \
+             patch.object(server, "TEMPLATE_ROOT", template_root), \
+             patch.object(server, "_run_render", side_effect=summary_response):
+            created = server.deck_render("company_blue", "Selection", "Title", "Subtitle", "## One\n",
+                                         template_selection={"master_index": 0, "layout_index": 1})
+            payload = json.loads(created[0].text)
+            deck_id = payload["deck_id"]
+            deck_dir = next(deck_root.iterdir())
+            metadata_path = deck_dir / "deck.json"
+            self.assertEqual(json.loads(metadata_path.read_text())["template_selection"],
+                             {"master_index": 0, "layout_index": 1})
+            server.deck_update(deck_id, "## Two\n")
+            self.assertEqual(json.loads(metadata_path.read_text())["template_selection"],
+                             {"master_index": 0, "layout_index": 1})
+            server.deck_update(deck_id, "## Three\n", template_selection={"master_index": 0, "layout_index": 2})
+            self.assertEqual(json.loads(metadata_path.read_text())["template_selection"],
+                             {"master_index": 0, "layout_index": 2})
+            server.deck_update(deck_id, "## Four\n", template_selection={"clear": True})
+            self.assertNotIn("template_selection", json.loads(metadata_path.read_text()))
+
+    def test_invalid_render_selection_returns_failed_status_and_reason(self):
+        deck_root = self.root / "decks"
+        template_root = self.root / "templates"
+        shutil.copytree(ROOT / "mcp" / "templates" / "company_blue", template_root / "company_blue")
+        with patch.object(server, "DECKS_ROOT", deck_root), patch.object(server, "TEMPLATE_ROOT", template_root):
+            response = server.deck_render("company_blue", "Bad selection", "Title", "Subtitle", "## One\n",
+                                          template_selection={"master_index": 4, "layout_index": 0})
+        payload = json.loads(response[0].text)
+        self.assertEqual(payload["status"], "failed")
+        self.assertIn("master_index 4 is out of range", payload["error"])
+        self.assertFalse(deck_root.exists())
+
+    def test_unknown_template_info_reports_measured_facts_and_unknown_roles(self):
+        template_root = self.root / "templates"
+        unknown = template_root / "user_material"
+        shutil.copytree(ROOT / "mcp" / "templates" / "company_blue", unknown)
+        template_path = unknown / "template.pptx"
+        rewritten = self.root / "user-template.pptx"
+        with zipfile.ZipFile(template_path, "r") as source, zipfile.ZipFile(rewritten, "w") as target:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename.startswith("ppt/theme/") and item.filename.endswith(".xml"):
+                    data = data.replace(b"4472C4", b"A1B2C3")
+                target.writestr(item, data)
+        shutil.move(rewritten, template_path)
+        with patch.object(server, "TEMPLATE_ROOT", template_root):
+            info = server._template_info("user_material")
+        self.assertTrue(info["facts"]["masters"])
+        self.assertIsNone(info["roles"]["semantic_styles"])
+        self.assertIsNone(info["roles"]["standard_card_outline"])
+        self.assertIn("reason", info["roles"])
+        self.assertIsNone(info["standard_card_outline"])
+        self.assertIsNone(info["semantic_styles"])
+        self.assertIsNone(info["master"])
+        self.assertIn("#A1B2C3", info["facts"]["theme_palette"].values())
+        self.assertIsNone(info["layouts"])
+
+
+if __name__ == "__main__":
+    unittest.main()

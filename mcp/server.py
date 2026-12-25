@@ -183,7 +183,7 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role. For freeform decks, locked elements follow the saved manual PowerPoint design and must not be changed or removed; inspect preserved_elements and use the explicit unlock_preserved selectors only when intentional."
+MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role. Use template_info facts to select master_index and its layout_index; optional master_name/layout_name verify those indexes, and cover_layout_index can select the first slide layout. Unknown template roles are reported as null with a reason. For freeform decks, locked elements follow the saved manual PowerPoint design and must not be changed or removed; inspect preserved_elements and use the explicit unlock_preserved selectors only when intentional."
 mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
@@ -210,6 +210,38 @@ def _template_dir(template_id: str) -> Path:
     if not (path / "template.pptx").is_file() or not (path / "style.css").is_file():
         raise DeckError(f"Template files are missing for {template_id}")
     return path
+
+
+def _validate_template_selection(
+    template_id: str,
+    selection: Any,
+    template_path: Path | None = None,
+) -> dict[str, Any] | None:
+    if selection is None:
+        return None
+    if not isinstance(selection, dict):
+        raise DeckError("template_selection must be an object")
+    allowed = {"master_index", "layout_index", "cover_layout_index", "master_name", "layout_name"}
+    unknown = set(selection) - allowed
+    if unknown:
+        raise DeckError("template_selection has unsupported keys: " + ", ".join(sorted(unknown)))
+    for key in ("master_index", "layout_index"):
+        if key not in selection:
+            raise DeckError(f"template_selection.{key} is required")
+    try:
+        scripts_path = str(ROOT / "scripts")
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        from freeform_pptx import _selected_layouts
+
+        source = template_path or (_template_dir(template_id) / "template.pptx")
+        presentation = Presentation(str(source))
+        _selected_layouts(presentation, selection)
+    except Exception as exc:
+        if isinstance(exc, DeckError):
+            raise
+        raise DeckError(str(exc)) from exc
+    return dict(selection)
 
 
 def _template_registry() -> dict[str, str]:
@@ -496,6 +528,8 @@ HOW_TO_DESIGN_WITH_THIS_TEMPLATE = [
 def _template_info(template_id: str) -> dict[str, Any]:
     folder = _template_dir(template_id)
     presentation = Presentation(str(folder / "template.pptx"))
+    known_template = template_id in BUILTIN_TEMPLATES
+    measured_palette = _template_palette(folder / "template.pptx")
     if template_id == "garden_green":
         palette = _template_palette(folder / "template.pptx")
         outline = {
@@ -510,13 +544,16 @@ def _template_info(template_id: str) -> dict[str, Any]:
             "color_hex": "#0066FF",
             "width_pt": 4.5,
         }
-    else:
+    elif template_id == "waves_blue":
         palette = WAVES_BLUE_PALETTE
         outline = {
             "source": "mcp/templates/waves_blue/style.css: cols3v.card",
             "color_hex": "#2563EB",
             "width_pt": 4.5,
         }
+    else:
+        palette = measured_palette
+        outline = None
     layouts = []
     for index, layout in enumerate(presentation.slide_layouts):
         placeholders = [
@@ -538,6 +575,38 @@ def _template_info(template_id: str) -> dict[str, Any]:
          "width_cm": round(shape.width / 360000, 2), "height_cm": round(shape.height / 360000, 2)}
         for shape in presentation.slide_masters[0].shapes
     ]
+    master_facts = []
+    for master_index, master in enumerate(presentation.slide_masters):
+        master_layouts = []
+        for layout_index, layout in enumerate(master.slide_layouts):
+            placeholders = [
+                {
+                    "idx": int(shape.placeholder_format.idx),
+                    "type": int(shape.placeholder_format.type),
+                    "name": shape.name,
+                    "x_cm": round(shape.left / 360000, 2),
+                    "y_cm": round(shape.top / 360000, 2),
+                    "width_cm": round(shape.width / 360000, 2),
+                    "height_cm": round(shape.height / 360000, 2),
+                }
+                for shape in layout.shapes if getattr(shape, "is_placeholder", False)
+            ]
+            title = next((item for item in placeholders if item["type"] in {1, 3}), None)
+            master_layouts.append({
+                "index": layout_index,
+                "name": layout.name,
+                "placeholders": placeholders,
+                "placeholder_types": [item["type"] for item in placeholders],
+                "title_position_cm": ({key: title[key] for key in ("x_cm", "y_cm", "width_cm", "height_cm")} if title else None),
+            })
+        shapes = [
+            {"name": shape.name, "type": str(shape.shape_type),
+             "x_cm": round(shape.left / 360000, 2), "y_cm": round(shape.top / 360000, 2),
+             "width_cm": round(shape.width / 360000, 2), "height_cm": round(shape.height / 360000, 2)}
+            for shape in master.shapes
+        ]
+        master_facts.append({"index": master_index, "name": master.name, "layouts": master_layouts,
+                             "shape_count": len(shapes), "shapes": shapes})
     font_scheme = _template_font_scheme(folder / "template.pptx")
     semantic_styles = (
         {"accent": "#2563EB", "surface": "#E2E8F0", "outline": "#2563EB", "text": "#0F2A4D", "muted": "#64748B", "white": "#FFFFFF"}
@@ -545,6 +614,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
         {"accent": "#27864A", "surface": "lt2", "outline": "#27864A", "text": "dk1", "muted": "dk2", "white": "lt1"}
         if template_id == "garden_green" else
         {"accent": "#0066FF", "surface": "lt2", "outline": "#0066FF", "text": "dk1", "muted": "dk2", "white": "lt1"}
+        if template_id == "company_blue" else None
     )
     sample_deck_path = f"mcp/templates/{template_id}/sample_template.pptx" if template_id in {"waves_blue", "company_blue", "garden_green"} else None
     materials = {
@@ -637,16 +707,39 @@ def _template_info(template_id: str) -> dict[str, Any]:
         },
         "palette": palette,
         "standard_card_outline": outline,
-        "layouts": layouts,
+        "layouts": layouts if known_template else None,
         "title_layout": next((layout for layout in layouts
                                if any(item["type"] in {1, 3} for item in layout["placeholders"])
-                               and any(item["type"] in {2, 7} for item in layout["placeholders"])), None),
-        "master": {"shape_count": len(master_shapes), "shapes": master_shapes},
+                               and any(item["type"] in {2, 7} for item in layout["placeholders"])), None) if known_template else None,
+        "master": {"shape_count": len(master_shapes), "shapes": master_shapes} if known_template else None,
         "fonts": font_scheme,
         "text_box_defaults": _template_body_text_style(folder / "template.pptx"),
         "theme_palette": {item["name"]: item["hex"] for item in palette},
         "semantic_styles": semantic_styles,
         "sample_deck_path": sample_deck_path,
+        "facts": {
+            "slide_size_cm": {"width": round(presentation.slide_width / 360000, 2),
+                              "height": round(presentation.slide_height / 360000, 2)},
+            "masters": master_facts,
+            "theme_palette": {item["name"]: item["hex"] for item in measured_palette},
+            "fonts": font_scheme,
+        },
+        "roles": ({
+            "semantic_styles": semantic_styles,
+            "standard_card_outline": outline,
+            "materials": materials.get("shape_and_color_samples"),
+            "reason": None,
+        } if known_template else {
+            "semantic_styles": None,
+            "standard_card_outline": None,
+            "materials": None,
+            "reason": "No built-in role mapping exists for this template; facts contain measured PowerPoint data only.",
+        }),
+        "generic_style_defaults": (None if known_template else {
+            "source": "Generic renderer defaults; these values are not measured template roles.",
+            "values": {"accent": "#4472C4", "surface": "#F2F2F2", "outline": "#4472C4",
+                       "text": "#202124", "muted": "#5F6368", "white": "#FFFFFF"},
+        }),
         "element_contract": {
             "fence": "```slide-elements\n- id: item-1\n  type: shape | text | image | line | arrow\n  x: 1\n  y: 2\n  w: 5\n  h: 2\n```",
             "unit": "cm", "origin": "top-left", "order": "array order is back to front",
@@ -1812,7 +1905,7 @@ def templates_list() -> dict[str, Any]:
 
 @mcp.tool()
 def template_info(template_id: str) -> dict[str, Any]:
-    """Return template materials, sample deck path, and QMD element specification for the selected template."""
+    """Return measured facts (slide size, masters, layouts, placeholders, theme and fonts) and template role materials. For unknown templates, facts remain measured while role materials are null with a reason. Layout indexes are scoped to each master and can be passed to deck_render/deck_update as template_selection."""
     return _template_info(template_id)
 
 
@@ -1892,12 +1985,16 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 
 @mcp.tool()
-def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None, design_yaml: str | None = None) -> list[TextContent | ImageContent]:
-    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
+def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None, design_yaml: str | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
+    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. template_selection chooses master_index and layout_index, with optional cover_layout_index and validation-only master_name/layout_name, in every generation mode. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
     if generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
         raise DeckError("design_yaml must be a YAML string")
+    try:
+        template_selection = _validate_template_selection(template_id, template_selection)
+    except DeckError as exc:
+        return _failed_render_response({"status": "failed", "error": str(exc)}, generation_mode)
     title, subtitle, qmd_body = _normalize_qmd_input(qmd_body, title, subtitle)
     title, subtitle = title or "", subtitle or ""
     decoded_images = _decode_image_payloads(images)
@@ -1914,6 +2011,8 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     _write_qmd(qmd, title, subtitle, qmd_body, generation_mode, template_id if generation_mode == "separated" else None)
     now = _now()
     metadata = {"deck_id": deck_id, "name": name, "title": title, "subtitle": subtitle, "template_id": template_id, "created_at": now, "updated_at": now}
+    if template_selection is not None:
+        metadata["template_selection"] = template_selection
     (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     result = _run_render(deck_id)
     if result and result[0].type == "text":
@@ -1934,8 +2033,8 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 
 @mcp.tool()
-def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None, discard_manual_edits: bool = False, unlock_preserved: list[str] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
+def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None, discard_manual_edits: bool = False, unlock_preserved: list[str] | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. template_selection omitted reuses the saved selection; an object replaces it; {\"clear\": true} clears it. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
     if generation_mode is not None and generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -1949,6 +2048,28 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         return _failed_render_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, lock_mode)
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
+        selected_template = metadata.get("template_selection")
+        clear_template_selection = template_selection == {"clear": True}
+        if clear_template_selection:
+            selected_template = None
+        elif template_selection is not None:
+            selected_template = template_selection
+        try:
+            if selected_template is not None:
+                deck_template = deck_dir / "template.pptx"
+                if not deck_template.is_file():
+                    deck_template = _template_dir(str(metadata.get("template_id", ""))) / "template.pptx"
+                selected_template = _validate_template_selection(
+                    str(metadata.get("template_id", "")), selected_template, deck_template)
+            if clear_template_selection:
+                metadata.pop("template_selection", None)
+            elif template_selection is not None:
+                metadata["template_selection"] = selected_template
+        except DeckError as exc:
+            return _failed_render_response(
+                {"deck_id": deck_id, "status": "failed", "error": str(exc)},
+                _qmd_generation_mode(qmd),
+            )
         update_warnings: list[str] = []
         pptx_path = qmd.with_suffix(".pptx")
         if pptx_path.is_file():
