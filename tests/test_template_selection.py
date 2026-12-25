@@ -70,8 +70,40 @@ def add_second_master_reference(pptx_path: Path) -> None:
     c_sld = master_xml.find(f"{{{p_ns}}}cSld")
     if c_sld is not None:
         c_sld.set("name", "Synthetic Independent Second Master")
+    # Give the cloned master an independent theme relation and body style.
+    theme_path = "ppt/theme/theme1.xml"
+    theme_xml = ET.fromstring(files[theme_path])
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    clr = theme_xml.find(f".//{{{a_ns}}}clrScheme/{{{a_ns}}}accent1")
+    color = next(iter(clr))
+    color.set("val", "D12A7A")
+    minor = theme_xml.find(f".//{{{a_ns}}}fontScheme/{{{a_ns}}}minorFont/{{{a_ns}}}latin")
+    minor.set("typeface", "Synthetic Second Theme")
+    files["ppt/theme/themeSecond.xml"] = ET.tostring(theme_xml, encoding="utf-8", xml_declaration=True)
+    tx_styles = master_xml.find(f"{{{p_ns}}}txStyles/{{{p_ns}}}bodyStyle")
+    lvl = tx_styles.find(f"{{{a_ns}}}lvl1pPr") if tx_styles is not None else None
+    if lvl is not None:
+        run = lvl.find(f"{{{a_ns}}}defRPr")
+        if run is not None:
+            run.set("sz", "1800")
+        bullet = lvl.find(f"{{{a_ns}}}buChar")
+        if bullet is not None:
+            bullet.set("char", "◆")
+    for shape in master_xml.iter(f"{{{p_ns}}}sp"):
+        solid = shape.find(f".//{{{a_ns}}}solidFill")
+        rgb = solid.find(f"{{{a_ns}}}srgbClr") if solid is not None else None
+        if rgb is not None and rgb.get("val", "").upper() == "0066FF":
+            solid.remove(rgb)
+            ET.SubElement(solid, f"{{{a_ns}}}schemeClr", {"val": "accent1"})
     files["ppt/slideMasters/slideMasterSecond.xml"] = ET.tostring(
         master_xml, encoding="utf-8", xml_declaration=True)
+    theme_relationship = next((rel for rel in master_rels
+                               if rel.get("Type") == RT.THEME), None)
+    if theme_relationship is None:
+        theme_relationship = ET.SubElement(master_rels, f"{{{rel_ns}}}Relationship", {
+            "Id": "rIdSyntheticTheme", "Type": RT.THEME,
+        })
+    theme_relationship.set("Target", "../theme/themeSecond.xml")
     files["ppt/slideMasters/_rels/slideMasterSecond.xml.rels"] = ET.tostring(
         master_rels, encoding="utf-8", xml_declaration=True)
 
@@ -102,6 +134,8 @@ def add_second_master_reference(pptx_path: Path) -> None:
     for path, content_type in [
         ("/ppt/slideMasters/slideMasterSecond.xml",
          "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"),
+        ("/ppt/theme/themeSecond.xml",
+         "application/vnd.openxmlformats-officedocument.theme+xml"),
         *(("/" + path, "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml")
           for path in layout_mapping.values()),
     ]:
@@ -194,10 +228,10 @@ class TemplateSelectionTests(unittest.TestCase):
         }), encoding="utf-8")
         qmd = deck / "deck.qmd"
         qmd.write_text(
-            "---\nmd-slide-tool-format: freeform-v1\ntemplate-id: company_blue\n"
+            "---\nmd-slide-tool-format: freeform-v1\ntemplate-id: synthetic\n"
             "reference-doc: template.pptx\nformat:\n  pptx:\n    slide-level: 2\n---\n\n"
             "## Cover\n\n```slide-elements\n- id: cover-shape\n  type: shape\n  shape: rectangle\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n\n"
-            "## Body\n\n```slide-elements\n- id: body-shape\n  type: shape\n  shape: rectangle\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n",
+            "## Body\n\n- selected body bullet\n\n```slide-elements\n- id: body-shape\n  type: shape\n  shape: rectangle\n  fill: accent1\n  x: 1\n  y: 1\n  w: 2\n  h: 1\n```\n",
             encoding="utf-8",
         )
         from scripts.freeform_pptx import generate
@@ -205,10 +239,41 @@ class TemplateSelectionTests(unittest.TestCase):
         generate(deck / "deck.pptx", qmd)
         result = Presentation(str(deck / "deck.pptx"))
         expected_master = result.slide_masters[1]
+        from scripts.freeform_pptx import _master_body_text_style, _theme_palette, _font_scheme
+        selected_palette = _theme_palette(template, expected_master)
+        self.assertEqual(selected_palette["accent1"], "#D12A7A")
+        self.assertEqual(_font_scheme(template, expected_master)["minor"], "Synthetic Second Theme")
+        self.assertEqual(_master_body_text_style(template, expected_master)["font_size_pt"], 18)
+        self.assertEqual(_master_body_text_style(template, expected_master)["bullet_char"], "◆")
         self.assertIs(result.slides[0].slide_layout.part, expected_master.slide_layouts[cover_index].part)
         self.assertIs(result.slides[1].slide_layout.part, expected_master.slide_layouts[normal_index].part)
         self.assertIs(result.slides[0].slide_layout.slide_master.part, expected_master.part)
         self.assertIs(result.slides[1].slide_layout.slide_master.part, expected_master.part)
+        body = next(shape for shape in result.slides[1].shapes if shape.name == "mdst-freeform-body")
+        self.assertIsNone(body.text_frame.paragraphs[0].runs[0].font.name)
+        self.assertEqual(body.text_frame.paragraphs[0].runs[0].font.size.pt, 18)
+        self.assertIn("char=\"◆\"", body.text_frame.paragraphs[0]._p.xml)
+        accent_shape = next(shape for shape in result.slides[1].shapes if shape.name == "mdst-freeform-body-shape")
+        self.assertEqual(str(accent_shape.fill.fore_color.rgb), "D12A7A")
+        template_root = self.root / "synthetic-templates"
+        template_folder = template_root / "company_blue"
+        shutil.copytree(ROOT / "mcp" / "templates" / "company_blue", template_folder)
+        shutil.copy2(template, template_folder / "template.pptx")
+        with patch.object(server, "TEMPLATE_ROOT", template_root):
+            info = server._template_info("company_blue")
+        facts = info["facts"]["masters"]
+        second_facts = facts[1]
+        self.assertEqual(second_facts["theme"]["palette"]["accent1"], "#D12A7A")
+        self.assertEqual(second_facts["fonts"]["minor"], "Synthetic Second Theme")
+        self.assertEqual(second_facts["body_text_style"]["font_size_pt"], 18)
+        self.assertEqual(info["fonts"]["major_latin"], info["facts"]["masters"][0]["fonts"]["major"])
+        self.assertEqual(info["fonts"]["minor_latin"], info["facts"]["masters"][0]["fonts"]["minor"])
+        self.assertEqual(info["theme_palette"], info["facts"]["masters"][0]["theme"]["palette"])
+        self.assertIn("text_box_defaults", info)
+        self.assertEqual(info["text_box_defaults"]["font_size_pt"],
+                         info["facts"]["masters"][0]["body_text_style"]["font_size_pt"])
+        self.assertEqual(info["text_box_defaults"]["bullet_char"],
+                         info["facts"]["masters"][0]["body_text_style"]["bullet_char"])
 
     def test_builtin_template_freeform_generation_remains_clean(self):
         from scripts.freeform_pptx import generate
@@ -239,47 +304,79 @@ class TemplateSelectionTests(unittest.TestCase):
         template = self._composite_template()
         source = Presentation(str(template))
         master = source.slide_masters[1]
-        for mode in ("legacy", "separated"):
-            with self.subTest(mode=mode):
-                deck = self.root / mode
-                deck.mkdir()
-                shutil.copy2(template, deck / "template.pptx")
-                pptx = deck / "deck.pptx"
-                presentation = Presentation(str(deck / "template.pptx"))
-                for label in ("Cover", "Body"):
-                    slide = presentation.slides.add_slide(presentation.slide_layouts[0])
-                    for shape in slide.shapes:
-                        if getattr(shape, "is_placeholder", False) and int(shape.placeholder_format.type) in (1, 3):
-                            shape.text = label
-                presentation.save(str(pptx))
-                cover_index = next(i for i, layout in enumerate(master.slide_layouts)
-                                   if any(getattr(shape, "is_placeholder", False)
-                                          and int(shape.placeholder_format.type) in (1, 3)
-                                          for shape in layout.shapes))
-                normal_index = next(i for i, layout in enumerate(master.slide_layouts)
-                                    if i != cover_index and any(
-                                        getattr(shape, "is_placeholder", False)
-                                        and int(shape.placeholder_format.type) in (1, 3)
-                                        for shape in layout.shapes))
-                (deck / "deck.json").write_text(json.dumps({
-                    "template_selection": {"master_index": 1, "layout_index": normal_index,
-                                           "cover_layout_index": cover_index},
-                }), encoding="utf-8")
-                qmd = deck / "deck.qmd"
-                qmd.write_text("---\ntitle: Deck\nsubtitle: Sub\n---\n\n## Cover\n\nBody\n\n## Body\n\nMore body\n", encoding="utf-8")
-                from scripts.m7_generate import generate
+        deck = self.root / "legacy-separated"
+        deck.mkdir()
+        cover_index = next(i for i, layout in enumerate(master.slide_layouts)
+                           if {int(shape.placeholder_format.type) for shape in layout.placeholders}
+                           .issuperset({3, 4}))
+        normal_index = next(i for i, layout in enumerate(master.slide_layouts)
+                            if i != cover_index and {int(shape.placeholder_format.type)
+                                                    for shape in layout.placeholders}.intersection({2, 7}))
+        from scripts.m7_generate import generate
+        from scripts.m7_generate import _accent_color
 
-                generate(pptx, qmd, ROOT / "mcp" / "templates" / "company_blue" / "style.css")
-                rendered = Presentation(str(pptx))
-                selected_master = rendered.slide_masters[1]
-                self.assertGreaterEqual(len(rendered.slides), 2)
-                self.assertIs(rendered.slides[0].slide_layout.part,
-                              selected_master.slide_layouts[cover_index].part)
-                for slide_index in range(1, len(rendered.slides)):
-                    slide = rendered.slides[slide_index]
-                    self.assertIs(slide.slide_layout.part,
-                                  selected_master.slide_layouts[normal_index].part)
-                    self.assertIs(slide.slide_layout.slide_master.part, selected_master.part)
+        for has_cover_metadata in (True, False):
+            for mode in ("legacy", "separated"):
+                with self.subTest(mode=mode, has_cover_metadata=has_cover_metadata):
+                    case = deck / f"{mode}-{has_cover_metadata}"
+                    case.mkdir()
+                    shutil.copy2(template, case / "template.pptx")
+                    pptx = case / "deck.pptx"
+                    presentation = Presentation(str(case / "template.pptx"))
+                    from scripts.freeform_pptx import _remove_existing_slides
+                    _remove_existing_slides(presentation)
+                    selected_source_master = presentation.slide_masters[1]
+                    for slide_index, label in enumerate(("Cover", "Body", "Third")):
+                        selected_layout_index = cover_index if slide_index == 0 else normal_index
+                        slide = presentation.slides.add_slide(selected_source_master.slide_layouts[selected_layout_index])
+                        for shape in slide.shapes:
+                            if not getattr(shape, "is_placeholder", False):
+                                continue
+                            placeholder_type = int(shape.placeholder_format.type)
+                            if placeholder_type in (1, 3):
+                                shape.text = "" if slide_index == 0 and has_cover_metadata else label
+                            elif placeholder_type in (2, 7):
+                                shape.text = ("Body", "More body", "Third body")[slide_index]
+                    presentation.save(str(pptx))
+                    (case / "deck.json").write_text(json.dumps({
+                        "template_selection": {"master_index": 1, "layout_index": normal_index,
+                                               "cover_layout_index": cover_index},
+                    }), encoding="utf-8")
+                    cover_front = "title: Deck\nsubtitle: Sub\n" if has_cover_metadata else ""
+                    qmd = case / "deck.qmd"
+                    qmd.write_text("---\n" + cover_front + "---\n\n## Cover\n\nBody\n\n## Body\n\nMore body\n\n## Third\n\nThird body\n", encoding="utf-8")
+                    warnings = generate(pptx, qmd, ROOT / "mcp" / "templates" / "company_blue" / "style.css")
+                    rendered = Presentation(str(pptx))
+                    selected_master = rendered.slide_masters[1]
+                    self.assertEqual(str(_accent_color(rendered, selected_master)), "D12A7A")
+                    self.assertEqual(len(rendered.slides), 3)
+                    self.assertEqual([slide.shapes.title.text for slide in rendered.slides],
+                                     ["Deck" if has_cover_metadata else "Cover", "Body", "Third"])
+                    if has_cover_metadata:
+                        subtitle = next(shape for shape in rendered.slides[0].placeholders
+                                        if int(shape.placeholder_format.type) == 4)
+                        self.assertEqual(subtitle.text, "Sub")
+                    body_text = [text for slide in rendered.slides for shape in slide.shapes
+                                 if getattr(shape, "has_text_frame", False)
+                                 for text in [shape.text] if text in {"Body", "More body", "Third body"}]
+                    self.assertEqual(body_text, ["Body", "More body", "Third body"])
+                    self.assertIs(rendered.slides[0].slide_layout.part,
+                                  selected_master.slide_layouts[cover_index].part)
+                    for slide_index, slide in enumerate(rendered.slides):
+                        expected_layout = selected_master.slide_layouts[cover_index if slide_index == 0 else normal_index]
+                        for placeholder in slide.placeholders:
+                            expected = next((shape for shape in expected_layout.placeholders
+                                             if int(shape.placeholder_format.idx) == int(placeholder.placeholder_format.idx)), None)
+                            if expected is not None:
+                                self.assertEqual((placeholder.left, placeholder.top, placeholder.width, placeholder.height),
+                                                 (expected.left, expected.top, expected.width, expected.height))
+                    self.assertEqual(server._design_check(qmd, mode, len(rendered.slides))["state"],
+                                     "accepted_simple" if mode == "legacy" else "passed")
+                    if has_cover_metadata:
+                        self.assertEqual(warnings, [])
+                    else:
+                        self.assertEqual(len(warnings), 1)
+                        self.assertIn("表紙", warnings[0])
 
     def test_deck_update_rejects_invalid_saved_or_replacement_selection_before_writes(self):
         template_root = self.root / "templates"
