@@ -577,6 +577,9 @@ def _template_info(template_id: str) -> dict[str, Any]:
     ]
     master_facts = []
     from xml.etree import ElementTree
+    scripts_path = str(ROOT / "scripts")
+    if scripts_path not in sys.path:
+        sys.path.insert(0, scripts_path)
     from freeform_pptx import _font_scheme, _master_body_text_style, _master_theme_root, _theme_palette
     for master_index, master in enumerate(presentation.slide_masters):
         master_layouts = []
