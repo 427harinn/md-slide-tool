@@ -334,9 +334,11 @@ def _normalized_style_xml(shape) -> bytes:
             if (extension is not None and extension.tag.rsplit("}", 1)[-1] == "ext"
                     and extension_list is not None and extension_list.tag.rsplit("}", 1)[-1] == "extLst"
                     and non_visual_properties is not None and non_visual_properties.tag.rsplit("}", 1)[-1] == "cNvPr"):
-                extension_list.remove(extension)
-                if not len(extension_list):
-                    non_visual_properties.remove(extension_list)
+                extension.remove(child)
+                if not len(extension):
+                    extension_list.remove(extension)
+                    if not len(extension_list):
+                        non_visual_properties.remove(extension_list)
         elif local_name == "picLocks":
             # PowerPoint changes this editing preference when an image is resized
             # with aspect-ratio locking disabled; QMD already stores independent w/h.

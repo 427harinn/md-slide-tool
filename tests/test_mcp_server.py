@@ -1948,15 +1948,37 @@ class McpServerUnitTests(unittest.TestCase):
                 "reasons: [effect], snapshot: preserved/source.pptx}\nmappings: []\n"
             )
             manifest.write_text(original_manifest, encoding="utf-8")
+            design = deck / "deck.design.yaml"
+            original_design = b"slides: old design\n"
+            design.write_bytes(original_design)
+            images = deck / "images"
+            images.mkdir()
+            overwritten_image = images / "overwrite.png"
+            deleted_image = images / "deleted.png"
+            added_image = images / "added.png"
+            overwritten_image.write_bytes(b"original overwrite bytes")
+            deleted_image.write_bytes(b"original delete bytes")
+            snapshot = deck / "preserved" / "source.pptx"
+            snapshot.parent.mkdir()
+            snapshot.write_bytes(b"preserved snapshot bytes")
             original_pptx = pptx.read_bytes()
             metadata = {"deck_id": "f" * 32, "generation_mode": "freeform", "title": "Before"}
             (deck / "deck.json").write_text(json.dumps(metadata), encoding="utf-8")
             original_metadata = (deck / "deck.json").read_bytes()
+            original_touched_files = {
+                design: original_design,
+                overwritten_image: overwritten_image.read_bytes(),
+                deleted_image: deleted_image.read_bytes(),
+                snapshot: snapshot.read_bytes(),
+            }
             body = ('## Slide {slide-id="slide-a"}\n\n```slide-elements\n'
                     '- {id: item, type: shape, x: 1, y: 1, w: 2, h: 1}\n```\n')
             bad_body = ('## Slide {slide-id="slide-a"}\n\n```slide-elements\n'
                         '- {id: item, type: shape, x: 1, y: 1, w: null, h: 1}\n```\n')
             def render_bad_qmd(_deck_id):
+                # Model a renderer that has already removed an output before
+                # failing while rendering the invalid QMD.
+                deleted_image.unlink()
                 try:
                     freeform_pptx.generate(pptx, qmd)
                 except Exception as exc:
@@ -1971,12 +1993,24 @@ class McpServerUnitTests(unittest.TestCase):
                 return [succeeded]
             with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
                  patch.object(server, "_run_render", side_effect=render_bad_qmd):
-                response = server.deck_update("f" * 32, bad_body, unlock_preserved=["slide-a:item"])
+                response = server.deck_update(
+                    "f" * 32,
+                    bad_body,
+                    design_yaml="slides: replacement design\n",
+                    images=[
+                        {"filename": "overwrite.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"},
+                        {"filename": "added.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"},
+                    ],
+                    unlock_preserved=["slide-a:item"],
+                )
             self.assertEqual(json.loads(response[0].text)["status"], "failed")
             self.assertEqual(qmd.read_text(encoding="utf-8"), original_qmd)
             self.assertEqual(manifest.read_text(encoding="utf-8"), original_manifest)
             self.assertEqual(pptx.read_bytes(), original_pptx)
             self.assertEqual((deck / "deck.json").read_bytes(), original_metadata)
+            for path, expected in original_touched_files.items():
+                self.assertEqual(path.read_bytes(), expected, str(path))
+            self.assertFalse(added_image.exists())
 
             with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
                  patch.object(server, "_run_render", side_effect=render_valid_qmd):
@@ -1993,6 +2027,75 @@ class McpServerUnitTests(unittest.TestCase):
                 server.deck_update("f" * 32, cancel_body)
             self.assertIn("locked: true", qmd.read_text(encoding="utf-8"))
             self.assertIn("element_id: item", manifest.read_text(encoding="utf-8"))
+
+            before_write_failure = {
+                qmd: qmd.read_bytes(),
+                manifest: manifest.read_bytes(),
+                pptx: pptx.read_bytes(),
+                deck / "deck.json": (deck / "deck.json").read_bytes(),
+                design: design.read_bytes(),
+                overwritten_image: overwritten_image.read_bytes(),
+                deleted_image: deleted_image.read_bytes(),
+                snapshot: snapshot.read_bytes(),
+            }
+            injected_error = OSError("forced QMD write failure")
+            failure_seen = False
+            original_write_text = Path.write_text
+            original_write_bytes = Path.write_bytes
+
+            def fail_design_text(path, data, *args, **kwargs):
+                nonlocal failure_seen
+                if path == qmd and not failure_seen:
+                    failure_seen = True
+                    raise injected_error
+                return original_write_text(path, data, *args, **kwargs)
+
+            def fail_design_bytes(path, data, *args, **kwargs):
+                nonlocal failure_seen
+                if path == qmd and not failure_seen:
+                    failure_seen = True
+                    raise injected_error
+                return original_write_bytes(path, data, *args, **kwargs)
+
+            with patch.object(Path, "write_text", new=fail_design_text), \
+                 patch.object(Path, "write_bytes", new=fail_design_bytes), \
+                 patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render") as render:
+                with self.assertRaises(OSError) as caught:
+                    server.deck_update(
+                        "f" * 32,
+                        body,
+                        design_yaml="slides: write failure design\n",
+                        images=[{"filename": "overwrite.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"}],
+                        unlock_preserved=["slide-a:item"],
+                    )
+            self.assertIs(caught.exception, injected_error)
+            self.assertTrue(failure_seen)
+            render.assert_not_called()
+            for path, expected in before_write_failure.items():
+                self.assertEqual(path.read_bytes(), expected, str(path))
+
+            injected_error = OSError("original QMD write failure")
+            rollback_error = RuntimeError("supplemental rollback failure")
+            failure_seen = False
+            with patch.object(Path, "write_text", new=fail_design_text), \
+                 patch.object(Path, "write_bytes", new=fail_design_bytes), \
+                 patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render") as render, \
+                 patch.object(server, "_restore_update_files", side_effect=rollback_error):
+                with self.assertRaises(OSError) as caught:
+                    server.deck_update(
+                        "f" * 32,
+                        body,
+                        design_yaml="slides: rollback failure design\n",
+                        images=[{"filename": "overwrite.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"}],
+                        unlock_preserved=["slide-a:item"],
+                    )
+            self.assertIs(caught.exception, injected_error)
+            self.assertTrue(failure_seen)
+            render.assert_not_called()
+            self.assertTrue(any("supplemental rollback failure" in note
+                                for note in getattr(caught.exception, "__notes__", [])))
 
     def test_deck_render_creates_first_m3_assets_with_document_uuid(self):
         m3_entry = Path("/work/scripts/m3_entry.py")

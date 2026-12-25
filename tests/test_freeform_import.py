@@ -320,6 +320,7 @@ class FreeformImportTests(unittest.TestCase):
                                                 uri="{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}")
                     lxml_etree.SubElement(ext, "{http://schemas.microsoft.com/office/drawing/2014/main}creationId",
                                           id="{278B9D76-6212-D755-074F-27B66A27A8C7}")
+                    lxml_etree.SubElement(ext, "{urn:mdst-test}manualMarker", value="edited")
                     payload = lxml_etree.tostring(root, encoding="utf-8", xml_declaration=True)
                 target.writestr(info, payload)
         temporary.replace(self.pptx)
@@ -339,7 +340,8 @@ class FreeformImportTests(unittest.TestCase):
         by_id = {item["id"]: item for item in records}
         self.assertEqual(by_id["card-copy"]["x"], 2.0)
         self.assertEqual(by_id["photo"]["x"], 9.0)
-        self.assertFalse(result["preserved_elements"], result["warnings"])
+        self.assertTrue(any(item["element_id"] == "card-copy" for item in result["preserved_elements"]),
+                        result["warnings"])
 
     def test_warns_for_added_deleted_and_unrepresentable_changes_without_removing_qmd_elements(self):
         self._write(
@@ -983,6 +985,38 @@ class FreeformImportTests(unittest.TestCase):
         self.assertEqual(extracted.read_bytes(), blob)
         self.assertNotEqual(extracted, collision)
         self.assertTrue(any(item["kind"] == "added" for item in result["preserved_elements"]))
+
+    def test_replaced_image_relationship_is_preserved_alongside_other_qmd_image(self):
+        images = self.root / "images"
+        images.mkdir()
+        Image.new("RGB", (12, 8), (210, 20, 30)).save(images / "photo.png")
+        Image.new("RGB", (12, 8), (20, 40, 210)).save(images / "other.png")
+        replacement = images / "replacement.png"
+        Image.new("RGB", (12, 8), (20, 210, 40)).save(replacement)
+        self._write(
+            "- id: photo\n  type: image\n  src: photo.png\n  x: 1\n  y: 1\n  w: 2\n  h: 2\n"
+            "- id: other\n  type: image\n  src: other.png\n  x: 5\n  y: 1\n  w: 2\n  h: 2"
+        )
+        freeform_pptx.generate(self.pptx, self.qmd)
+        prs = Presentation(str(self.pptx))
+        slide = prs.slides[0]
+        photo = next(item for item in slide.shapes if item.name == "mdst-freeform-photo")
+        replacement_picture = slide.shapes.add_picture(str(replacement), 0, 0)
+        replacement_rid = replacement_picture._pic.blipFill.blip.rEmbed
+        self.assertNotEqual(photo._pic.blipFill.blip.rEmbed, replacement_rid)
+        photo._pic.blipFill.blip.rEmbed = replacement_rid
+        slide.shapes._spTree.remove(replacement_picture._element)
+        prs.save(str(self.pptx))
+
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        self.assertTrue(any(item["element_id"] == "photo" for item in result["preserved_elements"]),
+                        result["warnings"])
+        records = freeform_import._records(re.search(
+            r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", self.qmd.read_text(encoding="utf-8")
+        ).group(1))
+        self.assertEqual({item["id"] for item in records}, {"photo", "other"})
+        self.assertEqual(next(item for item in records if item["id"] == "photo")["x"], 1.0)
+        self.assertEqual(next(item for item in records if item["id"] == "other")["x"], 5.0)
 
     def test_added_picture_effect_and_border_are_preserved_as_added_shapes(self):
         image_dir = self.root / "images"

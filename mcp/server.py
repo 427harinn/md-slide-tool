@@ -1047,26 +1047,59 @@ def _guard_pptx_before_write(deck_dir: Path, metadata: dict[str, Any], pptx_path
     return []
 
 
-def _restore_update_files(snapshot: dict[Path, bytes | None]) -> None:
-    """Restore deck state after a failed render, atomically replacing each file."""
+def _restore_update_files(snapshot: dict[Path, bytes | None]) -> list[str]:
+    """Best-effort restore of a failed update, without stopping at the first file error."""
+    errors: list[str] = []
     for path, original in snapshot.items():
-        if original is None:
-            with suppress(FileNotFoundError):
-                path.unlink()
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
         try:
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".restore", delete=False) as handle:
-                temporary = Path(handle.name)
-                handle.write(original)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        finally:
-            if temporary is not None:
+            if original is None:
                 with suppress(FileNotFoundError):
-                    temporary.unlink()
+                    path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".restore", delete=False) as handle:
+                    temporary = Path(handle.name)
+                    handle.write(original)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None:
+                    with suppress(FileNotFoundError):
+                        temporary.unlink()
+        except Exception as exc:
+            errors.append(f"{path}: {exc}")
+    return errors
+
+
+def _rollback_unlock_update(snapshot: dict[Path, bytes | None], image_dir: Path,
+                            original_image_paths: set[Path], image_dir_existed: bool) -> list[str]:
+    """Restore files written by an unlock update, including its complete image directory."""
+    errors: list[str] = []
+    try:
+        if image_dir.is_dir() and not image_dir.is_symlink():
+            for path in image_dir.iterdir():
+                if path.is_file() and path not in original_image_paths:
+                    try:
+                        path.unlink()
+                    except Exception as exc:
+                        errors.append(f"{path}: {exc}")
+            if not image_dir_existed:
+                try:
+                    image_dir.rmdir()
+                except FileNotFoundError:
+                    pass
+                except Exception as exc:
+                    errors.append(f"{image_dir}: {exc}")
+    except Exception as exc:
+        errors.append(f"{image_dir}: {exc}")
+    try:
+        errors.extend(_restore_update_files(snapshot))
+    except Exception as exc:
+        errors.append(f"file restore: {exc}")
+    return errors
 
 
 def _preserved_elements(deck_dir: Path) -> list[dict[str, Any]]:
@@ -1952,21 +1985,28 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         else:
             locked_changes = []
         update_snapshot = {}
-        for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path):
+        design_path = deck_dir / "deck.design.yaml"
+        image_dir = deck_dir / "images"
+        for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path, design_path):
             update_snapshot[path] = path.read_bytes() if path.is_file() else None
-        if design_yaml is not None:
-            (deck_dir / "deck.design.yaml").write_text(design_yaml, encoding="utf-8", newline="\n")
-        _store_image_payloads(deck_dir, decoded_images)
-        _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode,
-                   (str(metadata.get("template_id", "")) or None) if new_mode == "separated" else None)
-        metadata["title"] = new_title
-        metadata["subtitle"] = new_subtitle
-        metadata["updated_at"] = _now()
-        (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        if unlock_manifest is not None:
-            import yaml
-            (deck_dir / "deck.preserved.yaml").write_text(yaml.safe_dump(unlock_manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        image_dir_existed = image_dir.is_dir() and not image_dir.is_symlink()
+        original_image_paths = set(image_dir.iterdir()) if image_dir_existed else set()
+        for path in original_image_paths:
+            if path.is_file():
+                update_snapshot[path] = path.read_bytes()
         try:
+            if design_yaml is not None:
+                design_path.write_text(design_yaml, encoding="utf-8", newline="\n")
+            _store_image_payloads(deck_dir, decoded_images)
+            _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode,
+                       (str(metadata.get("template_id", "")) or None) if new_mode == "separated" else None)
+            metadata["title"] = new_title
+            metadata["subtitle"] = new_subtitle
+            metadata["updated_at"] = _now()
+            (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            if unlock_manifest is not None:
+                import yaml
+                (deck_dir / "deck.preserved.yaml").write_text(yaml.safe_dump(unlock_manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
             result = _run_render(deck_id)
             failed_render = False
             if result and result[0].type == "text":
@@ -1977,11 +2017,17 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
                 except (TypeError, json.JSONDecodeError):
                     pass
             if failed_render and unlock_manifest is not None:
-                _restore_update_files(update_snapshot)
+                rollback_errors = _rollback_unlock_update(update_snapshot, image_dir, original_image_paths, image_dir_existed)
+                if rollback_errors:
+                    payload = json.loads(result[0].text)
+                    payload.setdefault("warnings", []).append("Unlock rollback had errors: " + "; ".join(rollback_errors))
+                    result[0] = TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))
                 return result
-        except Exception:
+        except Exception as exc:
             if unlock_manifest is not None:
-                _restore_update_files(update_snapshot)
+                rollback_errors = _rollback_unlock_update(update_snapshot, image_dir, original_image_paths, image_dir_existed)
+                if rollback_errors and hasattr(exc, "add_note"):
+                    exc.add_note("Unlock rollback had errors: " + "; ".join(rollback_errors))
             raise
         if locked_changes and result and result[0].type == "text":
             payload = json.loads(result[0].text)
