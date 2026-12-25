@@ -892,11 +892,13 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
         body_is_expected = "body" in expected
         ambiguous_body = body_is_expected and (
             len(body_named_shapes) > 1
-            or (len(body_named_shapes) == 1 and baseline_body_shape_counts.get(slide_id, 0) > 1)
+            or baseline_body_shape_counts.get(slide_id, 0) > 1
         )
         if ambiguous_body:
+            baseline_body_count = baseline_body_shape_counts.get(slide_id, 0)
             warnings.append(
-                f"AMBIGUOUS: slide {slide_id}: {len(body_named_shapes)} shapes are named "
+                f"AMBIGUOUS: slide {slide_id}: {len(body_named_shapes)} current and "
+                f"{baseline_body_count} baseline shapes are named "
                 "'mdst-freeform-body' while QMD contains element 'body'; the element was left unchanged"
             )
         for shape in slide.shapes:

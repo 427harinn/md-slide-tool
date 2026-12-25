@@ -21,7 +21,7 @@ This task addendum applies to the existing M7 freeform workflow. It does not cha
 - Cover partial title style preservation with text still imported; empty text as a change; supplemental shape deletion; reliable original-element deletion; and ambiguous deletion without removing an unrelated element.
 - Cover same-name duplicate source selection, deterministic `-copy` / `-copy2` assignment, both appearances and z-order, uncertain origin marker, mapping fingerprint, and second import with no new records.
 - Cover supported unmanaged autoshapes, textboxes, and no-crop image additions; image hash filename and no overwrite collision; unsupported/cropped/group addition preservation; placeholder/body-marker exclusions.
-- Cover QMD element ID `body` with manual position/text edits; prose-only body skip; duplicate `mdst-freeform-body` ambiguity; and baseline ambiguity after one same-name shape is deleted, without QMD deletion.
+- Cover QMD element ID `body` with manual position/text edits; prose-only body skip; duplicate `mdst-freeform-body` ambiguity; and baseline ambiguity after one or all same-name shapes are deleted, without QMD deletion.
 - Verify snapshot hash/path, manifest schema, mapping stability, and cleanup only of unreferenced snapshots.
 
 ### Generator
