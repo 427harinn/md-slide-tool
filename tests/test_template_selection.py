@@ -17,6 +17,7 @@ from pptx import Presentation
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import nsdecls, qn
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.util import Cm
 
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -313,7 +314,6 @@ class TemplateSelectionTests(unittest.TestCase):
                             if i != cover_index and {int(shape.placeholder_format.type)
                                                     for shape in layout.placeholders}.intersection({2, 7}))
         from scripts.m7_generate import generate
-        from scripts.m7_generate import _accent_color
 
         for has_cover_metadata in (True, False):
             for mode in ("legacy", "separated"):
@@ -344,12 +344,29 @@ class TemplateSelectionTests(unittest.TestCase):
                     }), encoding="utf-8")
                     cover_front = "title: Deck\nsubtitle: Sub\n" if has_cover_metadata else ""
                     qmd = case / "deck.qmd"
-                    qmd.write_text("---\n" + cover_front + "---\n\n## Cover\n\nBody\n\n## Body\n\nMore body\n\n## Third\n\nThird body\n", encoding="utf-8")
+                    qmd.write_text(
+                        "---\n" + cover_front + "---\n\n"
+                        "## Cover\n\nBody\n\n"
+                        "## Body\n\nMore body\n\n"
+                        '::: {.slot name="selected-accent" x="2" y="4" w="29" h="6"}\n'
+                        "Selected master accent\n:::\n\n"
+                        "## Third\n\nThird body\n",
+                        encoding="utf-8",
+                    )
                     warnings = generate(pptx, qmd, ROOT / "mcp" / "templates" / "company_blue" / "style.css")
                     rendered = Presentation(str(pptx))
                     selected_master = rendered.slide_masters[1]
-                    self.assertEqual(str(_accent_color(rendered, selected_master)), "D12A7A")
                     self.assertEqual(len(rendered.slides), 3)
+                    accent_slots = [
+                        shape for slide in rendered.slides for shape in slide.shapes
+                        if shape.shape_type == 1
+                        and shape.left == int(Cm(2))
+                        and shape.top == int(Cm(4))
+                        and shape.width == int(Cm(29))
+                        and shape.height == int(Cm(6))
+                    ]
+                    self.assertEqual(len(accent_slots), 1)
+                    self.assertEqual(str(accent_slots[0].line.color.rgb), "D12A7A")
                     self.assertEqual([slide.shapes.title.text for slide in rendered.slides],
                                      ["Deck" if has_cover_metadata else "Cover", "Body", "Third"])
                     if has_cover_metadata:
