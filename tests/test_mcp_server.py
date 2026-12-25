@@ -1752,6 +1752,92 @@ class McpServerUnitTests(unittest.TestCase):
             self.assertEqual(backup.read_bytes(), b"synthetic PPTX without recorded hash")
             self.assertTrue(any("pre-update-" in warning for warning in json.loads(result[0].text)["warnings"]))
 
+    def test_structural_import_backs_up_manual_pptx_before_hash_acceptance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deck_id = "e" * 32
+            deck = root / deck_id
+            deck.mkdir()
+            qmd = deck / "deck.qmd"
+            qmd.write_text(
+                "---\ntitle: Structure\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\n---\n\n"
+                '## First {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n\n'
+                "```slide-elements\n- {id: label, type: text, text: First, x: 1, y: 1, w: 4, h: 1}\n```\n\n"
+                '## Second {slide-id="slide-223e4567-e89b-42d3-a456-426614174000"}\n\n'
+                "```slide-elements\n- {id: second, type: text, text: Second, x: 1, y: 1, w: 4, h: 1}\n```\n",
+                encoding="utf-8",
+            )
+            import shutil
+            shutil.copy2(Path(__file__).parents[1] / "mcp" / "templates" / "waves_blue" / "template.pptx", deck / "template.pptx")
+            pptx = deck / "deck.pptx"
+            sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+            import freeform_pptx
+            freeform_pptx.generate(pptx, qmd)
+            presentation = Presentation(str(pptx))
+            presentation.slides[0].name, presentation.slides[1].name = presentation.slides[1].name, presentation.slides[0].name
+            extra = presentation.slides.add_slide(presentation.slide_layouts[6])
+            extra.name = "slide-223e4567-e89b-42d3-a456-426614174000"
+            presentation.save(str(pptx))
+            manual_bytes = pptx.read_bytes()
+            manual_hash = hashlib.sha256(manual_bytes).hexdigest()
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id, "generation_mode": "freeform"}), encoding="utf-8")
+
+            with patch.object(server, "DECKS_ROOT", root):
+                result = server.deck_import_freeform_edits(deck_id)
+                backup = deck / "preserved" / f"pre-update-{manual_hash[:8]}.pptx"
+                self.assertTrue(backup.is_file())
+                self.assertEqual(backup.read_bytes(), manual_bytes)
+                self.assertEqual(result["recovery_snapshot"], backup.relative_to(deck).as_posix())
+                self.assertTrue(any(result["recovery_snapshot"] in warning for warning in result["warnings"]))
+                self.assertTrue(any("reordered" in warning for warning in result["warnings"]))
+                (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id, "generation_mode": "freeform",
+                    "pptx_sha256": manual_hash}), encoding="utf-8")
+                second = server.deck_import_freeform_edits(deck_id)
+                self.assertEqual(second["recovery_snapshot"], backup.relative_to(deck).as_posix())
+                self.assertEqual(len(list((deck / "preserved").glob("pre-update-*.pptx"))), 1)
+                success = server.TextContent(type="text", text=json.dumps({"status": "success", "warnings": []}))
+                def render_updated_deck(_deck_id):
+                    freeform_pptx.generate(pptx, qmd)
+                    current = json.loads((deck / "deck.json").read_text(encoding="utf-8"))
+                    current["pptx_sha256"] = hashlib.sha256(pptx.read_bytes()).hexdigest()
+                    (deck / "deck.json").write_text(json.dumps(current), encoding="utf-8")
+                    return [success]
+                with patch.object(server, "_run_render", side_effect=render_updated_deck):
+                    server.deck_update(deck_id, qmd.read_text(encoding="utf-8"))
+                self.assertEqual(len(list((deck / "preserved").glob("pre-update-*.pptx"))), 1)
+                restored = Presentation(str(backup))
+                self.assertEqual(len(restored.slides), 3)
+                self.assertEqual(len(Presentation(str(pptx)).slides), 2)
+
+    def test_structural_import_snapshot_also_covers_deleted_slides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            deck_id = "9" * 32
+            qmd = deck / "deck.qmd"
+            qmd.write_text(
+                "---\ntitle: Delete\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\n---\n\n"
+                '## First {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n\n'
+                '## Second {slide-id="slide-223e4567-e89b-42d3-a456-426614174000"}\n',
+                encoding="utf-8",
+            )
+            import shutil
+            shutil.copy2(Path(__file__).parents[1] / "mcp" / "templates" / "waves_blue" / "template.pptx", deck / "template.pptx")
+            sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+            import freeform_pptx
+            pptx = deck / "deck.pptx"
+            freeform_pptx.generate(pptx, qmd)
+            presentation = Presentation(str(pptx))
+            presentation.slides._sldIdLst.remove(presentation.slides._sldIdLst[1])
+            presentation.save(str(pptx))
+            manual_hash = hashlib.sha256(pptx.read_bytes()).hexdigest()
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id, "generation_mode": "freeform"}), encoding="utf-8")
+            with patch.object(server, "_read_deck", return_value=(deck, {}, qmd)):
+                result = server.deck_import_freeform_edits(deck_id)
+            backup = deck / "preserved" / f"pre-update-{manual_hash[:8]}.pptx"
+            self.assertTrue(backup.is_file())
+            self.assertEqual(backup.read_bytes(), pptx.read_bytes())
+            self.assertTrue(any("slide count changed" in warning for warning in result["warnings"]))
+
     def test_deck_write_path_rejects_escape_and_symlink_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "deck"
@@ -1839,6 +1925,395 @@ class McpServerUnitTests(unittest.TestCase):
                  patch.object(server, "_run_render", return_value=[summary]):
                 missing = server.deck_update("c" * 32, qmd.read_text(encoding="utf-8"), unlock_preserved=["slide-a:missing"])
             self.assertTrue(any("slide-a:missing" in warning for warning in json.loads(missing[0].text)["warnings"]))
+
+    def test_failed_unlock_update_restores_preservation_and_allows_retry_or_cancel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            original_qmd = (
+                '---\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\n---\n\n'
+                '## Slide {slide-id="slide-a"}\n\n'
+                '```slide-elements\n- {id: item, type: shape, x: 1, y: 1, w: 2, h: 1, locked: true}\n```\n'
+            )
+            qmd.write_text(original_qmd, encoding="utf-8")
+            sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+            import freeform_pptx
+            import shutil
+            shutil.copy2(Path(__file__).parents[1] / "mcp" / "templates" / "waves_blue" / "template.pptx", deck / "template.pptx")
+            pptx = deck / "deck.pptx"
+            freeform_pptx.generate(pptx, qmd)
+            manifest = deck / "deck.preserved.yaml"
+            original_manifest = (
+                "schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: item, kind: element, "
+                "reasons: [effect], snapshot: preserved/source.pptx}\nmappings: []\n"
+            )
+            manifest.write_text(original_manifest, encoding="utf-8")
+            design = deck / "deck.design.yaml"
+            original_design = b"slides: old design\n"
+            design.write_bytes(original_design)
+            images = deck / "images"
+            images.mkdir()
+            overwritten_image = images / "overwrite.png"
+            deleted_image = images / "deleted.png"
+            added_image = images / "added.png"
+            overwritten_image.write_bytes(b"original overwrite bytes")
+            deleted_image.write_bytes(b"original delete bytes")
+            snapshot = deck / "preserved" / "source.pptx"
+            snapshot.parent.mkdir()
+            snapshot.write_bytes(b"preserved snapshot bytes")
+            original_pptx = pptx.read_bytes()
+            metadata = {"deck_id": "f" * 32, "generation_mode": "freeform", "title": "Before"}
+            (deck / "deck.json").write_text(json.dumps(metadata), encoding="utf-8")
+            original_metadata = (deck / "deck.json").read_bytes()
+            original_touched_files = {
+                design: original_design,
+                overwritten_image: overwritten_image.read_bytes(),
+                deleted_image: deleted_image.read_bytes(),
+                snapshot: snapshot.read_bytes(),
+            }
+            body = ('## Slide {slide-id="slide-a"}\n\n```slide-elements\n'
+                    '- {id: item, type: shape, x: 1, y: 1, w: 2, h: 1}\n```\n')
+            bad_body = ('## Slide {slide-id="slide-a"}\n\n```slide-elements\n'
+                        '- {id: item, type: shape, x: 1, y: 1, w: null, h: 1}\n```\n')
+            def render_bad_qmd(_deck_id):
+                # Model a renderer that has already removed an output before
+                # failing while rendering the invalid QMD.
+                deleted_image.unlink()
+                try:
+                    freeform_pptx.generate(pptx, qmd)
+                except Exception as exc:
+                    return [server.TextContent(type="text", text=json.dumps({"status": "failed", "error": str(exc)}))]
+                raise AssertionError("invalid drawing QMD unexpectedly rendered")
+            succeeded = server.TextContent(type="text", text=json.dumps({"status": "success"}))
+            def render_valid_qmd(_deck_id):
+                freeform_pptx.generate(pptx, qmd)
+                current = json.loads((deck / "deck.json").read_text(encoding="utf-8"))
+                current["pptx_sha256"] = hashlib.sha256(pptx.read_bytes()).hexdigest()
+                (deck / "deck.json").write_text(json.dumps(current), encoding="utf-8")
+                return [succeeded]
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", side_effect=render_bad_qmd):
+                response = server.deck_update(
+                    "f" * 32,
+                    bad_body,
+                    design_yaml="slides: replacement design\n",
+                    images=[
+                        {"filename": "overwrite.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"},
+                        {"filename": "added.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"},
+                    ],
+                    unlock_preserved=["slide-a:item"],
+                )
+            self.assertEqual(json.loads(response[0].text)["status"], "failed")
+            self.assertEqual(qmd.read_text(encoding="utf-8"), original_qmd)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), original_manifest)
+            self.assertEqual(pptx.read_bytes(), original_pptx)
+            self.assertEqual((deck / "deck.json").read_bytes(), original_metadata)
+            for path, expected in original_touched_files.items():
+                self.assertEqual(path.read_bytes(), expected, str(path))
+            self.assertFalse(added_image.exists())
+
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", side_effect=render_valid_qmd):
+                server.deck_update("f" * 32, body, unlock_preserved=["slide-a:item"])
+            self.assertNotIn("locked: true", qmd.read_text(encoding="utf-8"))
+            self.assertNotIn("element_id: item", manifest.read_text(encoding="utf-8"))
+
+            qmd.write_text(original_qmd, encoding="utf-8")
+            manifest.write_text(original_manifest, encoding="utf-8")
+            cancel_body = ('## Slide {slide-id="slide-a"}\n\n```slide-elements\n'
+                           '- {id: item, type: shape, x: 1, y: 1, w: 2, h: 1, locked: true}\n```\n')
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[succeeded]):
+                server.deck_update("f" * 32, cancel_body)
+            self.assertIn("locked: true", qmd.read_text(encoding="utf-8"))
+            self.assertIn("element_id: item", manifest.read_text(encoding="utf-8"))
+
+            normal_update_read_paths = []
+            original_read_bytes = Path.read_bytes
+
+            def track_normal_update_reads(path):
+                normal_update_read_paths.append(path)
+                return original_read_bytes(path)
+
+            with patch.object(Path, "read_bytes", new=track_normal_update_reads), \
+                 patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[succeeded]):
+                server.deck_update("f" * 32, cancel_body)
+            self.assertNotIn(pptx, normal_update_read_paths)
+            self.assertTrue(set(normal_update_read_paths).isdisjoint({overwritten_image, deleted_image}))
+
+            before_write_failure = {
+                qmd: qmd.read_bytes(),
+                manifest: manifest.read_bytes(),
+                pptx: pptx.read_bytes(),
+                deck / "deck.json": (deck / "deck.json").read_bytes(),
+                design: design.read_bytes(),
+                overwritten_image: overwritten_image.read_bytes(),
+                deleted_image: deleted_image.read_bytes(),
+                snapshot: snapshot.read_bytes(),
+            }
+            injected_error = OSError("forced QMD write failure")
+            failure_seen = False
+            original_write_text = Path.write_text
+            original_write_bytes = Path.write_bytes
+
+            def fail_design_text(path, data, *args, **kwargs):
+                nonlocal failure_seen
+                if path == qmd and not failure_seen:
+                    failure_seen = True
+                    raise injected_error
+                return original_write_text(path, data, *args, **kwargs)
+
+            def fail_design_bytes(path, data, *args, **kwargs):
+                nonlocal failure_seen
+                if path == qmd and not failure_seen:
+                    failure_seen = True
+                    raise injected_error
+                return original_write_bytes(path, data, *args, **kwargs)
+
+            with patch.object(Path, "write_text", new=fail_design_text), \
+                 patch.object(Path, "write_bytes", new=fail_design_bytes), \
+                 patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render") as render:
+                with self.assertRaises(OSError) as caught:
+                    server.deck_update(
+                        "f" * 32,
+                        body,
+                        design_yaml="slides: write failure design\n",
+                        images=[{"filename": "overwrite.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"}],
+                        unlock_preserved=["slide-a:item"],
+                    )
+            self.assertIs(caught.exception, injected_error)
+            self.assertTrue(failure_seen)
+            render.assert_not_called()
+            for path, expected in before_write_failure.items():
+                self.assertEqual(path.read_bytes(), expected, str(path))
+
+            injected_error = OSError("original QMD write failure")
+            rollback_error = RuntimeError("supplemental rollback failure")
+            failure_seen = False
+            with patch.object(Path, "write_text", new=fail_design_text), \
+                 patch.object(Path, "write_bytes", new=fail_design_bytes), \
+                 patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render") as render, \
+                 patch.object(server, "_restore_update_files", side_effect=rollback_error):
+                with self.assertRaises(OSError) as caught:
+                    server.deck_update(
+                        "f" * 32,
+                        body,
+                        design_yaml="slides: rollback failure design\n",
+                        images=[{"filename": "overwrite.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"}],
+                        unlock_preserved=["slide-a:item"],
+                    )
+            self.assertIs(caught.exception, injected_error)
+            self.assertTrue(failure_seen)
+            render.assert_not_called()
+            self.assertTrue(any("supplemental rollback failure" in note
+                                for note in getattr(caught.exception, "__notes__", [])))
+
+    def test_preview_failure_after_m3_render_commit_restores_all_update_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            original_qmd = (
+                '---\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\n---\n\n'
+                '## Slide {slide-id="slide-a"}\n\n'
+                '```slide-elements\n- {id: item, type: shape, x: 1, y: 1, w: 2, h: 1, locked: true}\n```\n'
+            )
+            qmd.write_text(original_qmd, encoding="utf-8")
+            pptx = deck / "deck.pptx"
+            original_pptx = b"previous committed pptx"
+            pptx.write_bytes(original_pptx)
+            manifest = deck / "deck.preserved.yaml"
+            original_manifest = (
+                "schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: item, kind: element, "
+                "reasons: [effect]}\nmappings: []\n"
+            )
+            manifest.write_text(original_manifest, encoding="utf-8")
+            design = deck / "deck.design.yaml"
+            original_design = b"slides: old design\n"
+            design.write_bytes(original_design)
+            image_dir = deck / "images"
+            image_dir.mkdir()
+            original_image = image_dir / "existing.png"
+            original_image_bytes = b"previous image bytes"
+            original_image.write_bytes(original_image_bytes)
+
+            metadata = {
+                "deck_id": "f" * 32, "generation_mode": "freeform", "title": "Before",
+                "pptx_sha256": hashlib.sha256(original_pptx).hexdigest(),
+            }
+            metadata_path = deck / "deck.json"
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+            original_metadata = metadata_path.read_bytes()
+
+            document_id = "document-00000000-0000-4000-8000-000000000001"
+            assets_path = deck / "deck.assets.json"
+            original_assets = json.dumps({
+                "schemaVersion": 2, "documentId": document_id,
+                "slideSize": {"width": 1, "height": 1}, "elements": [],
+            }).encode("utf-8")
+            assets_path.write_bytes(original_assets)
+            sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+            from m3_checkpoint import baseline_path, checkpoint_path
+            checkpoint = checkpoint_path(deck, document_id)
+            baseline = baseline_path(deck, document_id)
+            baseline.parent.mkdir(parents=True)
+            original_baseline = b"previous QMD baseline\n"
+            baseline.write_bytes(original_baseline)
+            # The render commit updates this existing checkpoint. A failed preview
+            # must restore its previous bytes along with assets and the baseline.
+            original_checkpoint = b'{"operation":"render","prior":true}\n'
+            checkpoint.write_bytes(original_checkpoint)
+
+            snapshot = {
+                qmd: qmd.read_bytes(), pptx: original_pptx,
+                manifest: manifest.read_bytes(), metadata_path: original_metadata,
+                design: original_design, original_image: original_image_bytes,
+                assets_path: original_assets, checkpoint: original_checkpoint,
+                baseline: original_baseline,
+            }
+            body = ('## Slide {slide-id="slide-a"}\n\n```slide-elements\n'
+                    '- {id: item, type: shape, x: 1, y: 1, w: 3, h: 1}\n```\n')
+            commit_script = Path(__file__).parents[1] / "scripts" / "m3_render_commit.py"
+
+            def commit_render(_qmd):
+                candidate_pptx = deck / "candidate.pptx"
+                candidate_assets = deck / "candidate.assets.json"
+                candidate_pptx.write_bytes(b"new committed pptx")
+                candidate_assets.write_text(json.dumps({
+                    "schemaVersion": 2, "documentId": document_id,
+                    "slideSize": {"width": 1, "height": 1}, "elements": [],
+                }), encoding="utf-8")
+                completed = subprocess.run([
+                    sys.executable, str(commit_script), "--qmd", str(qmd),
+                    "--pptx", str(candidate_pptx), "--assets", str(candidate_assets),
+                    "--qmd-sha256", hashlib.sha256(qmd.read_bytes()).hexdigest(),
+                ], capture_output=True, text=True, check=False)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                return "M3 render committed", None
+
+            def fail_preview(_deck_dir, _pptx_path):
+                # Confirm the M3 transaction has already replaced every managed
+                # render artifact before preview export fails.
+                self.assertEqual(pptx.read_bytes(), b"new committed pptx")
+                self.assertNotEqual(assets_path.read_bytes(), original_assets)
+                self.assertTrue(checkpoint.is_file())
+                self.assertNotEqual(baseline.read_bytes(), original_baseline)
+                raise RuntimeError("forced preview export failure")
+
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_render_in_container", side_effect=commit_render), \
+                 patch.object(server, "_powerpoint_export", side_effect=fail_preview):
+                response = server.deck_update(
+                    "f" * 32, body, design_yaml="slides: replacement design\n",
+                    images=[{"filename": "new.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgUbIAAACkAGeY0OCYAAAAAElFTkSuQmCC"}],
+                    unlock_preserved=["slide-a:item"],
+                )
+
+            self.assertEqual(json.loads(response[0].text)["status"], "failed")
+            for path, expected in snapshot.items():
+                self.assertEqual(path.read_bytes(), expected, str(path))
+            self.assertFalse((image_dir / "new.png").exists())
+            self.assertIn("locked: true", qmd.read_text(encoding="utf-8"))
+            self.assertIn("element_id: item", manifest.read_text(encoding="utf-8"))
+
+            # Retry with an explicit unlock succeeds, while an ordinary update
+            # still keeps the preservation entry and locked QMD marker intact.
+            success = server.TextContent(type="text", text=json.dumps({"status": "success"}))
+            metadata = json.loads(original_metadata)
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[success]):
+                retry = server.deck_update("f" * 32, body, unlock_preserved=["slide-a:item"])
+            self.assertEqual(json.loads(retry[0].text)["status"], "success")
+            self.assertNotIn("locked: true", qmd.read_text(encoding="utf-8"))
+            self.assertNotIn("element_id: item", manifest.read_text(encoding="utf-8"))
+
+            for path, expected in snapshot.items():
+                path.write_bytes(expected)
+            metadata = json.loads(original_metadata)
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_run_render", return_value=[success]):
+                server.deck_update("f" * 32, qmd.read_text(encoding="utf-8"))
+            self.assertIn("locked: true", qmd.read_text(encoding="utf-8"))
+            self.assertIn("element_id: item", manifest.read_text(encoding="utf-8"))
+
+    def test_first_m3_preview_failure_removes_new_management_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text(
+                '---\nmd-slide-tool-format: freeform-v1\nreference-doc: template.pptx\n---\n\n'
+                '## Slide {slide-id="slide-a"}\n\n'
+                '```slide-elements\n- {id: item, type: shape, x: 1, y: 1, w: 2, h: 1, locked: true}\n```\n',
+                encoding="utf-8",
+            )
+            pptx = deck / "deck.pptx"
+            original_pptx = b"previous unmanaged pptx"
+            pptx.write_bytes(original_pptx)
+            manifest = deck / "deck.preserved.yaml"
+            original_manifest = (
+                "schema_version: 1\nentries:\n  - {slide_id: slide-a, element_id: item, kind: element, "
+                "reasons: [effect]}\nmappings: []\n"
+            )
+            manifest.write_text(original_manifest, encoding="utf-8")
+            assets = deck / "deck.assets.json"
+            document_id = "document-00000000-0000-4000-8000-000000000002"
+            sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+            from m3_checkpoint import baseline_path, checkpoint_path
+            checkpoint = checkpoint_path(deck, document_id)
+            baseline = baseline_path(deck, document_id)
+            self.assertFalse(assets.exists())
+            self.assertFalse(checkpoint.exists())
+            self.assertFalse(baseline.exists())
+
+            metadata = {
+                "deck_id": "e" * 32, "generation_mode": "freeform", "title": "Before",
+                "pptx_sha256": hashlib.sha256(original_pptx).hexdigest(),
+            }
+            metadata_path = deck / "deck.json"
+            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+            original_metadata = metadata_path.read_bytes()
+            body = ('## Slide {slide-id="slide-a"}\n\n```slide-elements\n'
+                    '- {id: item, type: shape, x: 1, y: 1, w: 3, h: 1}\n```\n')
+            commit_script = Path(__file__).parents[1] / "scripts" / "m3_render_commit.py"
+
+            def commit_first_render(_qmd):
+                candidate_pptx = deck / "candidate.pptx"
+                candidate_assets = deck / "candidate.assets.json"
+                candidate_pptx.write_bytes(b"first committed pptx")
+                candidate_assets.write_text(json.dumps({
+                    "schemaVersion": 2, "documentId": document_id,
+                    "slideSize": {"width": 1, "height": 1}, "elements": [],
+                }), encoding="utf-8")
+                completed = subprocess.run([
+                    sys.executable, str(commit_script), "--qmd", str(qmd),
+                    "--pptx", str(candidate_pptx), "--assets", str(candidate_assets),
+                    "--qmd-sha256", hashlib.sha256(qmd.read_bytes()).hexdigest(),
+                ], capture_output=True, text=True, check=False)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                return "M3 render committed", None
+
+            def fail_preview(_deck_dir, _pptx_path):
+                self.assertTrue(assets.is_file())
+                self.assertTrue(checkpoint.is_file())
+                self.assertTrue(baseline.is_file())
+                raise RuntimeError("forced first-render preview failure")
+
+            with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
+                 patch.object(server, "_render_in_container", side_effect=commit_first_render), \
+                 patch.object(server, "_powerpoint_export", side_effect=fail_preview):
+                response = server.deck_update(
+                    "e" * 32, body, unlock_preserved=["slide-a:item"],
+                )
+
+            self.assertEqual(json.loads(response[0].text)["status"], "failed")
+            self.assertEqual(pptx.read_bytes(), original_pptx)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), original_manifest)
+            self.assertEqual(metadata_path.read_bytes(), original_metadata)
+            self.assertFalse(assets.exists())
+            self.assertFalse(checkpoint.exists())
+            self.assertFalse(baseline.exists())
 
     def test_deck_render_creates_first_m3_assets_with_document_uuid(self):
         m3_entry = Path("/work/scripts/m3_entry.py")

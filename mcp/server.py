@@ -1047,6 +1047,82 @@ def _guard_pptx_before_write(deck_dir: Path, metadata: dict[str, Any], pptx_path
     return []
 
 
+def _restore_update_files(snapshot: dict[Path, bytes | None]) -> list[str]:
+    """Best-effort restore of a failed update, without stopping at the first file error."""
+    errors: list[str] = []
+    for path, original in snapshot.items():
+        try:
+            if original is None:
+                with suppress(FileNotFoundError):
+                    path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".restore", delete=False) as handle:
+                    temporary = Path(handle.name)
+                    handle.write(original)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None:
+                    with suppress(FileNotFoundError):
+                        temporary.unlink()
+        except Exception as exc:
+            errors.append(f"{path}: {exc}")
+    return errors
+
+
+def _rollback_unlock_update(snapshot: dict[Path, bytes | None], image_dir: Path,
+                            original_image_paths: set[Path], image_dir_existed: bool) -> list[str]:
+    """Restore files written by an unlock update, including its complete image directory."""
+    errors: list[str] = []
+    # A first M3 render can create assets and its checkpoint/baseline together.
+    # Discover the rendered document id before restoring assets so files created
+    # for a new id are removed too; setdefault keeps prior snapshots for old ids.
+    for assets_path, original in list(snapshot.items()):
+        if not assets_path.name.endswith(".assets.json") or not assets_path.is_file():
+            continue
+        try:
+            assets = json.loads(assets_path.read_text(encoding="utf-8"))
+            document_id = assets.get("documentId") if isinstance(assets, dict) else None
+            scripts_path = str(ROOT / "scripts")
+            if scripts_path not in sys.path:
+                sys.path.insert(0, scripts_path)
+            from m3_core import valid_document_id
+
+            if valid_document_id(document_id):
+                from m3_checkpoint import baseline_path, checkpoint_path
+
+                snapshot.setdefault(checkpoint_path(assets_path.parent, document_id), None)
+                snapshot.setdefault(baseline_path(assets_path.parent, document_id), None)
+        except (OSError, ValueError, TypeError):
+            errors.append(f"could not resolve new M3 management files from {assets_path}")
+    try:
+        if image_dir.is_dir() and not image_dir.is_symlink():
+            for path in image_dir.iterdir():
+                if path.is_file() and path not in original_image_paths:
+                    try:
+                        path.unlink()
+                    except Exception as exc:
+                        errors.append(f"{path}: {exc}")
+            if not image_dir_existed:
+                try:
+                    image_dir.rmdir()
+                except FileNotFoundError:
+                    pass
+                except Exception as exc:
+                    errors.append(f"{image_dir}: {exc}")
+    except Exception as exc:
+        errors.append(f"{image_dir}: {exc}")
+    try:
+        errors.extend(_restore_update_files(snapshot))
+    except Exception as exc:
+        errors.append(f"file restore: {exc}")
+    return errors
+
+
 def _preserved_elements(deck_dir: Path) -> list[dict[str, Any]]:
     manifest_path = Path(deck_dir) / "deck.preserved.yaml"
     if not manifest_path.is_file():
@@ -1929,19 +2005,72 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
                 locked_changes = []
         else:
             locked_changes = []
-        if design_yaml is not None:
-            (deck_dir / "deck.design.yaml").write_text(design_yaml, encoding="utf-8", newline="\n")
-        _store_image_payloads(deck_dir, decoded_images)
-        _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode,
-                   (str(metadata.get("template_id", "")) or None) if new_mode == "separated" else None)
-        metadata["title"] = new_title
-        metadata["subtitle"] = new_subtitle
-        metadata["updated_at"] = _now()
-        (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        design_path = deck_dir / "deck.design.yaml"
+        image_dir = deck_dir / "images"
+        assets_path = qmd.with_suffix(".assets.json")
+        update_snapshot = {}
+        image_dir_existed = False
+        original_image_paths: set[Path] = set()
         if unlock_manifest is not None:
-            import yaml
-            (deck_dir / "deck.preserved.yaml").write_text(yaml.safe_dump(unlock_manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        result = _run_render(deck_id)
+            for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path, design_path, assets_path):
+                update_snapshot[path] = path.read_bytes() if path.is_file() else None
+            if assets_path.is_file():
+                try:
+                    assets = json.loads(assets_path.read_text(encoding="utf-8"))
+                    document_id = assets.get("documentId") if isinstance(assets, dict) else None
+                    scripts_path = str(ROOT / "scripts")
+                    if scripts_path not in sys.path:
+                        sys.path.insert(0, scripts_path)
+                    from m3_core import valid_document_id
+
+                    if valid_document_id(document_id):
+                        from m3_checkpoint import baseline_path, checkpoint_path
+
+                        for path in (checkpoint_path(deck_dir, document_id), baseline_path(deck_dir, document_id)):
+                            update_snapshot[path] = path.read_bytes() if path.is_file() else None
+                except (OSError, ValueError, TypeError):
+                    # Non-M3 or malformed assets have no associated M3 checkpoint files.
+                    pass
+            image_dir_existed = image_dir.is_dir() and not image_dir.is_symlink()
+            original_image_paths = set(image_dir.iterdir()) if image_dir_existed else set()
+            for path in original_image_paths:
+                if path.is_file():
+                    update_snapshot[path] = path.read_bytes()
+        try:
+            if design_yaml is not None:
+                design_path.write_text(design_yaml, encoding="utf-8", newline="\n")
+            _store_image_payloads(deck_dir, decoded_images)
+            _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode,
+                       (str(metadata.get("template_id", "")) or None) if new_mode == "separated" else None)
+            metadata["title"] = new_title
+            metadata["subtitle"] = new_subtitle
+            metadata["updated_at"] = _now()
+            (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            if unlock_manifest is not None:
+                import yaml
+                (deck_dir / "deck.preserved.yaml").write_text(yaml.safe_dump(unlock_manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
+            result = _run_render(deck_id)
+            failed_render = False
+            if result and result[0].type == "text":
+                try:
+                    render_payload = json.loads(result[0].text)
+                    status = render_payload.get("status")
+                    failed_render = (status is not None and status != "success") or bool(render_payload.get("error"))
+                except (TypeError, json.JSONDecodeError):
+                    pass
+            if failed_render and unlock_manifest is not None:
+                rollback_errors = _rollback_unlock_update(update_snapshot, image_dir, original_image_paths, image_dir_existed)
+                if rollback_errors:
+                    payload = json.loads(result[0].text)
+                    payload.setdefault("warnings", []).append("Unlock rollback had errors: " + "; ".join(rollback_errors))
+                    result[0] = TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))
+                return result
+        except Exception as exc:
+            if unlock_manifest is not None:
+                rollback_errors = _rollback_unlock_update(update_snapshot, image_dir, original_image_paths, image_dir_existed)
+                if rollback_errors and hasattr(exc, "add_note"):
+                    exc.add_note("Unlock rollback had errors: " + "; ".join(rollback_errors))
+            raise
         if locked_changes and result and result[0].type == "text":
             payload = json.loads(result[0].text)
             payload["locked_changes_ignored"] = locked_changes

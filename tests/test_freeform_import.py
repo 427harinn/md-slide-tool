@@ -7,6 +7,8 @@ import types
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from zipfile import ZipFile
+from lxml import etree as lxml_etree
 
 from PIL import Image
 from pptx import Presentation
@@ -204,6 +206,29 @@ class FreeformImportTests(unittest.TestCase):
         self.assertIn(b"color: '#123456'", updated)
         self.assertIn(b"font_size: 26.0", updated)
 
+    def test_empty_text_import_keeps_valid_font_size_across_rebuilds(self):
+        self._write("- id: label\n  type: text\n  text: Original\n  x: 1\n  y: 2\n  w: 8\n  h: 2\n  font_size: 18")
+        freeform_pptx.generate(self.pptx, self.qmd)
+        prs = Presentation(str(self.pptx))
+        shape = next(item for item in prs.slides[0].shapes if item.name == "mdst-freeform-label")
+        shape.text_frame.clear()
+        prs.save(str(self.pptx))
+
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        self.assertEqual(result["warnings"], [])
+        imported = self.qmd.read_text(encoding="utf-8")
+        self.assertNotRegex(imported, r"(?m)^\s*(?:font_size|[A-Za-z_]+): null\s*$")
+        records = freeform_import._records(re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", imported).group(1))
+        self.assertEqual(records[0]["text"], "")
+        self.assertEqual(records[0]["font_size"], 18)
+
+        freeform_pptx.generate(self.pptx, self.qmd)
+        second = freeform_import.import_edits(self.pptx, self.qmd)
+        self.assertEqual(second["warnings"], [])
+        freeform_pptx.generate(self.pptx, self.qmd)
+        self.assertEqual(freeform_pptx._front_matter(self.qmd.read_text(encoding="utf-8"))[1],
+                         freeform_pptx._front_matter(imported)[1])
+
     def test_powerpoint_default_save_metadata_does_not_block_supported_edits(self):
         images = self.root / "images"
         images.mkdir()
@@ -247,6 +272,76 @@ class FreeformImportTests(unittest.TestCase):
         self.assertEqual(by_id["label"]["text"], "PowerPoint edited")
         self.assertEqual(by_id["photo"]["x"], 8.0)
         self.assertEqual(by_id["photo"]["w"], 3.0)
+
+    def test_powerpoint_save_relationship_and_copied_card_creation_id_are_supported(self):
+        images = self.root / "images"
+        images.mkdir()
+        Image.new("RGB", (12, 8), (45, 95, 155)).save(images / "photo.png")
+        self._write(
+            "- id: card-copy\n  type: shape\n  x: 1\n  y: 1\n  w: 4\n  h: 2\n  fill: '#E2E8F0'\n"
+            "- id: photo\n  type: image\n  src: photo.png\n  x: 7\n  y: 1\n  w: 2\n  h: 2"
+        )
+        freeform_pptx.generate(self.pptx, self.qmd)
+        presentation = Presentation(str(self.pptx))
+        slide = presentation.slides[0]
+        photo = next(item for item in slide.shapes if item.name == "mdst-freeform-photo")
+        photo.left += 720000
+        presentation.save(str(self.pptx))
+
+        # Evidence-backed PowerPoint package normalization: point at a second
+        # relationship to the same image part. Image bytes and crop do not change.
+        temporary = self.root / "renumbered.pptx"
+        with ZipFile(self.pptx, "r") as source, ZipFile(temporary, "w") as target:
+            for info in source.infolist():
+                payload = source.read(info.filename)
+                if info.filename == "ppt/slides/_rels/slide1.xml.rels":
+                    rels = lxml_etree.fromstring(payload)
+                    image_rel = next(rel for rel in rels if rel.attrib.get("Type", "").endswith("/image"))
+                    duplicate_rel = lxml_etree.fromstring(lxml_etree.tostring(image_rel))
+                    duplicate_rel.set("Id", "rId154")
+                    rels.append(duplicate_rel)
+                    payload = lxml_etree.tostring(rels, encoding="utf-8", xml_declaration=True)
+                elif info.filename == "ppt/slides/slide1.xml":
+                    root = lxml_etree.fromstring(payload)
+                    picture = next(node for node in root.iter() if node.tag.endswith("}pic")
+                                   and any(child.attrib.get("name") == "mdst-freeform-photo"
+                                           for child in node.iter() if child.tag.endswith("}cNvPr")))
+                    blip = next(node for node in picture.iter() if node.tag.endswith("}blip"))
+                    blip.set("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed", "rId154")
+                    # A copied card receives this nonvisual PowerPoint ID.
+                    shape = next(node for node in root.iter() if node.tag.endswith("}sp")
+                                 and any(child.attrib.get("name") == "mdst-freeform-card-copy"
+                                         for child in node.iter() if child.tag.endswith("}cNvPr")))
+                    c_nv_pr = next(node for node in shape.iter() if node.tag.endswith("}cNvPr"))
+                    extension = lxml_etree.SubElement(c_nv_pr, "{http://schemas.openxmlformats.org/drawingml/2006/main}extLst")
+                    ext = lxml_etree.SubElement(extension, "{http://schemas.openxmlformats.org/drawingml/2006/main}ext",
+                                                uri="{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}")
+                    lxml_etree.SubElement(ext, "{http://schemas.microsoft.com/office/drawing/2014/main}creationId",
+                                          id="{278B9D76-6212-D755-074F-27B66A27A8C7}")
+                    lxml_etree.SubElement(ext, "{urn:mdst-test}manualMarker", value="edited")
+                    payload = lxml_etree.tostring(root, encoding="utf-8", xml_declaration=True)
+                target.writestr(info, payload)
+        temporary.replace(self.pptx)
+
+        baseline_path = self.root / "baseline.pptx"
+        freeform_pptx.generate(baseline_path, self.qmd)
+        baseline_photo = next(item for item in Presentation(str(baseline_path)).slides[0].shapes
+                              if item.name == "mdst-freeform-photo")
+        current_photo = next(item for item in Presentation(str(self.pptx)).slides[0].shapes
+                             if item.name == "mdst-freeform-photo")
+        self.assertEqual(freeform_import._normalized_style_xml(current_photo),
+                         freeform_import._normalized_style_xml(baseline_photo))
+
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        source = self.qmd.read_text(encoding="utf-8")
+        records = freeform_import._records(re.search(r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", source).group(1))
+        by_id = {item["id"]: item for item in records}
+        self.assertEqual(by_id["card-copy"]["x"], 1.0)
+        self.assertEqual(by_id["photo"]["x"], 9.0)
+        card_preservation = next(item for item in result["preserved_elements"]
+                                 if item["element_id"] == "card-copy")
+        self.assertEqual(card_preservation["reasons"], ["unsupported text or shape style property"],
+                         result["warnings"])
 
     def test_warns_for_added_deleted_and_unrepresentable_changes_without_removing_qmd_elements(self):
         self._write(
@@ -890,6 +985,38 @@ class FreeformImportTests(unittest.TestCase):
         self.assertEqual(extracted.read_bytes(), blob)
         self.assertNotEqual(extracted, collision)
         self.assertTrue(any(item["kind"] == "added" for item in result["preserved_elements"]))
+
+    def test_replaced_image_relationship_is_preserved_alongside_other_qmd_image(self):
+        images = self.root / "images"
+        images.mkdir()
+        Image.new("RGB", (12, 8), (210, 20, 30)).save(images / "photo.png")
+        Image.new("RGB", (12, 8), (20, 40, 210)).save(images / "other.png")
+        replacement = images / "replacement.png"
+        Image.new("RGB", (12, 8), (20, 210, 40)).save(replacement)
+        self._write(
+            "- id: photo\n  type: image\n  src: photo.png\n  x: 1\n  y: 1\n  w: 2\n  h: 2\n"
+            "- id: other\n  type: image\n  src: other.png\n  x: 5\n  y: 1\n  w: 2\n  h: 2"
+        )
+        freeform_pptx.generate(self.pptx, self.qmd)
+        prs = Presentation(str(self.pptx))
+        slide = prs.slides[0]
+        photo = next(item for item in slide.shapes if item.name == "mdst-freeform-photo")
+        replacement_picture = slide.shapes.add_picture(str(replacement), 0, 0)
+        replacement_rid = replacement_picture._pic.blipFill.blip.rEmbed
+        self.assertNotEqual(photo._pic.blipFill.blip.rEmbed, replacement_rid)
+        photo._pic.blipFill.blip.rEmbed = replacement_rid
+        slide.shapes._spTree.remove(replacement_picture._element)
+        prs.save(str(self.pptx))
+
+        result = freeform_import.import_edits(self.pptx, self.qmd)
+        self.assertTrue(any(item["element_id"] == "photo" for item in result["preserved_elements"]),
+                        result["warnings"])
+        records = freeform_import._records(re.search(
+            r"(?ms)^```slide-elements\s*\n(.*?)^```\s*$", self.qmd.read_text(encoding="utf-8")
+        ).group(1))
+        self.assertEqual({item["id"] for item in records}, {"photo", "other"})
+        self.assertEqual(next(item for item in records if item["id"] == "photo")["x"], 1.0)
+        self.assertEqual(next(item for item in records if item["id"] == "other")["x"], 5.0)
 
     def test_added_picture_effect_and_border_are_preserved_as_added_shapes(self):
         image_dir = self.root / "images"

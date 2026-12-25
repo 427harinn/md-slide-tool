@@ -228,7 +228,7 @@ def _element_unsupported_edits(shape, item: dict[str, Any], baseline) -> list[st
         issues.append("fill transparency")
     if kind in {"shape", "line", "arrow"} and _line_alpha_signature(shape) != _line_alpha_signature(baseline):
         issues.append("line transparency")
-    if kind in {"text", "shape"} and getattr(shape, "has_text_frame", False):
+    if kind in {"text", "shape"} and getattr(shape, "has_text_frame", False) and shape.text_frame.text:
         try:
             if _paragraph_alignment_signatures(shape) != _paragraph_alignment_signatures(baseline):
                 issues.append("text alignment")
@@ -269,7 +269,11 @@ def _element_unsupported_edits(shape, item: dict[str, Any], baseline) -> list[st
         pass
     if _shape_effect_signature(shape) != _shape_effect_signature(baseline):
         issues.append("shape effects")
-    if _normalized_text_style_signatures(shape) != _normalized_text_style_signatures(baseline):
+    # PowerPoint may remove all runs when a user clears a text element. With no
+    # visible text, paragraph/run formatting has no rendered effect to preserve.
+    if (kind in {"text", "shape"} and getattr(shape, "has_text_frame", False)
+            and shape.text_frame.text
+            and _normalized_text_style_signatures(shape) != _normalized_text_style_signatures(baseline)):
         issues.append("unsupported paragraph or run style property")
     shape_kind_changed = shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and baseline.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and shape.auto_shape_type != baseline.auto_shape_type
     if _normalized_style_xml(shape) != _normalized_style_xml(baseline) and not shape_kind_changed:
@@ -308,6 +312,11 @@ def _normalized_style_xml(shape) -> bytes:
         elif local_name == "ext":
             child.attrib.pop("cx", None)
             child.attrib.pop("cy", None)
+        elif local_name == "blip":
+            # Relationship IDs are package-local references. PowerPoint may
+            # renumber them on save even when the referenced image is unchanged;
+            # image bytes and crop are checked independently by the importer.
+            child.attrib.pop("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed", None)
         elif local_name == "t":
             child.text = None
             child.attrib.pop("{http://www.w3.org/XML/1998/namespace}space", None)
@@ -317,6 +326,19 @@ def _normalized_style_xml(shape) -> bytes:
             child.attrib.pop("sz", None)
         elif local_name == "cNvPr":
             child.attrib.pop("id", None)
+        elif (local_name == "creationId"
+              and child.tag.startswith("{http://schemas.microsoft.com/office/drawing/2014/main}")):
+            extension = child.getparent()
+            extension_list = extension.getparent() if extension is not None else None
+            non_visual_properties = extension_list.getparent() if extension_list is not None else None
+            if (extension is not None and extension.tag.rsplit("}", 1)[-1] == "ext"
+                    and extension_list is not None and extension_list.tag.rsplit("}", 1)[-1] == "extLst"
+                    and non_visual_properties is not None and non_visual_properties.tag.rsplit("}", 1)[-1] == "cNvPr"):
+                extension.remove(child)
+                if not len(extension):
+                    extension_list.remove(extension)
+                    if not len(extension_list):
+                        non_visual_properties.remove(extension_list)
         elif local_name == "picLocks":
             # PowerPoint changes this editing preference when an image is resized
             # with aspect-ratio locking disabled; QMD already stores independent w/h.
@@ -871,6 +893,21 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
         warnings.append(f"STRUCTURE: slide count changed from {len(qmd_slides)} to {len(prs.slides)}; added or deleted slides remain outside QMD")
     if pptx_slide_ids != qmd_slide_ids:
         warnings.append("STRUCTURE: slide IDs are missing, added, or reordered; import is limited to slides whose IDs still match")
+    recovery_snapshot = None
+    if any(warning.startswith("STRUCTURE:") for warning in warnings):
+        backup_rel = f"preserved/pre-update-{snapshot_hash[:8]}.pptx"
+        backup_path = _safe_deck_child(qmd_path.parent, backup_rel)
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        backup_path = _safe_deck_child(qmd_path.parent, backup_rel)
+        if backup_path.exists() and hashlib.sha256(backup_path.read_bytes()).hexdigest() != snapshot_hash:
+            backup_rel = f"preserved/pre-update-{snapshot_hash[:16]}.pptx"
+            backup_path = _safe_deck_child(qmd_path.parent, backup_rel)
+            if backup_path.exists() and hashlib.sha256(backup_path.read_bytes()).hexdigest() != snapshot_hash:
+                raise ValueError("manual PPTX recovery snapshot name collision; import stopped without accepting the PPTX hash")
+        if not backup_path.exists():
+            shutil.copy2(pptx_path, backup_path)
+        recovery_snapshot = backup_rel
+        warnings.append(f"STRUCTURE: manual PPTX recovery copy saved to {recovery_snapshot}")
 
     by_slide_updates: dict[str, dict[str, dict[str, Any]]] = {}
     shape_z_orders: dict[str, dict[str, int]] = {}
@@ -1116,7 +1153,7 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
                 if size_issue:
                     if not baseline_size_issue or size_issue != baseline_size_issue:
                         element_issues.append(size_issue)
-                elif baseline_size is not None and size != baseline_size and size != float(qmd_size):
+                elif size is not None and baseline_size is not None and size != baseline_size and size != float(qmd_size):
                     changes["font_size"] = size
                 color, color_issue = _uniform_text_color(shape)
                 baseline_color, baseline_color_issue = _uniform_text_color(baseline)
@@ -1198,6 +1235,9 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
                     "occurrence": occurrence, "snapshot": snapshot_rel,
                     "text": getattr(shape, "text", ""), "origin_uncertain": origin_uncertain})
                 changes["locked"] = True
+            # Import serialization must never turn an unknown/null value into a
+            # QMD property. Omit it and keep the existing supported value.
+            changes = {key: value for key, value in changes.items() if value is not None}
             if changes:
                 by_slide_updates.setdefault(slide_id, {})[element_id] = changes
                 if element_id in duplicate_new_records.get(slide_id, {}):
@@ -1262,4 +1302,5 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
         "added_elements": [f"{slide_id}:{copy_id}" for slide_id, values in duplicate_new_records.items() for copy_id in values],
         "duplicated_elements": new_duplicated_elements,
         "preserved_elements": preserved_elements,
+        **({"recovery_snapshot": recovery_snapshot} if recovery_snapshot else {}),
     }
