@@ -212,7 +212,11 @@ def _template_dir(template_id: str) -> Path:
     return path
 
 
-def _validate_template_selection(template_id: str, selection: Any) -> dict[str, Any] | None:
+def _validate_template_selection(
+    template_id: str,
+    selection: Any,
+    template_path: Path | None = None,
+) -> dict[str, Any] | None:
     if selection is None:
         return None
     if not isinstance(selection, dict):
@@ -230,7 +234,8 @@ def _validate_template_selection(template_id: str, selection: Any) -> dict[str, 
             sys.path.insert(0, scripts_path)
         from freeform_pptx import _selected_layouts
 
-        presentation = Presentation(str(_template_dir(template_id) / "template.pptx"))
+        source = template_path or (_template_dir(template_id) / "template.pptx")
+        presentation = Presentation(str(source))
         _selected_layouts(presentation, selection)
     except Exception as exc:
         if isinstance(exc, DeckError):
@@ -2043,18 +2048,28 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         return _failed_render_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, lock_mode)
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
-        if template_selection is not None:
-            if template_selection == {"clear": True}:
+        selected_template = metadata.get("template_selection")
+        clear_template_selection = template_selection == {"clear": True}
+        if clear_template_selection:
+            selected_template = None
+        elif template_selection is not None:
+            selected_template = template_selection
+        try:
+            if selected_template is not None:
+                deck_template = deck_dir / "template.pptx"
+                if not deck_template.is_file():
+                    deck_template = _template_dir(str(metadata.get("template_id", ""))) / "template.pptx"
+                selected_template = _validate_template_selection(
+                    str(metadata.get("template_id", "")), selected_template, deck_template)
+            if clear_template_selection:
                 metadata.pop("template_selection", None)
-            else:
-                try:
-                    metadata["template_selection"] = _validate_template_selection(
-                        str(metadata.get("template_id", "")), template_selection)
-                except DeckError as exc:
-                    return _failed_render_response(
-                        {"deck_id": deck_id, "status": "failed", "error": str(exc)},
-                        _qmd_generation_mode(qmd),
-                    )
+            elif template_selection is not None:
+                metadata["template_selection"] = selected_template
+        except DeckError as exc:
+            return _failed_render_response(
+                {"deck_id": deck_id, "status": "failed", "error": str(exc)},
+                _qmd_generation_mode(qmd),
+            )
         update_warnings: list[str] = []
         pptx_path = qmd.with_suffix(".pptx")
         if pptx_path.is_file():
