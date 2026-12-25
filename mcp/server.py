@@ -19,7 +19,8 @@ import sys
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any
+from typing_extensions import TypedDict
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
@@ -182,7 +183,7 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role."
+MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role. For freeform decks, locked elements follow the saved manual PowerPoint design and must not be changed or removed; inspect preserved_elements and use the explicit unlock_preserved selectors only when intentional."
 mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
@@ -902,6 +903,7 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     images = _powerpoint_export(deck_dir, pptx_path)
     warnings = metadata.pop("last_warnings", [])
     presentation = Presentation(str(pptx_path))
+    preserved_elements = _preserved_elements(deck_dir)
     notes_by_slide = []
     for index, slide in enumerate(presentation.slides, start=1):
         try:
@@ -936,6 +938,7 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         # match the saved QMD, so do not present stale diagnostics as current.
         "missing_images": missing_images,
         "images": [p.name for p in images],
+        "preserved_elements": preserved_elements,
     }
     mode = _qmd_generation_mode(qmd)
     if metadata.get("render_failed"):
@@ -967,6 +970,117 @@ def _design_warning_for_check(check: dict[str, Any]) -> str | None:
     if state == "accepted_simple":
         return "Legacy layout is a design-light path; consider redesigning with freeform slide-elements."
     return "Design check could not be completed."
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _safe_deck_write_path(deck_dir: Path, relative_path: str | Path) -> Path:
+    """Resolve a deck-local destination and reject symlinks/junctions that escape it."""
+    root = Path(deck_dir).resolve()
+    candidate = (root / relative_path).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise DeckError(f"deck-local write path escapes deck directory: {relative_path}") from exc
+    return candidate
+
+
+def _locked_text_changes(body: str, entries: list[dict[str, Any]], slide_level: int,
+                         unlocked: set[str]) -> list[dict[str, str]]:
+    scripts_path = str(ROOT / "scripts")
+    if scripts_path not in sys.path:
+        sys.path.insert(0, scripts_path)
+    from freeform_pptx import _extract_elements, _split_slides
+
+    slide_values: dict[str, tuple[str, dict[str, dict[str, Any]]]] = {}
+    for slide in _split_slides(body, slide_level):
+        slide_id = str(slide.get("slide_id") or "")
+        _lines, records = _extract_elements(slide["lines"], 1)
+        slide_values[slide_id] = (str(slide.get("title") or ""),
+                                  {str(item.get("id")): item for item in records if isinstance(item, dict)})
+    ignored: list[dict[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        slide_id = str(entry.get("slide_id") or "")
+        element_id = str(entry.get("element_id") or "")
+        if f"{slide_id}:{element_id}" in unlocked:
+            continue
+        values = slide_values.get(slide_id)
+        if values is None or "text" not in entry:
+            continue
+        if entry.get("kind") == "title" or element_id == "__title__":
+            incoming = values[0]
+        else:
+            record = values[1].get(element_id)
+            if record is None:
+                continue
+            incoming = record.get("text", "")
+        if str(incoming or "") != str(entry.get("text") or ""):
+            ignored.append({"slide_id": slide_id, "element_id": element_id, "field": "text"})
+    return ignored
+
+
+def _guard_pptx_before_write(deck_dir: Path, metadata: dict[str, Any], pptx_path: Path) -> list[str]:
+    """Reject unimported PPTX edits, or safely back up decks without a recorded hash."""
+    if not pptx_path.is_file():
+        return []
+    current_hash = _sha256(pptx_path)
+    saved_hash = metadata.get("pptx_sha256")
+    if saved_hash and current_hash != saved_hash:
+        raise DeckError("Saved PPTX has unimported manual edits. Call deck_import_freeform_edits before changing it.")
+    if not saved_hash:
+        backup_rel = Path("preserved") / f"pre-update-{current_hash[:8]}.pptx"
+        backup = _safe_deck_write_path(deck_dir, backup_rel)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup = _safe_deck_write_path(deck_dir, backup_rel)
+        if not backup.exists():
+            shutil.copy2(pptx_path, backup)
+        return [f"No saved PPTX hash existed; prior PPTX backed up to {backup_rel.as_posix()}"]
+    return []
+
+
+def _preserved_elements(deck_dir: Path) -> list[dict[str, Any]]:
+    manifest_path = Path(deck_dir) / "deck.preserved.yaml"
+    if not manifest_path.is_file():
+        return []
+    try:
+        import yaml
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return []
+    return list(manifest.get("entries", [])) if isinstance(manifest, dict) else []
+
+
+def _remove_unlocked_markers(body: str, selectors: set[str], slide_level: int = 2) -> str:
+    if not selectors:
+        return body
+    scripts_path = str(ROOT / "scripts")
+    if scripts_path not in sys.path:
+        sys.path.insert(0, scripts_path)
+    from freeform_import import _records, _slide_elements_ranges
+    import yaml
+
+    changed = body
+    for slide_id, start, end, block in reversed(_slide_elements_ranges(body, slide_level)):
+        records = _records(block)
+        dirty = False
+        for item in records:
+            selector = f"{slide_id}:{item.get('id')}"
+            if selector in selectors and "locked" in item:
+                item.pop("locked", None)
+                dirty = True
+        if dirty:
+            replacement = "\n" + yaml.safe_dump(records, sort_keys=False, allow_unicode=True).rstrip() + "\n"
+            changed = changed[:start] + replacement + changed[end:]
+    return changed
 
 
 def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
@@ -1376,6 +1490,12 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
         report["status"] = "error"
         report["errors"].append(f"Rendered PowerPoint is missing: {deck_id}")
         return [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
+    try:
+        report["warnings"].extend(_guard_pptx_before_write(deck_dir, metadata, pptx_path))
+    except DeckError as exc:
+        report["status"] = "error"
+        report["errors"].append(f"{exc} First call deck_import_freeform_edits to import the edits.")
+        return [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
 
     try:
         presentation = Presentation(str(pptx_path))
@@ -1456,6 +1576,7 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
             with tempfile.NamedTemporaryFile(prefix=".mcp-filled-", suffix=".pptx", dir=deck_dir, delete=False) as handle:
                 temp_pptx = Path(handle.name)
             presentation.save(str(temp_pptx))
+            metadata["pptx_sha256"] = _sha256(temp_pptx)
             fill_record = metadata.setdefault("image_fills", {})
             filled_at = _now()
             for slot_name, image_path, _candidate in valid:
@@ -1569,6 +1690,9 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
                 metadata["last_warnings"] = [f"M7-WARNING: {warning}" for warning in separated_result.get("warnings", [])]
             else:
                 metadata["last_warnings"] = WARNING_RE.findall(output)
+            pptx_path = qmd.with_suffix(".pptx")
+            if pptx_path.is_file():
+                metadata["pptx_sha256"] = _sha256(pptx_path)
             metadata["updated_at"] = _now()
             (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return _render_deck(deck_id)
@@ -1693,7 +1817,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None, design_yaml: str | None = None) -> list[TextContent | ImageContent]:
-    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. Choose separated only when supplying human-readable QMD content blocks plus a matching design_yaml string; QMD uses ## slides, ::: {#block-id}, ### headings, - bullet lines, and **strong** spans, while coordinates/styles live in design_yaml. Optional images contain {filename, content_base64}. Return deck_id, missing_images, qmd_path and pptx_path in the first JSON text block and previews. Read status, design_check, warnings and design_warning separately in the confirmation record. Contract mismatches return status=incomplete and must be fixed with deck_update using the same deck_id. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review."""
+    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
     if generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -1734,8 +1858,8 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 
 @mcp.tool()
-def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Preserve existing mode unless generation_mode is explicitly supplied. For separated mode, provide design_yaml to replace the saved deck.design.yaml or omit it to reuse that saved file. QMD uses ## slides, ::: {#block-id}, ### headings, - bullet lines, and **strong** spans; geometry and visual styles belong in design_yaml. Optional images contain {filename, content_base64}; existing images can be registered via deck_upload_image. Return missing_images, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. Contract mismatches return status=incomplete and remain a draft for correction with this tool. A success means rendering and the design-path check passed, not that the deck is complete. Follow the workflow for final confirmation and independent review."""
+def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None, discard_manual_edits: bool = False, unlock_preserved: list[str] | None = None) -> list[TextContent | ImageContent]:
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
     if generation_mode is not None and generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -1749,6 +1873,32 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         return _failed_render_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"}, lock_mode)
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
+        update_warnings: list[str] = []
+        pptx_path = qmd.with_suffix(".pptx")
+        if pptx_path.is_file():
+            current_hash = _sha256(pptx_path)
+            saved_hash = metadata.get("pptx_sha256")
+            if saved_hash and current_hash != saved_hash and not discard_manual_edits:
+                raise DeckError("Saved PPTX has unimported manual edits. Call deck_import_freeform_edits before deck_update, or set discard_manual_edits=true to overwrite them.")
+            if not saved_hash:
+                backup_warnings = _guard_pptx_before_write(deck_dir, metadata, pptx_path)
+                update_warnings.extend(backup_warnings)
+        unlock_warnings: list[str] = []
+        unlock_manifest: dict[str, Any] | None = None
+        requested_unlocks = set(unlock_preserved or [])
+        if unlock_preserved:
+            manifest_path = deck_dir / "deck.preserved.yaml"
+            import yaml
+            manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+            manifest = manifest if isinstance(manifest, dict) else {}
+            entries = manifest.get("entries", [])
+            entries = entries if isinstance(entries, list) else []
+            existing = {f"{entry.get('slide_id')}:{entry.get('element_id')}" for entry in entries if isinstance(entry, dict)}
+            unlock_warnings.extend(f"No preserved entry found for {selector}" for selector in sorted(requested_unlocks - existing))
+            manifest["schema_version"] = manifest.get("schema_version", 1)
+            manifest["entries"] = [entry for entry in entries
+                                   if not isinstance(entry, dict) or f"{entry.get('slide_id')}:{entry.get('element_id')}" not in requested_unlocks]
+            unlock_manifest = manifest
         decoded_images = _decode_image_payloads(images)
         old_title, old_subtitle, old_body = _parse_qmd(qmd.read_text(encoding="utf-8"))
         normalized_title, normalized_subtitle, qmd_body = _normalize_qmd_input(qmd_body, title, subtitle)
@@ -1767,6 +1917,18 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
             slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
             qmd_body = preserve_matching_slide_ids(qmd_body, old_body, slide_level)
+            qmd_body = _remove_unlocked_markers(qmd_body, requested_unlocks, slide_level)
+            manifest_path = deck_dir / "deck.preserved.yaml"
+            if manifest_path.is_file():
+                import yaml
+                manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+                entries = manifest.get("entries", []) if isinstance(manifest, dict) else []
+                locked_changes = _locked_text_changes(qmd_body, entries if isinstance(entries, list) else [],
+                                                      slide_level, requested_unlocks)
+            else:
+                locked_changes = []
+        else:
+            locked_changes = []
         if design_yaml is not None:
             (deck_dir / "deck.design.yaml").write_text(design_yaml, encoding="utf-8", newline="\n")
         _store_image_payloads(deck_dir, decoded_images)
@@ -1776,7 +1938,22 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         metadata["subtitle"] = new_subtitle
         metadata["updated_at"] = _now()
         (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return _run_render(deck_id)
+        if unlock_manifest is not None:
+            import yaml
+            (deck_dir / "deck.preserved.yaml").write_text(yaml.safe_dump(unlock_manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        result = _run_render(deck_id)
+        if locked_changes and result and result[0].type == "text":
+            payload = json.loads(result[0].text)
+            payload["locked_changes_ignored"] = locked_changes
+            payload.setdefault("warnings", []).append(
+                "保全中のため変更は反映されていない。反映するには unlock_preserved で明示解除すること"
+            )
+            result[0] = TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))
+        if (unlock_warnings or update_warnings) and result and result[0].type == "text":
+            payload = json.loads(result[0].text)
+            payload.setdefault("warnings", []).extend(update_warnings + unlock_warnings)
+            result[0] = TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))
+        return result
     finally:
         _render_lock.release()
 
@@ -1812,13 +1989,13 @@ def _qmd_generation_mode(qmd_path: Path) -> str:
 
 @mcp.tool()
 def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
-    """Import supported manual edits from the deck's saved freeform PPTX into QMD."""
+    """Import supported freeform edits and preserve unsupported manual designs across regeneration. This applies only to freeform-v1; separated/legacy imports cannot preserve manual changes."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         raise DeckError(f"deck lock timed out after {RENDER_TIMEOUT_SECONDS} seconds")
     try:
         _deck_dir_path, _metadata, qmd = _read_deck(deck_id)
         if _qmd_generation_mode(qmd) != "freeform":
-            raise DeckError("deck_import_freeform_edits only supports generation_mode='freeform'")
+            raise DeckError("Manual-edit import is not supported for separated or legacy decks; their manual PPTX edits will not be preserved. Use a freeform-v1 deck.")
         pptx = qmd.with_suffix(".pptx")
         if not pptx.is_file():
             raise DeckError(f"Saved PowerPoint is missing: {pptx.name}")
@@ -1827,9 +2004,15 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
             sys.path.insert(0, scripts_path)
         from freeform_import import import_edits
 
+        before = qmd.read_bytes()
         result = import_edits(pptx, qmd)
+        if qmd.read_bytes() != before:
+            result["qmd_updated"] = True
+        deck_dir, metadata, _ = _read_deck(deck_id)
+        metadata["pptx_sha256"] = _sha256(pptx)
+        (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         result["deck_id"] = deck_id
-        result["qmd_updated"] = result["updated_elements"] > 0
+        result.setdefault("qmd_updated", result.get("updated_elements", 0) > 0 or bool(result.get("deleted_elements")) or bool(result.get("added_elements")))
         return result
     finally:
         _render_lock.release()
@@ -1839,6 +2022,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
     """Return every slide preview and presenter notes coverage for the verification steps in get_creation_guide. Preview does not independently certify completion or clear an incomplete design check."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
+        _deck_dir = None
         try:
             _deck_dir, _metadata, qmd = _read_deck(deck_id)
             pptx_path = qmd.with_suffix(".pptx")
@@ -1862,6 +2046,7 @@ def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
             "presenter_notes": {"slides_with_notes": 0, "slide_count": slide_count,
                                 "complete": False, "slides": []},
             "warnings": [error], "missing_images": [], "images": [],
+            "preserved_elements": _preserved_elements(_deck_dir) if _deck_dir is not None else [],
             "design_check": check, "status": "failed", "design_warning": error,
             "timed_out": True, "error": error,
         }
@@ -1873,10 +2058,10 @@ def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
 
 
 @mcp.tool()
-def deck_get_qmd(deck_id: str) -> dict[str, str]:
-    """Return the current QMD for a deck."""
-    _folder, _metadata, qmd = _read_deck(deck_id)
-    return {"deck_id": deck_id, "qmd": qmd.read_text(encoding="utf-8")}
+def deck_get_qmd(deck_id: str) -> dict[str, Any]:
+    """Return the current QMD and preserved manual design list for a deck."""
+    folder, _metadata, qmd = _read_deck(deck_id)
+    return {"deck_id": deck_id, "qmd": qmd.read_text(encoding="utf-8"), "preserved_elements": _preserved_elements(folder)}
 
 
 @mcp.tool()

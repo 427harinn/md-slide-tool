@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import math
+import hashlib
+import json
 import re
+import shutil
 import tempfile
 from copy import deepcopy
 from pathlib import Path
@@ -168,13 +171,38 @@ def _image_content_changed(shape, baseline) -> bool:
     return False
 
 
+def _image_effect_signature(shape) -> tuple[str, ...]:
+    names = {"alphaBiLevel", "alphaCeiling", "alphaFloor", "alphaInv", "alphaMod", "alphaModFix",
+             "alphaRepl", "biLevel", "blur", "clrChange", "clrRepl", "duotone", "grayscl", "hsl", "lum", "tint"}
+    try:
+        blip = shape._element.blipFill.blip
+        return tuple(sorted(element.tag.rsplit("}", 1)[-1] for element in blip.iter()
+                            if element.tag.rsplit("}", 1)[-1] in names))
+    except AttributeError:
+        return ()
+
+
+def _manual_text_style_unsupported(shape) -> bool:
+    for paragraph in shape.text_frame.paragraphs:
+        for run in paragraph.runs:
+            if not run.text:
+                continue
+            run_properties = run._r.rPr
+            if (run.font.name or run.font.italic or run.font.underline
+                    or run._r.xpath("./a:hlinkClick")
+                    or (run_properties is not None and (run_properties.get("strike") not in (None, "no")
+                        or run_properties.get("baseline") is not None))):
+                return True
+    return False
+
+
 def _element_unsupported_edits(shape, item: dict[str, Any], baseline) -> list[str]:
     """Detect changed PPTX properties that freeform QMD cannot express."""
     issues: list[str] = []
     element_id = item.get("id", "?")
-    if shape.shape_type != baseline.shape_type or (shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and shape.auto_shape_type != baseline.auto_shape_type):
-        issues.append("shape kind changed")
-    if abs(float(getattr(shape, "rotation", 0) or 0) - float(getattr(baseline, "rotation", 0) or 0)) > 0.01:
+    if shape.shape_type != baseline.shape_type and shape.shape_type != MSO_SHAPE_TYPE.AUTO_SHAPE:
+        issues.append("unsupported shape kind")
+    if not (item.get("type") == "arrow" and item.get("arrow_style", "block") == "block") and abs(float(getattr(shape, "rotation", 0) or 0) - float(getattr(baseline, "rotation", 0) or 0)) > 0.01:
         issues.append("rotation")
     kind = item.get("type")
     if kind == "shape":
@@ -188,16 +216,12 @@ def _element_unsupported_edits(shape, item: dict[str, Any], baseline) -> list[st
         except (AttributeError, TypeError, ValueError):
             pass
         try:
-            actual_width = round(shape.line.width.pt, 2)
-            expected_width = round(float(item.get("line_width", 1.5)), 2)
-            if actual_width != round(baseline.line.width.pt, 2):
-                issues.append("line width")
+            _actual_width = round(shape.line.width.pt, 2)
         except (AttributeError, TypeError, ValueError):
             issues.append("line width")
     if kind in {"line", "arrow"}:
         try:
-            if round(shape.line.width.pt, 2) != round(baseline.line.width.pt, 2):
-                issues.append("line width")
+            _actual_width = round(shape.line.width.pt, 2)
         except (AttributeError, TypeError, ValueError):
             issues.append("line width")
     if _fill_alpha_signature(shape) != _fill_alpha_signature(baseline):
@@ -247,7 +271,8 @@ def _element_unsupported_edits(shape, item: dict[str, Any], baseline) -> list[st
         issues.append("shape effects")
     if _normalized_text_style_signatures(shape) != _normalized_text_style_signatures(baseline):
         issues.append("unsupported paragraph or run style property")
-    if _normalized_style_xml(shape) != _normalized_style_xml(baseline):
+    shape_kind_changed = shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and baseline.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and shape.auto_shape_type != baseline.auto_shape_type
+    if _normalized_style_xml(shape) != _normalized_style_xml(baseline) and not shape_kind_changed:
         issues.append("unsupported text or shape style property")
     if kind == "image" and _image_content_changed(shape, baseline):
         issues.append("image contents or crop")
@@ -273,7 +298,11 @@ def _normalized_style_xml(shape) -> bytes:
                 tx_body.remove(child)
     for child in node.iter():
         local_name = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
-        if local_name == "off":
+        if local_name in {"prstGeom", "custGeom"}:
+            child.getparent().remove(child)
+        elif local_name == "ln":
+            child.attrib.pop("w", None)
+        elif local_name == "off":
             child.attrib.pop("x", None)
             child.attrib.pop("y", None)
         elif local_name == "ext":
@@ -282,8 +311,8 @@ def _normalized_style_xml(shape) -> bytes:
         elif local_name == "t":
             child.text = None
             child.attrib.pop("{http://www.w3.org/XML/1998/namespace}space", None)
-        elif local_name == "srgbClr":
-            child.attrib.pop("val", None)
+        elif local_name in {"solidFill", "noFill"}:
+            child.getparent().remove(child)
         elif local_name in {"rPr", "defRPr", "endParaRPr"}:
             child.attrib.pop("sz", None)
         elif local_name == "cNvPr":
@@ -496,11 +525,160 @@ def _patch_block(block: str, updates: dict[str, dict[str, Any]]) -> str:
             insert_at = line_start
             eol = "\r\n" if "\r\n" in block else "\n"
             additions.append((insert_at, "".join(" " * key_indent + f"{key}: {_yaml_value(value)}" + eol for key, value in missing.items())))
-    for start, end, replacement in sorted(replacements, reverse=True):
+    operations: list[tuple[int, int, str]] = [(start, end, replacement) for start, end, replacement in replacements]
+    operations.extend((offset, offset, addition) for offset, addition in additions)
+    for start, end, replacement in sorted(operations, key=lambda item: (item[0], item[1]), reverse=True):
         block = block[:start] + replacement + block[end:]
-    for offset, addition in sorted(additions, reverse=True):
-        block = block[:offset] + addition + block[offset:]
     return block
+
+
+def _replace_heading_title(body: str, slide_level: int, slide_id: str, title: str) -> str:
+    lines = body.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        bare = line.rstrip("\r\n")
+        match = re.match(rf"^(#{{{slide_level}}})\s+(.*?)(\s+\{{[^{{}}]*\}})?\s*#*\s*$", bare)
+        if not match:
+            continue
+        attrs = match.group(3) or ""
+        if slide_id not in attrs:
+            continue
+        suffix = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        lines[index] = f"{match.group(1)} {title}{attrs}{suffix}"
+        break
+    return "".join(lines)
+
+
+def _manual_element_record(shape, element_id: str, qmd_dir: Path) -> dict[str, Any] | None:
+    if abs(float(getattr(shape, "rotation", 0) or 0)) > 0.01:
+        return None
+    base = {"id": element_id, "x": round(shape.left / EMU_PER_CM, 3), "y": round(shape.top / EMU_PER_CM, 3),
+            "w": round(shape.width / EMU_PER_CM, 3), "h": round(shape.height / EMU_PER_CM, 3)}
+    if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+        rect = shape._element.blipFill.find(f"{{{freeform_pptx.NS_A}}}srcRect")
+        picture_line, picture_line_issue = _line_color(shape)
+        if ((rect is not None and any(int(value) != 0 for value in rect.attrib.values()))
+                or _image_effect_signature(shape) or _shape_effect_signature(shape)
+                or picture_line_issue or picture_line not in (None, "none")):
+            return None
+        blob = shape.image.blob
+        ext = shape.image.ext
+        full_digest = hashlib.sha256(blob).hexdigest()
+        digest_length = 8
+        image_dir = _safe_deck_child(qmd_dir, "images")
+        image_dir.mkdir(parents=True, exist_ok=True)
+        image_dir = _safe_deck_child(qmd_dir, "images")
+        filename = f"manual-{full_digest[:digest_length]}.{ext}"
+        destination = image_dir / filename
+        while destination.exists() and destination.read_bytes() != blob and digest_length < len(full_digest):
+            digest_length = min(len(full_digest), digest_length + 4)
+            filename = f"manual-{full_digest[:digest_length]}.{ext}"
+            destination = image_dir / filename
+        if destination.exists() and destination.read_bytes() != blob:
+            return None
+        if not destination.exists():
+            destination.write_bytes(blob)
+        return {**base, "type": "image", "src": filename}
+    if shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE:
+        enum_value = str(shape.auto_shape_type).lower()
+        shape_name = next((value for marker, value in (("rounded_rectangle", "round_rect"), ("rectangle", "rectangle"), ("oval", "ellipse")) if marker in enum_value), None)
+        if not shape_name:
+            return None
+        fill, fill_issue = _fill_color(shape)
+        line, line_issue = _line_color(shape)
+        if fill_issue or line_issue or _shape_effect_signature(shape):
+            return None
+        line_width = round(float(shape.line.width.pt), 2)
+        text_props: dict[str, Any] = {}
+        if shape.text_frame.text:
+            text_color, text_color_issue = _uniform_text_color(shape)
+            text_size, text_size_issue = _uniform_font_size(shape)
+            if text_color_issue == "text color is not a direct RGB value":
+                text_color_issue = None
+            if text_size_issue == "font size is inherited or unspecified":
+                text_size_issue = None
+            paragraphs = shape.text_frame.paragraphs
+            bold_values = {bool(run.font.bold) for paragraph in paragraphs for run in paragraph.runs if run.text}
+            alignments = {paragraph.alignment for paragraph in paragraphs}
+            if (text_color_issue or text_size_issue or len(bold_values) > 1 or len(alignments) > 1
+                    or _manual_text_style_unsupported(shape)
+                    or any(paragraph._p.pPr is not None and any(
+                        node.tag.rsplit("}", 1)[-1] in {"buChar", "buAutoNum"} for node in paragraph._p.pPr)
+                        for paragraph in paragraphs)):
+                return None
+            if text_color is not None:
+                text_props["color"] = text_color
+            if text_size is not None:
+                text_props["font_size"] = text_size
+            if bold_values == {True}:
+                text_props["bold"] = True
+            if alignments:
+                align = next(iter(alignments))
+                if align == PP_ALIGN.CENTER:
+                    text_props["align"] = "center"
+                elif align == PP_ALIGN.RIGHT:
+                    text_props["align"] = "right"
+                elif align not in (None, PP_ALIGN.LEFT):
+                    return None
+        return {**base, "type": "shape", "shape": shape_name, "fill": fill, "line_color": line,
+                **({"line_width": line_width} if line_width > 0 else {}),
+                **({"text": shape.text_frame.text} if shape.text_frame.text else {}), **text_props}
+    if shape.shape_type == MSO_SHAPE_TYPE.TEXT_BOX:
+        text = shape.text_frame.text
+        color, color_issue = _uniform_text_color(shape)
+        size, size_issue = _uniform_font_size(shape)
+        if color_issue == "text color is not a direct RGB value":
+            color_issue = None
+        if size_issue == "font size is inherited or unspecified":
+            size_issue = None
+        if color_issue or size_issue or _shape_effect_signature(shape) or _manual_text_style_unsupported(shape):
+            return None
+        fill, fill_issue = _fill_color(shape)
+        line, line_issue = _line_color(shape)
+        if shape.fill.type == MSO_FILL.BACKGROUND:
+            fill, fill_issue = None, None
+        if fill_issue or line_issue or fill not in (None, "none") or line not in (None, "none"):
+            return None
+        paragraphs = shape.text_frame.paragraphs
+        if any(paragraph._p.pPr is not None and any(
+                node.tag.rsplit("}", 1)[-1] in {"buChar", "buAutoNum"} for node in paragraph._p.pPr)
+               for paragraph in paragraphs):
+            return None
+        bold_values = {bool(run.font.bold) for paragraph in paragraphs for run in paragraph.runs if run.text}
+        if len(bold_values) > 1:
+            return None
+        if _manual_text_style_unsupported(shape):
+            return None
+        alignments = {paragraph.alignment for paragraph in paragraphs}
+        if len(alignments) > 1:
+            return None
+        record = {**base, "type": "text", "text": text}
+        if color is not None and not color_issue:
+            record["color"] = color
+        if size is not None and not size_issue:
+            record["font_size"] = size
+        if bold_values == {True}:
+            record["bold"] = True
+        if alignments:
+            align = next(iter(alignments))
+            if align == PP_ALIGN.CENTER:
+                record["align"] = "center"
+            elif align == PP_ALIGN.RIGHT:
+                record["align"] = "right"
+            elif align not in (None, PP_ALIGN.LEFT):
+                return None
+        return record
+    return None
+
+
+def _safe_deck_child(deck_dir: Path, relative_path: str | Path) -> Path:
+    """Resolve a deck-local path and reject symlinks/junctions that escape the deck."""
+    root = Path(deck_dir).resolve()
+    candidate = (root / relative_path).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"deck-local write path escapes deck directory: {relative_path}") from exc
+    return candidate
 
 
 def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
@@ -539,7 +717,7 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
 
     with tempfile.TemporaryDirectory(prefix="mdst-freeform-baseline-") as temp_name:
         baseline_path = Path(temp_name) / "baseline.pptx"
-        freeform_pptx.generate(baseline_path, qmd_path)
+        freeform_pptx.generate(baseline_path, qmd_path, apply_preserved=False)
         baseline_prs = Presentation(str(baseline_path))
         baseline_shapes = {
             (slide.name, shape.name): shape
@@ -547,29 +725,157 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
             for shape in slide.shapes
             if shape.name.startswith(ELEMENT_PREFIX)
         }
-        baseline_titles = {
-            slide.name: next((shape.text for shape in slide.shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3)), "")
+        baseline_body_shape_counts = {
+            slide.name: sum(1 for shape in slide.shapes if shape.name == "mdst-freeform-body")
             for slide in baseline_prs.slides
         }
+        baseline_title_shapes = {
+            slide.name: next((shape for shape in slide.shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3)), None)
+            for slide in baseline_prs.slides
+        }
+        baseline_titles = {slide_id: shape.text if shape is not None else "" for slide_id, shape in baseline_title_shapes.items()}
 
     prs = Presentation(str(pptx_path))
     pptx_slide_ids = [slide.name for slide in prs.slides]
     warnings: list[str] = []
+    preserved_elements: list[dict[str, Any]] = []
+    manifest_path = qmd_path.parent / "deck.preserved.yaml"
+    if manifest_path.exists():
+        try:
+            manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise ValueError(f"Preservation manifest is unreadable; manual PPTX retained: {exc}") from exc
+        if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+            raise ValueError("Preservation manifest has an unsupported schema; manual PPTX retained")
+    else:
+        manifest = {"schema_version": 1, "entries": [], "mappings": []}
+    manifest.setdefault("entries", [])
+    manifest.setdefault("mappings", [])
+    if not isinstance(manifest["entries"], list) or not isinstance(manifest["mappings"], list):
+        raise ValueError("Preservation manifest entries/mappings must be lists; manual PPTX retained")
+    preserved_added_ids = {(entry.get("slide_id"), entry.get("element_id")) for entry in manifest["entries"] if entry.get("kind") == "added"}
+    snapshot_hash = hashlib.sha256(pptx_path.read_bytes()).hexdigest()
+    snapshot_rel = f"preserved/source-{snapshot_hash[:16]}.pptx"
+    snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
+    title_text_updates: dict[str, str] = {}
+    duplicate_new_records: dict[str, dict[str, dict[str, Any]]] = {}
+    manifest_modified = False
+    manifest_slide_ids = {slide.name for slide in prs.slides}
+    duplicate_slide_ids_at_import = {slide_id for slide_id in manifest_slide_ids if pptx_slide_ids.count(slide_id) > 1}
+    retained_entries = []
+    for entry in manifest["entries"]:
+        if entry.get("kind") != "added" or entry.get("slide_id") in duplicate_slide_ids_at_import:
+            retained_entries.append(entry)
+            continue
+        slide = next((candidate for candidate in prs.slides if candidate.name == entry.get("slide_id")), None)
+        if slide is None:
+            retained_entries.append(entry)
+            continue
+        source_name = str(entry.get("shape_name", ""))
+        source_occurrence = int(entry.get("occurrence", 0))
+        source_matches = [candidate for candidate in slide.shapes if candidate.name == source_name]
+        canonical_name = f"{ELEMENT_PREFIX}{entry.get('element_id')}"
+        entry_mapping = next((mapping for mapping in manifest["mappings"]
+            if mapping.get("slide_id") == entry.get("slide_id")
+            and str(mapping.get("element_id")) == str(entry.get("element_id"))), None)
+        mapped_fingerprint = entry_mapping.get("fingerprint") if entry_mapping else None
+        fingerprint_matches = []
+        for candidate in source_matches:
+            payload = "|".join((candidate.name, str(candidate.left), str(candidate.top), str(candidate.width),
+                                str(candidate.height), getattr(candidate, "text", "")))
+            if hashlib.sha256(payload.encode("utf-8")).hexdigest() == mapped_fingerprint:
+                fingerprint_matches.append(candidate)
+        fingerprint_collision = len(fingerprint_matches) > 1
+        if fingerprint_collision and source_occurrence < len(source_matches):
+            matched_shape = source_matches[source_occurrence]
+        elif fingerprint_matches:
+            matched_shape = fingerprint_matches[0]
+        else:
+            matched_shape = (source_matches[source_occurrence] if source_occurrence < len(source_matches) else
+                next((candidate for candidate in slide.shapes if candidate.name == canonical_name), None))
+        if matched_shape is not None:
+            origin_uncertain = bool(entry.get("origin_uncertain", False))
+            if fingerprint_collision or (len(source_matches) > 1 and not fingerprint_matches):
+                origin_uncertain = True
+            if not snapshot_path.exists():
+                _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
+                shutil.copy2(pptx_path, snapshot_path)
+                manifest_modified = True
+            if entry.get("snapshot") != snapshot_rel:
+                entry["snapshot"] = snapshot_rel
+                manifest_modified = True
+            entry["shape_name"] = matched_shape.name
+            entry["occurrence"] = sum(1 for candidate in list(slide.shapes)[:list(slide.shapes).index(matched_shape)] if candidate.name == matched_shape.name)
+            entry["z_index"] = list(slide.shapes).index(matched_shape)
+            entry["text"] = getattr(matched_shape, "text", "")
+            entry["origin_uncertain"] = origin_uncertain
+            if entry_mapping is not None:
+                payload = "|".join((matched_shape.name, str(matched_shape.left), str(matched_shape.top),
+                                    str(matched_shape.width), str(matched_shape.height), getattr(matched_shape, "text", "")))
+                entry_mapping["source_shape_name"] = matched_shape.name
+                entry_mapping["occurrence"] = entry["occurrence"]
+                entry_mapping["fingerprint"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+                entry_mapping["origin_uncertain"] = origin_uncertain
+                manifest_modified = True
+            retained_entries.append(entry)
+            continue
+        manifest.setdefault("deleted_elements", []).append({"slide_id": entry.get("slide_id"), "element_id": entry.get("element_id")})
+        warnings.append(f"DELETED: slide {entry.get('slide_id')} preserved addition {entry.get('element_id')} was removed")
+        manifest_modified = True
+    manifest["entries"] = retained_entries
+    preserved_added_ids = {(entry.get("slide_id"), entry.get("element_id")) for entry in retained_entries if entry.get("kind") == "added"}
+    new_duplicated_elements: list[dict[str, str]] = []
+    slide_order_changed = pptx_slide_ids != qmd_slide_ids
+    unchanged_mapped_manual_ids: set[tuple[str, str]] = set()
     duplicate_slide_ids = {slide_id for slide_id in pptx_slide_ids if pptx_slide_ids.count(slide_id) > 1}
     for slide_id in sorted(duplicate_slide_ids):
         warnings.append(f"STRUCTURE: duplicate PPTX slide-id/name {slide_id!r}; all slides with this name and their elements were skipped as ambiguous")
     for slide in prs.slides:
         title = next((shape for shape in slide.shapes if shape.is_placeholder and int(shape.placeholder_format.type) in (1, 3)), None)
+        if title is None and not slide_order_changed:
+            title_entry = next((entry for entry in manifest["entries"]
+                if entry.get("slide_id") == slide.name and entry.get("element_id") == "__title__"), None)
+            if title_entry is not None:
+                manifest["entries"] = [entry for entry in manifest["entries"] if entry is not title_entry]
+                manifest.setdefault("deleted_elements", []).append({"slide_id": slide.name, "element_id": "__title__"})
+                manifest_modified = True
+                warnings.append(f"DELETED: slide {slide.name} preserved title was removed")
         expected_title = baseline_titles.get(slide.name)
         if title is not None and expected_title is not None and title.text != expected_title:
-            warnings.append(f"UNREPRESENTABLE: slide {slide.name}: title placeholder edit is outside slide-elements and was not imported")
+            if slide_order_changed:
+                warnings.append(f"UNREPRESENTABLE: slide {slide.name}: title placeholder edit skipped because slide order/identity changed")
+            else:
+                title_text_updates[slide.name] = title.text
+        if slide_order_changed:
+            continue
+        baseline_title = baseline_title_shapes.get(slide.name)
+        if title is not None and baseline_title is not None and _normalized_text_style_signatures(title) != _normalized_text_style_signatures(baseline_title):
+            reasons = ["title text styling"]
+            preserved_elements.append({"page": pptx_slide_ids.index(slide.name) + 1, "slide_id": slide.name,
+                "element_id": "__title__", "kind": "title", "reasons": reasons, "origin_uncertain": False})
+            if not snapshot_path.exists():
+                _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
+                shutil.copy2(pptx_path, snapshot_path)
+            title_name = title.name
+            manifest["entries"] = [entry for entry in manifest["entries"] if not (entry.get("slide_id") == slide.name and entry.get("element_id") == "__title__")]
+            title_shapes = list(slide.shapes)
+            title_position = title_shapes.index(title)
+            manifest["entries"].append({"slide_id": slide.name, "element_id": "__title__", "kind": "title", "reasons": reasons,
+                "z_index": list(slide.shapes).index(title), "shape_name": title_name,
+                "occurrence": sum(1 for candidate in title_shapes[:title_position] if candidate.name == title_name),
+                "snapshot": snapshot_rel, "text": title.text, "origin_uncertain": False})
+            warnings.append(f"PRESERVED: slide {slide.name} element __title__: title text styling")
     if len(prs.slides) != len(qmd_slides):
         warnings.append(f"STRUCTURE: slide count changed from {len(qmd_slides)} to {len(prs.slides)}; added or deleted slides remain outside QMD")
     if pptx_slide_ids != qmd_slide_ids:
         warnings.append("STRUCTURE: slide IDs are missing, added, or reordered; import is limited to slides whose IDs still match")
 
     by_slide_updates: dict[str, dict[str, dict[str, Any]]] = {}
+    shape_z_orders: dict[str, dict[str, int]] = {}
     matched: set[tuple[str, str]] = set()
+    duplicate_aliases: dict[tuple[str, str], str] = {}
     for index, slide in enumerate(prs.slides, 1):
         slide_id = slide.name
         if slide_id in duplicate_slide_ids:
@@ -580,33 +886,154 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
             continue
         actual: dict[str, Any] = {}
         duplicate_element_ids: set[str] = set()
+        duplicate_shapes: dict[str, list[Any]] = {}
+        unmanaged_shapes: list[Any] = []
+        body_named_shapes = [shape for shape in slide.shapes if shape.name == "mdst-freeform-body"]
+        body_is_expected = "body" in expected
+        ambiguous_body = body_is_expected and (
+            len(body_named_shapes) > 1
+            or baseline_body_shape_counts.get(slide_id, 0) > 1
+        )
+        if ambiguous_body:
+            baseline_body_count = baseline_body_shape_counts.get(slide_id, 0)
+            warnings.append(
+                f"AMBIGUOUS: slide {slide_id}: {len(body_named_shapes)} current and "
+                f"{baseline_body_count} baseline shapes are named "
+                "'mdst-freeform-body' while QMD contains element 'body'; the element was left unchanged"
+            )
         for shape in slide.shapes:
             if shape.name == "mdst-freeform-body":
+                if body_is_expected and not ambiguous_body and len(body_named_shapes) == 1:
+                    actual["body"] = shape
                 continue
             if shape.name.startswith(ELEMENT_PREFIX):
                 element_id = shape.name[len(ELEMENT_PREFIX):]
-                if element_id in duplicate_element_ids:
+                if element_id not in expected and (slide_id, element_id) in preserved_added_ids:
                     continue
                 if element_id in actual:
-                    warnings.append(f"STRUCTURE: slide {slide_id}: duplicate shape ID {element_id!r}; all shapes with this ID were skipped as ambiguous")
-                    actual.pop(element_id, None)
+                    warnings.append(f"STRUCTURE: slide {slide_id}: duplicate shape ID {element_id!r}; retaining the first z-order shape as the original")
+                    duplicate_shapes.setdefault(element_id, []).append(shape)
                     duplicate_element_ids.add(element_id)
+                    continue
+                if element_id in duplicate_element_ids:
+                    duplicate_shapes.setdefault(element_id, []).append(shape)
                     continue
                 actual[element_id] = shape
             elif shape.is_placeholder or shape.name in {"mdst-freeform-body", "body"}:
                 continue
             else:
-                warnings.append(f"STRUCTURE: slide {slide_id}: added shape {shape.name!r} remains outside QMD")
-        for element_id in expected.keys() - actual.keys():
-            if element_id in duplicate_element_ids:
+                unmanaged_shapes.append(shape)
+        # Duplicate copies retain their independent visuals and receive stable
+        # QMD IDs. Existing mappings are reused on a repeated import.
+        for origin_id, shapes in duplicate_shapes.items():
+            if origin_id not in expected or not shapes:
                 continue
-            warnings.append(f"STRUCTURE: slide {slide_id}: deleted element {element_id!r} remains in QMD")
+            for duplicate in shapes:
+                occurrence = sum(1 for candidate in list(slide.shapes)[:list(slide.shapes).index(duplicate)] if candidate.name == duplicate.name)
+                fingerprint_payload = "|".join((duplicate.name, str(duplicate.left), str(duplicate.top),
+                    str(duplicate.width), str(duplicate.height), getattr(duplicate, "text", "")))
+                fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()
+                mapping_candidates = [mapping for mapping in manifest["mappings"]
+                    if mapping.get("slide_id") == slide_id and mapping.get("source_shape_name") == duplicate.name
+                    and mapping.get("element_id") not in actual]
+                existing_mapping = next((mapping for mapping in mapping_candidates
+                    if mapping.get("fingerprint") == fingerprint), None)
+                if existing_mapping is None:
+                    existing_mapping = next((mapping for mapping in mapping_candidates
+                        if mapping.get("occurrence", occurrence) == occurrence), None)
+                if existing_mapping:
+                    copy_id = str(existing_mapping["element_id"])
+                    existing_mapping["fingerprint"] = fingerprint
+                    origin_uncertain = bool(existing_mapping.get("origin_uncertain", False))
+                else:
+                    base = f"{origin_id}-copy"
+                    copy_id = base
+                    suffix = 2
+                    while copy_id in expected or copy_id in actual:
+                        copy_id = f"{base}{suffix}"
+                        suffix += 1
+                    manifest["mappings"].append({"slide_id": slide_id, "source_shape_name": duplicate.name,
+                        "element_id": copy_id, "fingerprint": fingerprint, "occurrence": occurrence,
+                        "origin_uncertain": True})
+                    origin_uncertain = True
+                    manifest_modified = True
+                new_duplicated_elements.append({"slide_id": slide_id, "source_element_id": origin_id,
+                    "element_id": copy_id, "origin_uncertain": origin_uncertain})
+                expected[copy_id] = deepcopy(expected[origin_id])
+                expected[copy_id]["id"] = copy_id
+                actual[copy_id] = duplicate
+                duplicate_aliases[(slide_id, copy_id)] = origin_id
+                duplicate_new_records.setdefault(slide_id, {})[copy_id] = deepcopy(expected[copy_id])
+                warnings.append(f"DUPLICATED: slide {slide_id} element {origin_id} -> {copy_id}")
+        used_manual_ids = {str(element_id) for element_id in expected} | {str(element_id) for element_id in actual}
+        used_manual_ids.update(str(entry.get("element_id")) for entry in manifest["entries"] if entry.get("slide_id") == slide_id)
+        used_manual_ids.update(str(mapping.get("element_id")) for mapping in manifest["mappings"] if mapping.get("slide_id") == slide_id)
+        for shape in unmanaged_shapes:
+            occurrence = sum(1 for candidate in list(slide.shapes)[:list(slide.shapes).index(shape)] if candidate.name == shape.name)
+            fingerprint_payload = "|".join((shape.name, str(shape.left), str(shape.top), str(shape.width), str(shape.height), getattr(shape, "text", "")))
+            fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()
+            same_fingerprint_count = sum(1 for candidate in slide.shapes if candidate.name == shape.name
+                and hashlib.sha256("|".join((candidate.name, str(candidate.left), str(candidate.top), str(candidate.width),
+                    str(candidate.height), getattr(candidate, "text", ""))).encode("utf-8")).hexdigest() == fingerprint)
+            origin_uncertain = same_fingerprint_count > 1
+            mapping = next((item for item in manifest["mappings"] if item.get("slide_id") == slide_id
+                and item.get("source_shape_name") == shape.name and item.get("occurrence", occurrence) == occurrence), None)
+            if mapping and (mapping.get("element_id") in expected
+                            or (slide_id, str(mapping.get("element_id"))) in preserved_added_ids):
+                manual_id = mapping["element_id"]
+                used_manual_ids.add(str(manual_id))
+                if mapping.get("fingerprint") == fingerprint:
+                    unchanged_mapped_manual_ids.add((slide_id, str(manual_id)))
+                mapping["fingerprint"] = fingerprint
+                mapping["origin_uncertain"] = origin_uncertain
+                actual[manual_id] = shape
+                continue
+            number = 1
+            while f"manual-{number}" in used_manual_ids:
+                number += 1
+            manual_id = f"manual-{number}"
+            used_manual_ids.add(manual_id)
+            manifest["mappings"].append({"slide_id": slide_id, "source_shape_name": shape.name,
+                "element_id": manual_id, "fingerprint": fingerprint, "occurrence": occurrence,
+                "origin_uncertain": origin_uncertain})
+            manifest_modified = True
+            record = _manual_element_record(shape, manual_id, qmd_path.parent)
+            if record is None:
+                if not snapshot_path.exists():
+                    _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                    snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
+                    shutil.copy2(pptx_path, snapshot_path)
+                manifest["entries"].append({"slide_id": slide_id, "element_id": manual_id, "kind": "added",
+                    "reasons": ["addition cannot be represented in QMD"], "z_index": list(slide.shapes).index(shape),
+                    "shape_name": shape.name, "occurrence": occurrence, "snapshot": snapshot_rel,
+                    "text": getattr(shape, "text", ""), "origin_uncertain": origin_uncertain})
+                preserved_elements.append({"page": index, "slide_id": slide_id, "element_id": manual_id,
+                    "kind": "added", "reasons": ["addition cannot be represented in QMD"], "origin_uncertain": origin_uncertain})
+                warnings.append(f"PRESERVED: slide {slide_id} element {manual_id}: addition cannot be represented in QMD")
+            else:
+                duplicate_new_records.setdefault(slide_id, {})[manual_id] = record
+                expected[manual_id] = record
+                actual[manual_id] = shape
+                warnings.append(f"STRUCTURE / ADDED: slide {slide_id} element {manual_id} imported")
+        shape_z_orders[slide_id] = {element_id: list(slide.shapes).index(shape) for element_id, shape in actual.items()}
+        for element_id in expected.keys() - actual.keys():
+            if element_id in duplicate_element_ids or (element_id == "body" and ambiguous_body):
+                continue
+            by_slide_updates.setdefault(slide_id, {}).setdefault("__delete__", {})[element_id] = True
         for element_id in actual.keys() - expected.keys():
             warnings.append(f"STRUCTURE: slide {slide_id}: added element {element_id!r} remains outside QMD")
         for element_id in expected.keys() & actual.keys():
+            if element_id == "body" and ambiguous_body:
+                continue
+            if (slide_id, element_id) in unchanged_mapped_manual_ids:
+                matched.add((slide_id, element_id))
+                continue
             item = expected[element_id]
             shape = actual[element_id]
-            baseline = baseline_shapes.get((slide_id, f"{ELEMENT_PREFIX}{element_id}"))
+            if element_id in duplicate_new_records.get(slide_id, {}) and element_id.startswith("manual-"):
+                continue
+            baseline_id = duplicate_aliases.get((slide_id, element_id), element_id)
+            baseline = baseline_shapes.get((slide_id, f"{ELEMENT_PREFIX}{baseline_id}"))
             matched.add((slide_id, element_id))
             if baseline is None:
                 warnings.append(f"UNREPRESENTABLE: slide {slide_id} element {element_id}: no generated baseline shape; element was not imported")
@@ -625,7 +1052,25 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
                 "w": round(baseline.width / EMU_PER_CM, 3),
                 "h": round(baseline.height / EMU_PER_CM, 3),
             }
-            if item.get("type") in {"line", "arrow"}:
+            if item.get("type") == "arrow" and item.get("arrow_style", "block") == "block":
+                def block_arrow_values(candidate):
+                    center_x = (candidate.left + candidate.width / 2) / EMU_PER_CM
+                    center_y = (candidate.top + candidate.height / 2) / EMU_PER_CM
+                    length = candidate.width / EMU_PER_CM
+                    thickness = candidate.height / EMU_PER_CM
+                    angle = math.radians(float(candidate.rotation or 0))
+                    dx, dy = length * math.cos(angle), length * math.sin(angle)
+                    return {"x1": round(center_x - dx / 2, 3), "y1": round(center_y - dy / 2, 3),
+                            "x2": round(center_x + dx / 2, 3), "y2": round(center_y + dy / 2, 3),
+                            "x": round(center_x - dx / 2, 3), "y": round(center_y - dy / 2, 3),
+                            "w": round(dx, 3), "h": round(dy, 3), "thickness_cm": round(thickness, 3)}
+                actual_arrow = block_arrow_values(shape)
+                baseline_arrow = block_arrow_values(baseline)
+                endpoint_form = any(key in item for key in ("x1", "y1", "x2", "y2"))
+                keys = ("x1", "y1", "x2", "y2", "thickness_cm") if endpoint_form else ("x", "y", "w", "h", "thickness_cm")
+                values = {key: actual_arrow[key] for key in keys}
+                baseline_values = {key: baseline_arrow[key] for key in keys}
+            if item.get("type") in {"line", "arrow"} and not (item.get("type") == "arrow" and item.get("arrow_style", "block") == "block"):
                 xfrm = shape._element.spPr.xfrm if shape._element.spPr is not None else None
                 flip_h = xfrm is not None and xfrm.get("flipH") == "1"
                 flip_v = xfrm is not None and xfrm.get("flipV") == "1"
@@ -703,29 +1148,118 @@ def import_edits(pptx_path: Path, qmd_path: Path) -> dict[str, Any]:
                         element_issues.append(line_issue)
                 elif line_color != baseline_line and line_color != item.get("color"):
                     changes["color"] = line_color
-            elif kind == "image" and _image_content_changed(shape, baseline):
-                element_issues.append("image contents or crop")
+            elif kind == "image":
+                if _image_content_changed(shape, baseline):
+                    element_issues.append("image contents or crop")
+                if _image_effect_signature(shape) != _image_effect_signature(baseline):
+                    element_issues.append("image effects")
 
+            # Supported properties are imported even when another property needs
+            # whole-shape preservation in the next generated deck.
+            if kind := item.get("type"):
+                if kind == "shape" and shape.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE:
+                    shape_name = str(shape.auto_shape_type).lower()
+                    supported = {"rounded_rectangle": "round_rect", "rectangle": "rectangle", "oval": "ellipse"}
+                    mapped = next((value for key, value in supported.items() if key in shape_name), None)
+                    if mapped:
+                        changes["shape"] = mapped
+                    else:
+                        element_issues.append("unsupported shape kind")
+                if kind in {"shape", "line", "arrow"}:
+                    try:
+                        width = round(float(shape.line.width.pt), 2)
+                        baseline_width = round(float(baseline.line.width.pt), 2)
+                        if width != baseline_width:
+                            changes["line_width"] = width
+                    except (AttributeError, TypeError, ValueError):
+                        pass
             if element_issues:
-                fields = ", ".join(dict.fromkeys(element_issues))
-                warnings.append(f"UNREPRESENTABLE: slide {slide_id} element {element_id}: {fields}; element was not imported")
-                continue
+                reasons = list(dict.fromkeys(element_issues))
+                if "text" in changes:
+                    reasons.append("text change remains in preserved manual design until unlock")
+                origin_uncertain = (slide_id, element_id) in duplicate_aliases
+                # A preserved shape is the authoritative source for all of its
+                # text as well; keep the QMD text baseline until explicit unlock.
+                changes.pop("text", None)
+                preserved_elements.append({"page": index, "slide_id": slide_id, "element_id": element_id,
+                                           "kind": "element", "reasons": reasons, "origin_uncertain": origin_uncertain})
+                warnings.append(f"UNREPRESENTABLE / PRESERVED: slide {slide_id} element {element_id}: {', '.join(reasons)}")
+                if not snapshot_path.exists():
+                    _safe_deck_child(qmd_path.parent, "preserved").mkdir(parents=True, exist_ok=True)
+                    snapshot_path = _safe_deck_child(qmd_path.parent, snapshot_rel)
+                    shutil.copy2(pptx_path, snapshot_path)
+                manifest["entries"] = [entry for entry in manifest["entries"]
+                                       if not (entry.get("slide_id") == slide_id and entry.get("element_id") == element_id)]
+                current_shapes = list(slide.shapes)
+                shape_position = current_shapes.index(shape)
+                occurrence = sum(1 for candidate in current_shapes[:shape_position] if candidate.name == shape.name)
+                manifest["entries"].append({"slide_id": slide_id, "element_id": element_id, "kind": "element",
+                    "reasons": reasons, "z_index": list(slide.shapes).index(shape), "shape_name": shape.name,
+                    "occurrence": occurrence, "snapshot": snapshot_rel,
+                    "text": getattr(shape, "text", ""), "origin_uncertain": origin_uncertain})
+                changes["locked"] = True
             if changes:
                 by_slide_updates.setdefault(slide_id, {})[element_id] = changes
+                if element_id in duplicate_new_records.get(slide_id, {}):
+                    duplicate_new_records[slide_id][element_id].update(changes)
 
     new_body = body
     for slide_id, start, end, block in reversed(ranges):
         changes = by_slide_updates.get(slide_id or "", {})
-        if changes:
-            new_body = new_body[:start] + _patch_block(block, changes) + new_body[end:]
+        additions = duplicate_new_records.get(slide_id or "", {})
+        if changes or additions:
+            filtered = {key: value for key, value in changes.items() if key != "__delete__"}
+            updated_block = _patch_block(block, filtered) if filtered else block
+            if additions:
+                records = _records(updated_block)
+                known = {record.get("id") for record in records}
+                records.extend(record for copy_id, record in additions.items() if copy_id not in known)
+                updated_block = "\n" + yaml.safe_dump(records, sort_keys=False, allow_unicode=True).rstrip() + "\n"
+            deletions = changes.get("__delete__", {}) if not slide_order_changed else {}
+            if deletions:
+                records = _records(updated_block)
+                kept = [item for item in records if item.get("id") not in deletions]
+                if len(kept) != len(records):
+                    updated_block = "\n" + yaml.safe_dump(kept, sort_keys=False, allow_unicode=True).rstrip() + "\n"
+                    manifest.setdefault("deleted_elements", []).extend({"slide_id": slide_id, "element_id": key} for key in deletions)
+                    manifest["entries"] = [
+                        entry for entry in manifest.get("entries", [])
+                        if not (entry.get("slide_id") == slide_id and entry.get("element_id") in deletions)
+                    ]
+            if shape_z_orders.get(slide_id):
+                records = _records(updated_block)
+                indexed = list(enumerate(records))
+                indexed.sort(key=lambda pair: (shape_z_orders[slide_id].get(str(pair[1].get("id")), 10**9 + pair[0]), pair[0]))
+                updated_block = "\n" + yaml.safe_dump([item for _, item in indexed], sort_keys=False, allow_unicode=True).rstrip() + "\n"
+            new_body = new_body[:start] + updated_block + new_body[end:]
+    for slide_id, new_title in title_text_updates.items():
+        new_body = _replace_heading_title(new_body, slide_level, slide_id, new_title)
     if new_body != body:
         front_match = re.match(r"\A\ufeff?---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.DOTALL)
         prefix = text[:front_match.end()] if front_match else ""
         result = prefix + new_body
         bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
         qmd_path.write_bytes(bom + result.encode("utf-8"))
+    if preserved_elements or manifest_modified or manifest.get("deleted_elements"):
+        manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    reported_preserved = {(item.get("slide_id"), item.get("element_id")) for item in preserved_elements}
+    for entry in manifest.get("entries", []):
+        key = (entry.get("slide_id"), entry.get("element_id"))
+        if key in reported_preserved:
+            continue
+        preserved_elements.append({
+            "page": pptx_slide_ids.index(entry["slide_id"]) + 1 if entry.get("slide_id") in pptx_slide_ids else None,
+            "slide_id": entry.get("slide_id"), "element_id": entry.get("element_id"),
+            "kind": entry.get("kind"), "reasons": entry.get("reasons", []),
+            "origin_uncertain": bool(entry.get("origin_uncertain", False)),
+        })
     return {
         "updated_elements": sum(len(elements) for elements in by_slide_updates.values()),
         "warnings": warnings,
         "matched_elements": len(matched),
+        "updated_element_ids": [f"{sid}:{eid}" for sid, values in by_slide_updates.items() for eid in values if eid != "__delete__"],
+        "deleted_elements": manifest.get("deleted_elements", []),
+        "added_elements": [f"{slide_id}:{copy_id}" for slide_id, values in duplicate_new_records.items() for copy_id in values],
+        "duplicated_elements": new_duplicated_elements,
+        "preserved_elements": preserved_elements,
     }

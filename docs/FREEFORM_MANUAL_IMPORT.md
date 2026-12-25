@@ -1,20 +1,25 @@
 # Freeform PowerPoint edits back to QMD
 
-This import path is for MCP decks rendered with `generation_mode="freeform"` (`md-slide-tool-format: freeform-v1`). It reads the deck's paired saved PPTX and updates only matching records inside `slide-elements` fences.
+This import path is for MCP decks rendered with `generation_mode="freeform"` (`md-slide-tool-format: freeform-v1`). The saved slide is the design source. Supported fields are imported into QMD; unsupported details are retained with the full PowerPoint shape so later builds keep the manual design.
 
 ## Use
 
-1. Render or update a deck with `generation_mode="freeform"`. Heading IDs are carried forward when an update retains the same slide heading.
-2. Open the paired PPTX in PowerPoint, edit it, and save it.
-3. Call the MCP tool `deck_import_freeform_edits` with the deck's `deck_id`.
-4. Call `deck_get_qmd` to review the imported QMD and warnings. Call `deck_preview` to export PNGs from the saved PPTX.
+1. Render or update a freeform deck.
+2. Edit and save its paired PPTX in PowerPoint.
+3. Call `deck_import_freeform_edits` with the deck's `deck_id`.
+4. Review `updated_element_ids`, `deleted_elements`, `added_elements`, `duplicated_elements`, `preserved_elements`, and warnings in the result. `deck_get_qmd` and render/update/preview summaries also expose the preservation list.
+5. Revise the QMD and call `deck_update`. Preserved manual shapes and title styles are reapplied after normal rendering.
 
-The first freeform render adds a UUID `slide-id` to each slide heading that does not already have one. Later renders retain it. Elements are matched by `(slide-id, element id)`; PowerPoint shape names use `mdst-freeform-<element id>`.
+The importer applies fields independently: position and size, text, single colors, one font size, supported rectangle/round-rectangle/ellipse kinds, line width, and reversible block-arrow geometry. Image position and size are supported. Content or crop changes, partial text styling, rotation, effects, gradients, mixed values, unsupported shapes, and other unsupported fields cause the complete shape to be preserved while supported fields still reach QMD.
 
-Position and size, text, direct RGB colors, and one uniform font size can be imported. A property that cannot be represented is left unchanged and reported as `UNREPRESENTABLE`. Added/deleted shapes and slides, missing IDs, and slide reordering are reported as `STRUCTURE`; those changes do not delete QMD records. Image geometry can be imported, while image content and crop are not imported.
+## Preserved designs
 
-Line and arrow geometry uses `x1`, `y1`, `x2`, and `y2` in centimeters. An arrow's head is at the second endpoint. PowerPoint may save an image's aspect-ratio lock preference separately; that preference does not affect imported image geometry.
+`deck.preserved.yaml` is the deck-local manifest. It references a full saved-PPTX snapshot under `preserved/`. QMD records may show `locked: true`; this marker is informational, and the manifest is the source of truth. AI-authored updates do not alter or remove a locked design. The preservation list identifies the slide, element, reasons, and whether duplicate origin was uncertain. A preserved shape's text also remains manual until its preservation entry is explicitly unlocked.
 
-Only the values in a matched `slide-elements` element are rewritten. If one matched element has an unsupported edit, that entire element is skipped. Front matter, Markdown prose, notes, and other QMD content remain byte-for-byte unchanged.
+To remove selected preservation entries, call `deck_update` with `unlock_preserved=["<slide_id>:<element_id>"]`. Normal updates never unlock entries. A PPTX changed since the last recorded render/import/image fill is rejected by `deck_update`; import it first, or pass `discard_manual_edits=true` to explicitly overwrite those edits.
 
-This adds one MCP tool: `deck_import_freeform_edits(deck_id)`. It imports the paired saved PPTX; review its warnings, then call `deck_get_qmd(deck_id)` to inspect the QMD.
+Duplicate managed shapes receive deterministic new IDs and are imported without increasing the copy count on a repeated import. Reliably deleted shapes are removed from QMD and listed as deleted. Supported new shapes/textboxes/no-crop images become QMD elements; unrepresentable additions are retained in the manifest and snapshot.
+
+## Limits
+
+This tool does not import slide additions, deletions, or reorder; partial-color run styling as a general QMD feature; or separated/legacy manual edits. Calling it for a separated or legacy deck reports that those edits cannot be preserved. It does not add a confirmation dialog for each unsupported field.

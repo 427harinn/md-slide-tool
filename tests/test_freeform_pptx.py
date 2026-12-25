@@ -134,6 +134,63 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn(f'<a:buFont typeface="{body_style["bullet_font"]}"', body.text_frame.paragraphs[0]._p.xml)
         self.assertTrue(any(rel.reltype.endswith("/slideLayout") for rel in slide.part.rels.values()))
 
+    def test_orphan_preservation_entry_warns_and_remains_in_manifest(self):
+        self._write('## Slide {slide-id="slide-current"}\n')
+        manifest = self.root / "deck.preserved.yaml"
+        manifest.write_text(
+            "schema_version: 1\nentries:\n  - slide_id: slide-missing\n    element_id: manual-1\n"
+            "    kind: added\n    reasons: [unsupported]\n    z_index: 0\n    shape_name: Shape 1\n"
+            "    occurrence: 0\n    snapshot: preserved/source-deadbeef.pptx\n    text: ''\n    origin_uncertain: false\n"
+            "mappings: []\n",
+            encoding="utf-8",
+        )
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        self.assertTrue(any("orphan slide slide-missing" in warning for warning in warnings))
+        self.assertIn("element_id: manual-1", manifest.read_text(encoding="utf-8"))
+
+    def test_missing_and_corrupt_preserved_snapshot_fail_without_replacing_existing_output(self):
+        self._write('## Slide {slide-id="slide-current"}\n')
+        freeform_pptx.generate(self.output, self.qmd)
+        old_bytes = self.output.read_bytes()
+        manifest = self.root / "deck.preserved.yaml"
+        manifest.write_text(
+            "schema_version: 1\nentries:\n  - slide_id: slide-current\n    element_id: item\n"
+            "    kind: element\n    reasons: [effect]\n    z_index: 0\n    shape_name: Missing shape\n"
+            "    occurrence: 0\n    snapshot: preserved/missing.pptx\n    text: ''\n    origin_uncertain: false\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(freeform_pptx.FreeformError, "snapshot is missing"):
+            freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(self.output.read_bytes(), old_bytes)
+
+        snapshot = self.root / "preserved" / "broken.pptx"
+        snapshot.parent.mkdir(exist_ok=True)
+        snapshot.write_bytes(b"not a pptx")
+        manifest.write_text(manifest.read_text(encoding="utf-8").replace("preserved/missing.pptx", "preserved/broken.pptx"), encoding="utf-8")
+        with self.assertRaises(freeform_pptx.FreeformError):
+            freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(self.output.read_bytes(), old_bytes)
+
+    def test_atomic_replace_failure_leaves_previous_output_intact(self):
+        self._write("## First\n")
+        freeform_pptx.generate(self.output, self.qmd)
+        old_bytes = self.output.read_bytes()
+        self._write("## Changed\n")
+        with patch.object(freeform_pptx.os, "replace", side_effect=OSError("synthetic replace failure")):
+            with self.assertRaisesRegex(OSError, "synthetic replace failure"):
+                freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(self.output.read_bytes(), old_bytes)
+        self.assertFalse(list(self.root.glob(f".{self.output.name}.*.tmp")))
+
+    def test_invalid_preservation_manifest_fails_without_replacing_output(self):
+        self._write("## Slide\n")
+        freeform_pptx.generate(self.output, self.qmd)
+        old_bytes = self.output.read_bytes()
+        (self.root / "deck.preserved.yaml").write_text("schema_version: [broken\n", encoding="utf-8")
+        with self.assertRaises(freeform_pptx.FreeformError):
+            freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(self.output.read_bytes(), old_bytes)
+
     def test_slide_composition_examples_generate_with_freeform_contract(self):
         from PIL import Image
 
