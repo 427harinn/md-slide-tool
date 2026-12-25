@@ -1078,6 +1078,27 @@ def _rollback_unlock_update(snapshot: dict[Path, bytes | None], image_dir: Path,
                             original_image_paths: set[Path], image_dir_existed: bool) -> list[str]:
     """Restore files written by an unlock update, including its complete image directory."""
     errors: list[str] = []
+    # A first M3 render can create assets and its checkpoint/baseline together.
+    # Discover the rendered document id before restoring assets so files created
+    # for a new id are removed too; setdefault keeps prior snapshots for old ids.
+    for assets_path, original in list(snapshot.items()):
+        if not assets_path.name.endswith(".assets.json") or not assets_path.is_file():
+            continue
+        try:
+            assets = json.loads(assets_path.read_text(encoding="utf-8"))
+            document_id = assets.get("documentId") if isinstance(assets, dict) else None
+            scripts_path = str(ROOT / "scripts")
+            if scripts_path not in sys.path:
+                sys.path.insert(0, scripts_path)
+            from m3_core import valid_document_id
+
+            if valid_document_id(document_id):
+                from m3_checkpoint import baseline_path, checkpoint_path
+
+                snapshot.setdefault(checkpoint_path(assets_path.parent, document_id), None)
+                snapshot.setdefault(baseline_path(assets_path.parent, document_id), None)
+        except (OSError, ValueError, TypeError):
+            errors.append(f"could not resolve new M3 management files from {assets_path}")
     try:
         if image_dir.is_dir() and not image_dir.is_symlink():
             for path in image_dir.iterdir():
@@ -1987,8 +2008,26 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         update_snapshot = {}
         design_path = deck_dir / "deck.design.yaml"
         image_dir = deck_dir / "images"
-        for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path, design_path):
+        assets_path = qmd.with_suffix(".assets.json")
+        for path in (qmd, deck_dir / "deck.json", deck_dir / "deck.preserved.yaml", pptx_path, design_path, assets_path):
             update_snapshot[path] = path.read_bytes() if path.is_file() else None
+        if assets_path.is_file():
+            try:
+                assets = json.loads(assets_path.read_text(encoding="utf-8"))
+                document_id = assets.get("documentId") if isinstance(assets, dict) else None
+                scripts_path = str(ROOT / "scripts")
+                if scripts_path not in sys.path:
+                    sys.path.insert(0, scripts_path)
+                from m3_core import valid_document_id
+
+                if valid_document_id(document_id):
+                    from m3_checkpoint import baseline_path, checkpoint_path
+
+                    for path in (checkpoint_path(deck_dir, document_id), baseline_path(deck_dir, document_id)):
+                        update_snapshot[path] = path.read_bytes() if path.is_file() else None
+            except (OSError, ValueError, TypeError):
+                # Non-M3 or malformed assets have no associated M3 checkpoint files.
+                pass
         image_dir_existed = image_dir.is_dir() and not image_dir.is_symlink()
         original_image_paths = set(image_dir.iterdir()) if image_dir_existed else set()
         for path in original_image_paths:
