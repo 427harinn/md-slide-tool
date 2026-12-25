@@ -5,6 +5,7 @@ import importlib.util
 import hashlib
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -301,6 +302,64 @@ class TemplateSelectionTests(unittest.TestCase):
                 self.assertEqual(warnings, [])
                 self.assertEqual(server._design_check(qmd, "freeform", 1)["state"], "passed")
 
+    def test_builtin_templates_m7_postprocess_apply_selected_layout(self):
+        from scripts.freeform_pptx import _remove_existing_slides
+        from scripts.m7_generate import generate
+
+        for template_id in ("company_blue", "waves_blue", "garden_green"):
+            with self.subTest(template_id=template_id):
+                case = self.root / f"m7-{template_id}"
+                case.mkdir()
+                template = ROOT / "mcp" / "templates" / template_id / "template.pptx"
+                shutil.copy2(template, case / "template.pptx")
+                add_second_master_reference(case / "template.pptx")
+                presentation = Presentation(str(case / "template.pptx"))
+                source_master = presentation.slide_masters[0]
+                master = presentation.slide_masters[1]
+                cover_index = next(
+                    i for i, layout in enumerate(master.slide_layouts)
+                    if {int(shape.placeholder_format.type) for shape in layout.placeholders}
+                    .issuperset({3, 4})
+                )
+                body_index = next(
+                    i for i, layout in enumerate(master.slide_layouts)
+                    if i != cover_index and {int(shape.placeholder_format.type)
+                                             for shape in layout.placeholders}.intersection({2, 7})
+                )
+                _remove_existing_slides(presentation)
+                cover = presentation.slides.add_slide(source_master.slide_layouts[cover_index])
+                body = presentation.slides.add_slide(source_master.slide_layouts[body_index])
+                for shape in cover.placeholders:
+                    if int(shape.placeholder_format.type) in (1, 3):
+                        shape.text = "Synthetic Cover"
+                    elif int(shape.placeholder_format.type) == 4:
+                        shape.text = "Synthetic Subtitle"
+                for shape in body.placeholders:
+                    if int(shape.placeholder_format.type) in (1, 3):
+                        shape.text = "Body"
+                pptx = case / "deck.pptx"
+                presentation.save(str(pptx))
+                (case / "deck.json").write_text(json.dumps({
+                    "template_selection": {"master_index": 1, "layout_index": body_index,
+                                           "cover_layout_index": cover_index},
+                }), encoding="utf-8")
+                qmd = case / "deck.qmd"
+                qmd.write_text(
+                    "---\ntitle: Synthetic Cover\n---\n\n"
+                    "## Body\n\nBody\n",
+                    encoding="utf-8",
+                )
+                style = ROOT / "mcp" / "templates" / template_id / "style.css"
+                warnings = generate(pptx, qmd, style)
+                rendered = Presentation(str(pptx))
+                self.assertEqual(warnings, [])
+                self.assertEqual(len(rendered.slides), 2)
+                self.assertIs(rendered.slides[0].slide_layout.part,
+                              rendered.slide_masters[1].slide_layouts[cover_index].part)
+                self.assertIs(rendered.slides[1].slide_layout.part,
+                              rendered.slide_masters[1].slide_layouts[body_index].part)
+                self.assertEqual(server._design_check(qmd, "legacy", 2)["state"], "accepted_simple")
+
     def test_legacy_and_separated_postprocess_apply_selected_layout(self):
         template = self._composite_template()
         source = Presentation(str(template))
@@ -394,6 +453,175 @@ class TemplateSelectionTests(unittest.TestCase):
                     else:
                         self.assertEqual(len(warnings), 1)
                         self.assertIn("表紙", warnings[0])
+
+    def test_legacy_and_separated_quarto_to_m7_end_to_end(self):
+        quarto = shutil.which("quarto")
+        real_quarto = quarto is not None
+
+        root = self.root / "quarto-m7"
+        root.mkdir()
+        qmd_text = (
+            "---\ntitle: Synthetic Cover\nsubtitle: Synthetic Subtitle\n"
+            "format:\n  pptx:\n    reference-doc: template.pptx\n---\n\n"
+            "## Body One\n\nBody marker one.\n\n"
+            '::: {.slot name="body-slot-one" x="2" y="4" w="8" h="3"}\n'
+            "BODY_SLOT_ONE\n:::\n\n"
+            "## Body Two\n\nBody marker two.\n\n"
+            '::: {.slot name="body-slot-two" x="12" y="4" w="8" h="3"}\n'
+            "BODY_SLOT_TWO\n:::\n"
+        )
+        from scripts.m7_generate import generate
+
+        for mode, has_explicit_cover in (("legacy", True), ("separated", False)):
+            with self.subTest(mode=mode, has_explicit_cover=has_explicit_cover):
+                case = root / mode
+                case.mkdir()
+                shutil.copy2(ROOT / "mcp" / "templates" / "company_blue" / "template.pptx",
+                             case / "template.pptx")
+                case_qmd = case / "deck.qmd"
+                qmd_text_for_mode = qmd_text
+                if mode == "separated":
+                    qmd_text_for_mode = qmd_text_for_mode.replace(
+                        "---\ntitle:", "---\nmd-slide-tool-format: separated-v1\ntitle:", 1
+                    ).replace("## Body One\n", '## Body One {slide-id="body-one"}\n', 1)
+                    qmd_text_for_mode = qmd_text_for_mode.replace(
+                        "## Body Two\n", '## Body Two {slide-id="body-two"}\n', 1)
+                if not has_explicit_cover:
+                    qmd_text_for_mode += "\n::: {.grid}\n- Pattern | Body\n- Second | Card\n:::\n"
+                case_qmd.write_text(qmd_text_for_mode, encoding="utf-8")
+                self.assertEqual(server._qmd_generation_mode(case_qmd), mode)
+                quarto_pptx = case / "quarto.pptx"
+                if real_quarto:
+                    completed = subprocess.run(
+                        [quarto, "render", str(case_qmd), "--to", "pptx", "--output", "quarto.pptx"],
+                        cwd=case, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                else:
+                    # Reduced postprocess check: synthesize the Quarto-shaped
+                    # source deck while keeping the same M7 inputs and output
+                    # assertions below. The actual Quarto CLI remains unverified.
+                    source = Presentation(str(case / "template.pptx"))
+                    from scripts.freeform_pptx import _remove_existing_slides
+                    _remove_existing_slides(source)
+                    source_master = source.slide_masters[0]
+                    source_layouts = list(source_master.slide_layouts)
+                    source_cover_index = next(
+                        i for i, layout in enumerate(source_layouts)
+                        if {int(shape.placeholder_format.type) for shape in layout.placeholders}
+                        .issuperset({3, 4})
+                    )
+                    source_body_index = next(
+                        i for i, layout in enumerate(source_layouts)
+                        if i != source_cover_index and
+                        {int(shape.placeholder_format.type) for shape in layout.placeholders}
+                        .intersection({2, 7})
+                    )
+                    for slide_index, layout_index in enumerate(
+                            (source_cover_index, source_body_index, source_body_index)):
+                        slide = source.slides.add_slide(source_layouts[layout_index])
+                        for placeholder in slide.placeholders:
+                            placeholder_type = int(placeholder.placeholder_format.type)
+                            if slide_index == 0:
+                                if placeholder_type in (1, 3):
+                                    placeholder.text = "Synthetic Cover"
+                                elif placeholder_type == 4:
+                                    placeholder.text = "Synthetic Subtitle"
+                            elif placeholder_type in (1, 3):
+                                placeholder.text = f"Body {'One' if slide_index == 1 else 'Two'}"
+                            elif placeholder_type in (2, 7):
+                                placeholder.text = f"Body marker {'one' if slide_index == 1 else 'two'}."
+                    source.save(str(quarto_pptx))
+                self.assertTrue(quarto_pptx.is_file())
+
+                # Add a separate synthetic destination master after Quarto
+                # emits its source deck, so Quarto retains a valid package.
+                template = case / "selected-template.pptx"
+                shutil.copy2(quarto_pptx, template)
+                add_second_master_reference(template)
+                source = Presentation(str(template))
+                selected_master = source.slide_masters[1]
+                cover_index = next(i for i, layout in enumerate(selected_master.slide_layouts)
+                                   if {int(shape.placeholder_format.type) for shape in layout.placeholders}
+                                   .issuperset({3, 4}))
+                body_index = next(i for i, layout in enumerate(selected_master.slide_layouts)
+                                  if i != cover_index and {int(shape.placeholder_format.type)
+                                                          for shape in layout.placeholders}.intersection({2, 7}))
+
+                # Destination indices and positions differ from Quarto's source layouts.
+                for layout_index, indexes, y in (
+                        (cover_index, {3: 31, 4: 32}, 2.0),
+                        (body_index, {1: 41, 3: 41, 2: 42, 7: 42}, 3.0)):
+                    layout = selected_master.slide_layouts[layout_index]
+                    for shape in layout.placeholders:
+                        placeholder_type = int(shape.placeholder_format.type)
+                        if placeholder_type in indexes:
+                            ph = shape._element.xpath("./p:nvSpPr/p:nvPr/p:ph")[0]
+                            ph.set("idx", str(indexes[placeholder_type]))
+                            shape.top = int(Cm(y))
+                            shape.left = int(Cm(4))
+                            shape.width = int(Cm(24))
+                            shape.height = int(Cm(2.5))
+                source.save(str(template))
+                selection = {"master_index": 1, "layout_index": body_index}
+                if has_explicit_cover:
+                    selection["cover_layout_index"] = cover_index
+                pptx = case / "deck.pptx"
+                shutil.copy2(template, pptx)
+                (case / "deck.json").write_text(
+                    json.dumps({"template_selection": selection}), encoding="utf-8")
+                style = ROOT / "mcp" / "templates" / "company_blue" / "style.css"
+                if not has_explicit_cover:
+                    from m6_generate import parse_qmd
+                    from m6_style import parse_style, part_is_usable
+                    parsed = parse_qmd(qmd_text_for_mode)
+                    self.assertTrue(any(pattern.part == "grid"
+                                        for source_slide in parsed
+                                        for pattern in source_slide.patterns))
+                    self.assertTrue(part_is_usable(parse_style(style.read_text(encoding="utf-8")), "grid"))
+                    before = pptx.read_bytes()
+                    with patch("m6_generate.generate") as m6_generate_mock:
+                        with self.assertRaisesRegex(RuntimeError, "表紙.*特定できず"):
+                            generate(pptx, case_qmd, style)
+                    m6_generate_mock.assert_not_called()
+                    self.assertEqual(pptx.read_bytes(), before)
+                    self.assertEqual(server._design_check(case_qmd, mode, 3)["state"], "not_checked")
+                    continue
+                warnings = generate(pptx, case_qmd, style)
+                rendered = Presentation(str(pptx))
+                self.assertEqual(len(rendered.slides), 3)
+                slide_text = [
+                    "\n".join(shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False))
+                    for slide in rendered.slides
+                ]
+                self.assertIn("Synthetic Cover", slide_text[0])
+                self.assertIn("Synthetic Subtitle", slide_text[0])
+                self.assertIn("Body One", slide_text[1])
+                self.assertIn("Body Two", slide_text[2])
+                self.assertIn("BODY_SLOT_ONE", slide_text[1])
+                self.assertNotIn("BODY_SLOT_ONE", slide_text[0])
+                self.assertIn("BODY_SLOT_TWO", slide_text[2])
+                self.assertNotIn("BODY_SLOT_TWO", slide_text[1])
+                self.assertIs(rendered.slides[0].slide_layout.slide_master.part,
+                              rendered.slide_masters[1].part)
+                for slide_index, layout_index in ((0, cover_index), (1, body_index), (2, body_index)):
+                    expected_layout = rendered.slide_masters[1].slide_layouts[layout_index]
+                    slide = rendered.slides[slide_index]
+                    self.assertIs(slide.slide_layout.part, expected_layout.part)
+                    required_types = {1, 3, 4} if slide_index == 0 else {1, 2, 3, 7}
+                    for target in expected_layout.placeholders:
+                        if int(target.placeholder_format.type) not in required_types:
+                            continue
+                        matching = next((shape for shape in slide.placeholders
+                                         if int(shape.placeholder_format.idx)
+                                         == int(target.placeholder_format.idx)), None)
+                        self.assertIsNotNone(matching, (slide_index, int(target.placeholder_format.idx)))
+                        self.assertEqual((matching.left, matching.top, matching.width, matching.height),
+                                         (target.left, target.top, target.width, target.height))
+                self.assertEqual(len(warnings), 2)
+                self.assertTrue(all("空白域" in warning for warning in warnings), warnings)
+                self.assertEqual(server._design_check(case_qmd, mode, len(rendered.slides))["state"],
+                                 "accepted_simple" if mode == "legacy" else "passed")
 
     def test_deck_update_rejects_invalid_saved_or_replacement_selection_before_writes(self):
         template_root = self.root / "templates"

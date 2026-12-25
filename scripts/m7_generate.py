@@ -1042,6 +1042,30 @@ def generate(
         from freeform_pptx import generate as generate_freeform
         return generate_freeform(pptx_path, qmd_path)
 
+    front = _front_matter(qmd_path)
+    deck_metadata_path = qmd_path.parent / "deck.json"
+    try:
+        import json
+        deck_metadata = json.loads(deck_metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        deck_metadata = {}
+    selection = deck_metadata.get("template_selection") if isinstance(deck_metadata, dict) else None
+    if selection is not None and (_yaml_scalar(front, "title") or _yaml_scalar(front, "subtitle")):
+        # Validate the selected cover on an in-memory presentation before M6
+        # can save any added pattern shapes into the source PPTX.
+        preflight = Presentation(str(pptx_path))
+        from freeform_pptx import apply_template_selection
+        apply_template_selection(preflight, selection)
+        ensure_cover_title(
+            preflight,
+            _yaml_scalar(front, "title"),
+            _yaml_scalar(front, "subtitle"),
+        )
+        if _cover_slide(preflight) is None:
+            raise RuntimeError(
+                "表紙レイアウトを一意に特定できず、title/subtitle と本文ページを安全に配置できません"
+            )
+
     # Pattern divs are removed from the temporary Quarto input. Rebuild them
     # with the existing style-driven M6 renderer so plain `label | body` rows
     # retain their card/text/arrow roles and template colors.
@@ -1086,10 +1110,7 @@ def generate(
         raise RuntimeError(f"Could not render M6 pattern content: {exc}") from exc
 
     presentation = Presentation(str(pptx_path))
-    front = _front_matter(qmd_path)
-    deck_metadata_path = qmd_path.parent / "deck.json"
     try:
-        import json
         deck_metadata = json.loads(deck_metadata_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         deck_metadata = {}
@@ -1106,6 +1127,12 @@ def generate(
         _yaml_scalar(front, "title"),
         _yaml_scalar(front, "subtitle"),
     ))
+    if (selection is not None
+            and (_yaml_scalar(front, "title") or _yaml_scalar(front, "subtitle"))
+            and _cover_slide(presentation) is None):
+        raise RuntimeError(
+            "表紙レイアウトを一意に特定できず、title/subtitle と本文ページを安全に配置できません"
+        )
     blocks = [block for block in _parse_qmd_blocks(qmd_path, style_path)
               if block["kind"] not in m6_parts]
     ordinary_lines = _ordinary_body_line_counts(qmd_path)
