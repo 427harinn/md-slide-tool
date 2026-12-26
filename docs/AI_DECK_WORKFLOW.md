@@ -65,6 +65,10 @@ slides:
 - deck_get_qmd で全ページ、実装要素、指定されたノートの保存を確認する。保存された全ページのタイトル・本文・ノートを資料全体の順序で読み直し、デザインガイドの Content and wording / Titles and notes に照合する。問題はページ番号・該当文・根拠・修正方法を記録する。
 - deck_preview の全ページを実際に確認し、デザインガイドの Final visual review に照合する。情報関係の点検では設計記録と現物を照合し、記録上の理由だけで合格にせず、想定したまとまり・比較・読み順・強弱と実際に読める関係が一致するか判断する。色の用途・変更理由と最終表示も照合する。
 - missing_images が空であることを確認する。
+- `warning_details` は `warnings` と同じ発生警告を構造化した一覧である。`code` で判定し、`page` は最終PPTXの1始まりページ、`slide_id` / `element_id` は値が確定できる場合だけ参照する。`null` は未確定を示し、IDを推測しない。`severity` は現時点では `warning`。既存クライアント向けの `warnings` 文字列は引き続き参照できる。
+- `text_overflow_risk` はfreeform/separated要素の文字箱ごとに、East Asian Widthを使った幅と折返し、明示改行、箱余白、フォントサイズ、1.25倍の行高から出す注意である。タイトルplaceholderと手動保全後に寸法・フォントが変わった要素は実値を取れない限り判定対象外。返却の `overflow_evaluation` は保全要素を `unevaluated_preserved_elements` に列挙する。禁則、字間、フォント置換、自動縮小の表示結果は保証しない。警告は生成を止めず、自動縮小もしない。
+- `deck_assets` はQMDの画像参照、`images/` 内の未参照ファイル、PPTXの未充填slotを一覧する。正規QMD参照は `priority=required`、未参照ファイルと未充填slotは `priority=unknown` で返る。`asset_status` の `invalid` は破損・非対応・安全でないパスを表し、単純な欠落と区別する。
+- `deck_export` は保存済みPPTXからPNGまたはPDFを書き出す。`pages` は1始まりで、省略時は全ページ。返却の `pages`、`source_pptx_sha256`、`files` を確認する。`status=incomplete` はデザイン検査または画像参照に未完了があっても書き出した状態を示し、完成保証ではない。手動保存済みのPowerPointは再renderせず反映される。未保存のPowerPoint操作は対象外。
 - 画像提案は `image_proposals` に page / subject / reason / priority / asset_status を記録する。任意素材は未登録の参照としてQMDへ残さず、文字で成立する構図を保つ。必要素材がないページは未完了理由と依頼する素材を具体的に報告する。
 - presenter_notes.slides が指定範囲と一致することを確認する。全ページが対象なら presenter_notes.complete が true で slides_with_notes と slide_count が一致することも確認する。
 

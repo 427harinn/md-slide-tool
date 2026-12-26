@@ -19,7 +19,7 @@ import sys
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from typing_extensions import TypedDict
 
 from mcp.server.fastmcp import FastMCP
@@ -177,6 +177,7 @@ PROJECTS_CONTAINER_ROOT = "/work/projects"
 DECKS_OVERRIDE_CONTAINER_ROOT = "/mcp-decks"
 DECK_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 WARNING_RE = re.compile(r"^.*M7-WARNING:.*$", re.MULTILINE)
+WARNING_DETAIL_RE = re.compile(r"^.*M7-WARNING-DETAIL:\s*(\{.*\})\s*$", re.MULTILINE)
 SLOT_LABEL_RE = re.compile(r"^画像スロット：\s*(.*?)\s*$")
 WINDOWS_INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE)
@@ -975,10 +976,16 @@ def _render_in_container(qmd: Path) -> tuple[str, int]:
     return output, result.returncode
 
 
-def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
-    image_dir = deck_dir / "previews"
+def _powerpoint_export(deck_dir: Path, pptx_path: Path, *, output_dir: Path | None = None,
+                       export_format: str = "png", pages: list[int] | None = None,
+                       clear_existing: bool = True) -> list[Path]:
+    image_dir = output_dir or (deck_dir / "previews")
     resolved_deck = deck_dir.resolve()
-    expected_image_dir = resolved_deck / "previews"
+    expected_image_dir = image_dir.resolve()
+    try:
+        expected_image_dir.relative_to(resolved_deck)
+    except ValueError as exc:
+        raise DeckError("deck output directory must be a normal subdirectory of the deck") from exc
     is_junction = getattr(os.path, "isjunction", None)
     if (image_dir.is_symlink()
             or (is_junction is not None and is_junction(image_dir))
@@ -990,9 +997,13 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
             or (is_junction is not None and is_junction(image_dir))
             or image_dir.resolve() != expected_image_dir):
         raise DeckError("deck previews directory must be a normal subdirectory of the deck")
-    expected = len(Presentation(str(pptx_path)).slides)
-    if expected == 0:
+    presentation = Presentation(str(pptx_path))
+    slide_count = len(presentation.slides)
+    selected = pages if pages is not None else list(range(1, slide_count + 1))
+    if slide_count == 0 or not selected:
         raise RuntimeError("PowerPoint export requires at least one slide")
+    if export_format not in {"png", "pdf"}:
+        raise DeckError("format must be 'png' or 'pdf'")
     pid_file = deck_dir / ".powerpoint-pid"
     helper = Path(__file__).with_name("export_powerpoint.py")
     if not _com_lock.acquire(timeout=_remaining_timeout(COM_TIMEOUT_SECONDS)):
@@ -1000,11 +1011,14 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
     try:
         # The server owns preview cleanup. The helper only writes into the
         # dedicated directory, so image assets are never part of this lifecycle.
-        for image in image_dir.glob("slide-*.png"):
-            image.unlink()
+        if clear_existing:
+            for image in image_dir.glob("slide-*.png"):
+                image.unlink()
+            (image_dir / "slides.pdf").unlink(missing_ok=True)
         try:
             process = subprocess.Popen(
-                [sys.executable, os.fspath(helper), os.fspath(pptx_path), os.fspath(image_dir), os.fspath(pid_file)],
+                [sys.executable, os.fspath(helper), os.fspath(pptx_path), os.fspath(image_dir),
+                 os.fspath(pid_file), export_format, json.dumps(pages)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             )
@@ -1024,10 +1038,14 @@ def _powerpoint_export(deck_dir: Path, pptx_path: Path) -> list[Path]:
                 raise StageError("powerpoint_export", "PowerPoint export failed", process.returncode, (stderr or stdout or "")[-4000:])
         finally:
             pid_file.unlink(missing_ok=True)
-        images = sorted(image_dir.glob("slide-*.png"))
-        expected_names = [f"slide-{index:04d}.png" for index in range(1, expected + 1)]
-        if [image.name for image in images] != expected_names:
-            raise RuntimeError(f"PowerPoint export produced an incomplete preview set: expected {expected} slides")
+        if export_format == "pdf":
+            result = [image_dir / "slides.pdf"]
+            if not result[0].is_file() or result[0].stat().st_size == 0:
+                raise RuntimeError("PowerPoint export produced no PDF")
+            return result
+        images = [image_dir / f"slide-{index:04d}.png" for index in selected]
+        if any(not image.is_file() or image.stat().st_size == 0 for image in images):
+            raise RuntimeError(f"PowerPoint export produced an incomplete selected page set: {selected}")
         return images
     finally:
         _com_lock.release()
@@ -1040,6 +1058,7 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         raise DeckError(f"Rendered PowerPoint is missing: {deck_id}")
     images = _powerpoint_export(deck_dir, pptx_path)
     warnings = metadata.pop("last_warnings", [])
+    stored_warning_details = metadata.pop("last_warning_details", [])
     presentation = Presentation(str(pptx_path))
     preserved_elements = _preserved_elements(deck_dir)
     notes_by_slide = []
@@ -1077,6 +1096,13 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         "missing_images": missing_images,
         "images": [p.name for p in images],
         "preserved_elements": preserved_elements,
+        "overflow_evaluation": {
+            "state": "not_checked" if metadata.get("render_failed") else ("partial" if preserved_elements else "checked"),
+            "unevaluated_preserved_elements": [
+                {"slide_id": item.get("slide_id"), "element_id": item.get("element_id")}
+                for item in preserved_elements if isinstance(item, dict)
+            ],
+        },
     }
     mode = _qmd_generation_mode(qmd)
     if metadata.get("render_failed"):
@@ -1092,10 +1118,65 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     summary["design_check"] = check
     summary["status"] = "success" if check["state"] in {"passed", "accepted_simple"} else "incomplete"
     summary["design_warning"] = _design_warning_for_check(check)
+    details_by_message: dict[str, list[dict[str, Any]]] = {}
+    for item in stored_warning_details:
+        if isinstance(item, dict) and item.get("severity") == "warning":
+            details_by_message.setdefault(str(item.get("message", "")), []).append(item)
+    summary["warning_details"] = []
+    for item in _project_warning_details(summary["warnings"], qmd):
+        source_details = details_by_message.get(item["message"], [])
+        summary["warning_details"].append(source_details.pop(0) if source_details else item)
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
     return blocks
+
+
+def _project_warning_details(warnings: list[str], qmd: Path) -> list[dict[str, Any]]:
+    """Project legacy M7 warning text to details only when its fields are explicit."""
+    details: list[dict[str, Any]] = []
+    slide_ids: dict[int, str] = {}
+    try:
+        text = qmd.read_text(encoding="utf-8")
+        if _qmd_generation_mode(qmd) in {"freeform", "separated"}:
+            scripts_path = str(ROOT / "scripts")
+            if scripts_path not in sys.path:
+                sys.path.insert(0, scripts_path)
+            from freeform_pptx import _front_matter, _split_slides
+            front, body = _front_matter(text)
+            fmt = front.get("format", {}) if isinstance(front, dict) else {}
+            pptx = fmt.get("pptx", {}) if isinstance(fmt, dict) else {}
+            slide_level = pptx.get("slide-level", 2) if isinstance(pptx, dict) else 2
+            if isinstance(slide_level, bool) or not isinstance(slide_level, int) or not 1 <= slide_level <= 6:
+                slide_level = 2
+            for number, slide in enumerate(_split_slides(body, slide_level), start=1):
+                if isinstance(slide.get("slide_id"), str):
+                    slide_ids[number] = slide["slide_id"]
+    except Exception:
+        slide_ids = {}
+    for warning in warnings:
+        message = warning.removeprefix("M7-WARNING: ")
+        page = None
+        slide_id = None
+        element_id = None
+        code = "legacy_warning"
+        match = re.match(r"slide (\d+): element ([^ ]+) has unknown key ('[^']*'|\"[^\"]*\"); ignored$", message)
+        if match:
+            page = int(match.group(1))
+            slide_id = slide_ids.get(page)
+            element_id = match.group(2)
+            code = "unknown_element_key"
+        else:
+            match = re.match(r"slide (\d+): element ([^ ]+) extends beyond .* slide bounds$", message)
+            if match:
+                page = int(match.group(1))
+                slide_id = slide_ids.get(page)
+                element_id = match.group(2)
+                code = "element_out_of_bounds"
+        details.append({"code": code, "message": message, "page": page,
+                        "slide_id": slide_id, "element_id": element_id,
+                        "severity": "warning"})
+    return details
 
 
 def _design_warning_for_check(check: dict[str, Any]) -> str | None:
@@ -1368,7 +1449,7 @@ def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
         return {"state": "not_checked", "generation_mode": "freeform", "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}], "next_action": "retry"}
 
 
-def _missing_images(qmd: Path, separated_design: Path | None = None) -> list[dict[str, Any]]:
+def _missing_images(qmd: Path, separated_design: Path | None = None, *, include_valid: bool = False) -> list[dict[str, Any]]:
     """Return structured missing/unsupported references for QMD image mechanisms."""
     import yaml
 
@@ -1388,17 +1469,31 @@ def _missing_images(qmd: Path, separated_design: Path | None = None) -> list[dic
         except yaml.YAMLError:
             pass
     records: list[tuple[int, str, str, str]] = []
+    slide_ids_by_page: dict[int, str] = {}
+    try:
+        scripts_path = str(ROOT / "scripts")
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        from freeform_pptx import _front_matter, _split_slides
+        _metadata, source_body = _front_matter(text)
+        slide_ids_by_page = {
+            number: slide["slide_id"] for number, slide in enumerate(_split_slides(source_body, slide_level), start=1)
+            if isinstance(slide.get("slide_id"), str) and slide["slide_id"]
+        }
+    except Exception:
+        slide_ids_by_page = {}
     image_fence = re.compile(r"(?ms)^```slide-elements\s*\r?\n(.*?)^```\s*$")
-    for match in image_fence.finditer(text):
-        slide = len(re.findall(rf"(?m)^#{{{slide_level}}}\s+", text[:match.start()])) or 1
-        try:
-            elements = yaml.safe_load(match.group(1)) or []
-        except yaml.YAMLError:
-            elements = []
-        if isinstance(elements, list):
-            for item in elements:
-                if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("src"), str):
-                    records.append((slide, "element_id", str(item.get("id", "")), item["src"]))
+    if separated_design is None:
+        for match in image_fence.finditer(text):
+            slide = len(re.findall(rf"(?m)^#{{{slide_level}}}\s+", text[:match.start()])) or 1
+            try:
+                elements = yaml.safe_load(match.group(1)) or []
+            except yaml.YAMLError:
+                elements = []
+            if isinstance(elements, list):
+                for item in elements:
+                    if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("src"), str):
+                        records.append((slide, "element_id", str(item.get("id", "")), item["src"]))
     if separated_design is not None:
         # Use the same slide parser and ID contract as separated generation.
         # Design order is intentionally irrelevant; QMD order determines page numbers.
@@ -1481,8 +1576,14 @@ def _missing_images(qmd: Path, separated_design: Path | None = None) -> list[dic
                     except Exception:
                         reason = "unreadable"
                     else:
+                        if include_valid:
+                            missing.append({"slide": slide_no, owner_key: owner, "src": source, "reason": "valid",
+                                            "slide_id": slide_ids_by_page.get(slide_no)})
                         continue
-        missing.append({"slide": slide_no, owner_key: owner, "src": source, "reason": reason})
+        result = {"slide": slide_no, owner_key: owner, "src": source, "reason": reason}
+        if include_valid:
+            result["slide_id"] = slide_ids_by_page.get(slide_no)
+        missing.append(result)
     return missing
 
 
@@ -1683,6 +1784,91 @@ def deck_slots(deck_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+def deck_assets(deck_id: str) -> dict[str, Any]:
+    """List saved-source image references, unreferenced registered images, and empty PPTX slots. This is read-only; priority is required for references and unknown for unreferenced candidates."""
+    if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
+        raise DeckError(f"deck lock timed out after {RENDER_TIMEOUT_SECONDS} seconds")
+    try:
+        deck_dir, metadata, qmd = _read_deck(deck_id)
+        references = _missing_images(qmd, include_valid=True)
+        grouped: dict[str, dict[str, Any]] = {}
+        for ref in references:
+            source = str(ref.get("src", "" )).replace("\\", "/")
+            relative = Path(source)
+            unsafe = relative.is_absolute() or any(part == ".." for part in relative.parts)
+            if relative.parts and relative.parts[0].lower() == "images":
+                relative = Path(*relative.parts[1:])
+            normalized = relative.as_posix()
+            key = normalized if not unsafe else f"invalid:{source}"
+            reason = ref.get("reason")
+            asset_status = "registered" if reason == "valid" else "missing" if reason == "not_found" else "invalid"
+            entry = grouped.setdefault(key, {
+                "key": key, "references": [], "reference_state": "referenced",
+                "asset_status": asset_status, "priority": "required",
+                "source": "saved_qmd",
+            })
+            owner = "slot" if "slot" in ref else "element_id"
+            entry["references"].append({
+                "page": ref.get("slide"), "slide_id": ref.get("slide_id"),
+                "element_id": ref.get("element_id") if owner == "element_id" else None,
+                "slot": ref.get("slot") if owner == "slot" else None,
+            })
+            if asset_status != "registered":
+                entry["asset_status"] = asset_status
+
+        image_dir = deck_dir / "images"
+        if image_dir.is_dir():
+            resolved_root = image_dir.resolve()
+            for candidate in sorted(image_dir.rglob("*")):
+                if not candidate.is_file() and not candidate.is_symlink():
+                    continue
+                rel = candidate.relative_to(image_dir).as_posix()
+                resolved = candidate.resolve()
+                try:
+                    resolved.relative_to(resolved_root)
+                except ValueError:
+                    status = "invalid"
+                else:
+                    status = "registered"
+                    if candidate.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+                        status = "invalid"
+                    else:
+                        try:
+                            from PIL import Image
+                            with Image.open(candidate) as image:
+                                image.verify()
+                        except Exception:
+                            status = "invalid"
+                if rel not in grouped:
+                    grouped[rel] = {
+                        "key": rel, "references": [], "reference_state": "unreferenced",
+                        "asset_status": status, "priority": "unknown",
+                        "source": "images_directory",
+                    }
+
+        pptx_path = qmd.with_suffix(".pptx")
+        slots: list[dict[str, Any]] = []
+        if pptx_path.is_file():
+            slots_by_name = _slot_shapes(Presentation(str(pptx_path)))
+            for name in sorted(slots_by_name):
+                for slot in slots_by_name[name]:
+                    slots.append({
+                        "key": f"slot:{name}@page:{slot['slide_number']}",
+                        "references": [{"page": slot["slide_number"], "slide_id": None,
+                                        "element_id": None, "slot": name}],
+                        "reference_state": "referenced", "asset_status": "missing",
+                        "priority": "unknown", "source": "saved_pptx_slot",
+                    })
+        return {
+            "deck_id": deck_id, "assets": list(grouped.values()) + slots,
+            "diagnostics": {"state": "not_checked" if metadata.get("render_failed") else "checked",
+                            "render_failed": bool(metadata.get("render_failed"))},
+        }
+    finally:
+        _render_lock.release()
+
+
+@mcp.tool()
 def deck_fill_images(deck_id: str, images: list[dict[str, str]]) -> list[TextContent | ImageContent]:
     """Fill named image placeholders and persist supported images in deck images/ with matching QMD slot or card references. Unmatched references are reported as warnings."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
@@ -1859,6 +2045,7 @@ def _mark_render_failed(deck_dir: Path, metadata: dict[str, Any]) -> None:
 def _failed_render_response(details: dict[str, Any], generation_mode: str) -> list[TextContent]:
     details.update({
         "warnings": [],
+        "warning_details": [],
         "design_warning": "Design check could not be completed.",
         "design_check": {
             "state": "not_checked",
@@ -1875,6 +2062,8 @@ def _separation_incomplete_response(deck_id: str, qmd: Path, error: str) -> list
     details = {
         "deck_id": deck_id, "status": "incomplete", "qmd_path": str(qmd.resolve()),
         "pptx_path": str(qmd.with_suffix(".pptx").resolve()), "warnings": [warning],
+        "warning_details": [{"code": "legacy_warning", "message": warning, "page": None,
+                             "slide_id": None, "element_id": None, "severity": "warning"}],
         "design_warning": warning,
         "design_check": {"state": "blocked", "generation_mode": "separated",
                          "issues": [{"code": "separated_contract_violation", "slide_number": 1,
@@ -1902,8 +2091,17 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
                 except (ValueError, IndexError):
                     separated_result = {}
                 metadata["last_warnings"] = [f"M7-WARNING: {warning}" for warning in separated_result.get("warnings", [])]
+                metadata["last_warning_details"] = separated_result.get("warning_details", [])
             else:
                 metadata["last_warnings"] = WARNING_RE.findall(output)
+                metadata["last_warning_details"] = []
+                for raw_detail in WARNING_DETAIL_RE.findall(output):
+                    try:
+                        candidate = json.loads(raw_detail)
+                    except ValueError:
+                        continue
+                    if isinstance(candidate, dict):
+                        metadata["last_warning_details"].append(candidate)
             pptx_path = qmd.with_suffix(".pptx")
             if pptx_path.is_file():
                 metadata["pptx_sha256"] = _sha256(pptx_path)
@@ -1911,6 +2109,8 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
             (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return _render_deck(deck_id)
         except TimeoutError as exc:
+            metadata["last_warnings"] = []
+            metadata["last_warning_details"] = []
             _mark_render_failed(deck_dir, metadata)
             return failed_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": str(exc)})
         except StageError as exc:
@@ -1924,9 +2124,13 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
                 metadata["last_warnings"] = [f"Separated content/design contract failed: {error}"]
                 _mark_render_failed(deck_dir, metadata)
                 return _separation_incomplete_response(deck_id, qmd, error)
+            metadata["last_warnings"] = []
+            metadata["last_warning_details"] = []
             _mark_render_failed(deck_dir, metadata)
             return failed_response({"deck_id": deck_id, "status": "failed", "stage": exc.stage, "exit_code": exc.exit_code, "error": str(exc), "stderr_tail": exc.stderr_tail})
         except Exception as exc:
+            metadata["last_warnings"] = []
+            metadata["last_warning_details"] = []
             _mark_render_failed(deck_dir, metadata)
             return failed_response({"deck_id": deck_id, "status": "failed", "stage": "powerpoint_export", "exit_code": None, "error": str(exc), "stderr_tail": ""})
     finally:
@@ -2031,7 +2235,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None, design_yaml: str | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
-    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. template_selection chooses master_index and layout_index, with optional cover_layout_index and validation-only master_name/layout_name, in every generation mode. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
+    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. template_selection chooses master_index and layout_index, with optional cover_layout_index and validation-only master_name/layout_name, in every generation mode. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status and design_check separately; read warnings and design_warning separately in the confirmation record, and inspect warning_details for structured locations. Overflow warnings use generated element geometry; preserved manual geometry may be unevaluated. A success means rendering and the design-path check passed, not that the deck is complete."""
     if generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -2079,7 +2283,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None, discard_manual_edits: bool = False, unlock_preserved: list[str] | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. template_selection omitted reuses the saved selection; an object replaces it; {\"clear\": true} clears it. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. template_selection omitted reuses the saved selection; an object replaces it; {\"clear\": true} clears it. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status and design_check separately; read warnings and design_warning separately in the confirmation record, and inspect warning_details for structured locations. Overflow warnings use generated element geometry; preserved manual geometry may be unevaluated. A success means rendering and the design-path check passed, not that the deck is complete."""
     if generation_mode is not None and generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -2315,7 +2519,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
-    """Return every slide preview and presenter notes coverage for the verification steps in get_creation_guide. Preview does not independently certify completion or clear an incomplete design check."""
+    """Return every slide preview, presenter notes coverage, warnings, and warning_details for the verification steps in get_creation_guide. Preview does not independently certify completion or clear an incomplete design check."""
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
         _deck_dir = None
         try:
@@ -2341,6 +2545,8 @@ def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
             "presenter_notes": {"slides_with_notes": 0, "slide_count": slide_count,
                                 "complete": False, "slides": []},
             "warnings": [error], "missing_images": [], "images": [],
+            "warning_details": [{"code": "legacy_warning", "message": error, "page": None,
+                                 "slide_id": None, "element_id": None, "severity": "warning"}],
             "preserved_elements": _preserved_elements(_deck_dir) if _deck_dir is not None else [],
             "design_check": check, "status": "failed", "design_warning": error,
             "timed_out": True, "error": error,
@@ -2348,6 +2554,90 @@ def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
         return [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     try:
         return _render_deck(deck_id)
+    finally:
+        _render_lock.release()
+
+
+@mcp.tool()
+def deck_export(deck_id: str, format: Literal["png", "pdf"], pages: list[int] | None = None) -> dict[str, Any]:
+    """Export selected saved-PPTX pages as PNG files or one PDF. Page numbers are 1-based; omitted pages means all pages. The saved PPTX is opened read-only and is never regenerated."""
+    if format not in {"png", "pdf"}:
+        raise DeckError("format must be 'png' or 'pdf'")
+    if pages is not None:
+        if not isinstance(pages, list) or not pages:
+            raise DeckError("pages must be omitted or a non-empty array of 1-based page numbers")
+        if any(isinstance(page, bool) or not isinstance(page, int) for page in pages):
+            raise DeckError("every pages entry must be an integer")
+        if len(set(pages)) != len(pages):
+            raise DeckError("pages must not contain duplicates")
+    if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
+        raise DeckError(f"deck lock timed out after {RENDER_TIMEOUT_SECONDS} seconds")
+    try:
+        deck_dir, metadata, qmd = _read_deck(deck_id)
+        pptx_path = qmd.with_suffix(".pptx")
+        if metadata.get("render_failed"):
+            raise DeckError("The current QMD has a failed render; the previous PPTX is not eligible for export")
+        if not pptx_path.is_file():
+            raise DeckError("Saved PowerPoint is missing")
+        source_hash = _sha256(pptx_path)
+        presentation = Presentation(str(pptx_path))
+        slide_count = len(presentation.slides)
+        selected = list(range(1, slide_count + 1)) if pages is None else sorted(pages)
+        if not selected:
+            raise DeckError("The saved PowerPoint has no slides")
+        if any(page < 1 or page > slide_count for page in selected):
+            raise DeckError(f"page number is outside 1..{slide_count}")
+        page_set = "all" if pages is None else "pages-" + "-".join(f"{page:04d}" for page in selected)
+        relative_base = Path("exports") / source_hash[:12] / format / page_set
+        destination = _safe_deck_write_path(deck_dir, relative_base)
+        # Refuse any symlink/junction in the output path before creating files.
+        current = deck_dir.resolve()
+        for part in relative_base.parts:
+            current = current / part
+            is_junction = getattr(os.path, "isjunction", None)
+            if current.is_symlink() or (is_junction is not None and is_junction(current)):
+                raise DeckError("export output path contains a symlink or junction")
+        export_root = _safe_deck_write_path(deck_dir, "exports")
+        export_root.mkdir(exist_ok=True)
+        stage = export_root / f".staging-{uuid.uuid4().hex}"
+        stage.mkdir()
+        try:
+            outputs = _powerpoint_export(deck_dir, pptx_path, output_dir=stage,
+                                         export_format=format, pages=None if pages is None else selected,
+                                         clear_existing=False)
+            if _sha256(pptx_path) != source_hash:
+                raise DeckError("Saved PPTX changed during export; result was discarded")
+            if format == "pdf":
+                from pypdf import PdfReader
+                if len(PdfReader(str(outputs[0])).pages) != len(selected):
+                    raise DeckError("PowerPoint produced a PDF with an unexpected page count")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            old = destination.with_name(destination.name + ".old-" + uuid.uuid4().hex)
+            if destination.exists():
+                os.replace(destination, old)
+            try:
+                os.replace(stage, destination)
+            except Exception:
+                if old.exists() and not destination.exists():
+                    os.replace(old, destination)
+                raise
+            if old.exists():
+                shutil.rmtree(old)
+            output_paths = [destination / path.name for path in outputs]
+            design_check = _design_check(qmd, _qmd_generation_mode(qmd), slide_count)
+            missing_images = _missing_images(qmd)
+            return {
+                "deck_id": deck_id, "format": format, "pages": selected,
+                "source_pptx_sha256": source_hash, "generated_at": _now(),
+                "files": [{"path": path.relative_to(deck_dir).as_posix(), "size_bytes": path.stat().st_size}
+                          for path in output_paths],
+                "status": "success" if design_check["state"] in {"passed", "accepted_simple"} and not missing_images else "incomplete",
+                "design_check": design_check,
+                "missing_images": missing_images,
+            }
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
     finally:
         _render_lock.release()
 

@@ -175,9 +175,9 @@ class TemplateSelectionTests(unittest.TestCase):
         add_second_master_reference(target)
         return target
 
-    def test_mcp_tool_count_remains_twelve(self):
+    def test_mcp_tool_count_is_fourteen(self):
         source = SERVER_PATH.read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"(?m)^@mcp\.tool\(\)", source)), 12)
+        self.assertEqual(len(re.findall(r"(?m)^@mcp\.tool\(\)", source)), 14)
 
     def test_second_master_layout_and_cover_layout_are_applied(self):
         template = self._composite_template()
