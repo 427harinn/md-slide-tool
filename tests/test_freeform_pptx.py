@@ -207,12 +207,31 @@ class FreeformGenerationTests(unittest.TestCase):
         )
         self._write(qmd_body)
 
-        warnings = freeform_pptx.generate(self.output, self.qmd)
+        warning_details = []
+        warnings = freeform_pptx.generate(self.output, self.qmd, warning_details=warning_details)
 
-        self.assertEqual(warnings, [])
+        self.assertEqual(warnings, ["text may overflow its assigned box"])
+        self.assertEqual([detail["element_id"] for detail in warning_details], ["cover-subtitle"])
+        self.assertEqual(len(warnings), len(warning_details))
+        self.assertTrue(all(detail["code"] == "text_overflow_risk" and detail["page"] is not None
+                            and detail["slide_id"] and detail["element_id"] for detail in warning_details))
         prs = Presentation(str(self.output))
         self.assertEqual(len(prs.slides), 9)
         self.assertEqual(sum(1 for slide in prs.slides for shape in slide.shapes if shape.shape_type == 13), 2)
+
+    def test_japanese_and_mixed_text_overflow_identifies_only_affected_elements(self):
+        self._write(
+            "## Slide\n\n```slide-elements\n"
+            "- id: japanese-long\n  type: text\n  x: 1\n  y: 1\n  w: 5\n  h: 0.6\n  font_size: 14\n  text: 長い日本語の文章をこの小さな箱にたくさん入れて幅と高さが足りなくなることを確認するための文章です\n"
+            "- id: japanese-fit\n  type: text\n  x: 1\n  y: 3\n  w: 5\n  h: 1.2\n  font_size: 14\n  text: 短い文\n"
+            "- id: mixed-lines\n  type: text\n  x: 8\n  y: 1\n  w: 4\n  h: 1.2\n  font_size: 14\n  text: |\n    Mixed ASCII \u65e5\u672c\u8a9e\n    Second line\n"
+            "```\n"
+        )
+        details = []
+        warnings = freeform_pptx.generate(self.output, self.qmd, warning_details=details)
+        self.assertEqual(warnings, ["text may overflow its assigned box", "text may overflow its assigned box"])
+        self.assertEqual([item["element_id"] for item in details], ["japanese-long", "mixed-lines"])
+        self.assertEqual([item["page"] for item in details], [1, 1])
 
     def test_freeform_body_cards_and_default_arrow_reach_pptx_with_template_colors(self):
         self._write(

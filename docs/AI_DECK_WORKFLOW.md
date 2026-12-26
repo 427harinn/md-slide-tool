@@ -22,8 +22,8 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 ## 3. QMDと生成
 - 新規制作の既定は freeform と有効な slide-elements。簡易経路を意図して使う場合だけ、利用者が指定した legacy を明示する。本文と配置を分けて管理する場合は、既定を変えず `generation_mode="separated"` を明示し、`deck_render` に本文QMDと `design_yaml` を渡す。
 - separated の本文QMDは通常Markdownで記述する。ページは `## タイトル {slide-id="slide-id"}`、配置ブロックは `::: {#block-id}` から `:::` までで囲み、ブロック内では `### 見出し`、段落、`- 箇条書き`、`**強調**` を使う。ブロックの座標・寸法・図形・色・文字スタイルは `design_yaml` の同じ slide_id / block_id に割り当てる。本文外の可視テキスト、ID不一致、割り当て漏れは incomplete になる。
-- separated の `design_yaml` ブロックは `shape` を省略でき、その場合は枠なしで文字を描画する。本文行はフォントサイズに応じた高さで上寄せし、残りの高さは下に残る。自然な行高がブロックに収まらない場合は生成を incomplete にして寸法や内容の見直しを促す。意味のある関係線や矢印、画像などページ全体に置く要素は `slides[].elements` に記述できる。図形がない見出し・本文、線でつなぐ順序、画像と説明文などを内容に合わせて組み合わせる。枠の有無やページ用途を固定の型にしない。テンプレート材料を確認し、必要な値を `styles.heading`, `styles.body`, `styles.strong` など個別の styles に指定する。実装の `DEFAULT_STYLES` はテンプレート固有値を自動適用するものではない。
-
+- separated の本文overflowは警告のみで、生成statusを変えず、自動縮小・削除もhard gateの復活もしない。タイトルoverflowは保存された領域とフォントを特定できる場合のみ評価し、不明なら対象外とする。
+- PDF書き出しには `pypdf` が必要。依存を更新した後は環境を再構築して接続し直し、MCP `tools/list` に14件のツールがあることを確認する。
 ```yaml
 # 枠なしの見出しと本文。見出し・説明文は本文QMDに書く
 slides:
@@ -65,6 +65,10 @@ slides:
 - deck_get_qmd で全ページ、実装要素、指定されたノートの保存を確認する。保存された全ページのタイトル・本文・ノートを資料全体の順序で読み直し、デザインガイドの Content and wording / Titles and notes に照合する。問題はページ番号・該当文・根拠・修正方法を記録する。
 - deck_preview の全ページを実際に確認し、デザインガイドの Final visual review に照合する。情報関係の点検では設計記録と現物を照合し、記録上の理由だけで合格にせず、想定したまとまり・比較・読み順・強弱と実際に読める関係が一致するか判断する。色の用途・変更理由と最終表示も照合する。
 - missing_images が空であることを確認する。
+- `warning_details` は `warnings` と同じ発生警告を構造化した一覧である。`code` で判定し、`page` は最終PPTXの1始まりページ、`slide_id` / `element_id` は値が確定できる場合だけ参照する。`null` は未確定を示し、IDを推測しない。`severity` は現時点では `warning`。既存クライアント向けの `warnings` 文字列は引き続き参照できる。
+- `text_overflow_risk` はfreeform/separated要素の文字箱ごとに、East Asian Widthを使った幅と折返し、明示改行、箱余白、フォントサイズ、1.25倍の行高から出す注意である。タイトルplaceholderと手動保全後に寸法・フォントが変わった要素は実値を取れない限り判定対象外。返却の `overflow_evaluation` は保全要素を `unevaluated_preserved_elements` に列挙する。禁則、字間、フォント置換、自動縮小の表示結果は保証しない。警告は生成を止めず、自動縮小もしない。
+- `deck_assets` はQMDの画像参照、`images/` 内の未参照ファイル、PPTXの未充填slotを一覧する。正規QMD参照は `priority=required`、未参照ファイルと未充填slotは `priority=unknown` で返る。`asset_status` の `invalid` は破損・非対応・安全でないパスを表し、単純な欠落と区別する。
+- `deck_export` は保存済みPPTXからPNGまたはPDFを書き出す。`pages` は1始まりで、省略時は全ページ。返却の `pages`、`source_pptx_sha256`、`files` を確認する。`status=incomplete` はデザイン検査または画像参照に未完了があっても書き出した状態を示し、完成保証ではない。手動保存済みのPowerPointは再renderせず反映される。未保存のPowerPoint操作は対象外。
 - 画像提案は `image_proposals` に page / subject / reason / priority / asset_status を記録する。任意素材は未登録の参照としてQMDへ残さず、文字で成立する構図を保つ。必要素材がないページは未完了理由と依頼する素材を具体的に報告する。
 - presenter_notes.slides が指定範囲と一致することを確認する。全ページが対象なら presenter_notes.complete が true で slides_with_notes と slide_count が一致することも確認する。
 

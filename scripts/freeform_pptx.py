@@ -6,6 +6,7 @@ import argparse
 import os
 import shutil
 import tempfile
+import unicodedata
 from copy import deepcopy
 import json
 import math
@@ -549,7 +550,9 @@ def _line(shape, value: Any, styles: dict[str, str], palette: dict[str, str], de
         shape.line.color.rgb = color
 
 
-def _set_text_style(frame, item: dict[str, Any], styles: dict[str, str], palette: dict[str, str], font_name: str) -> list[str]:
+def _set_text_style(frame, item: dict[str, Any], styles: dict[str, str], palette: dict[str, str], font_name: str,
+                    warning_details: list[dict[str, Any]] | None = None,
+                    page: int | None = None, slide_id: str | None = None) -> list[str]:
     warnings: list[str] = []
     frame.word_wrap = True
     frame.vertical_anchor = MSO_ANCHOR.TOP
@@ -557,7 +560,7 @@ def _set_text_style(frame, item: dict[str, Any], styles: dict[str, str], palette
     if not text:
         return warnings
     frame.clear()
-    paragraphs = text.splitlines() or [""]
+    paragraphs = text.split("\n")
     font_size = item.get("font_size", 18)
     if isinstance(font_size, bool) or not isinstance(font_size, (float, int)) or not math.isfinite(font_size) or font_size <= 0 or font_size > 200:
         raise FreeformError("font_size must be a positive number no greater than 200 pt")
@@ -594,14 +597,50 @@ def _set_text_style(frame, item: dict[str, Any], styles: dict[str, str], palette
             color = _rgb(item.get("color"), styles, palette, "text")
             if color is not None:
                 run.font.color.rgb = color
-    # PowerPoint performs final line breaking; this estimate reports obvious boxes that cannot fit.
-    width_cm = item.get("w", 8)
-    height_cm = item.get("h", 2)
-    chars_per_line = max(1, int(float(width_cm) * 28 / max(6, float(font_size) * 0.55)))
-    estimated_lines = sum(max(1, (len(value) + chars_per_line - 1) // chars_per_line) for value in paragraphs)
-    if estimated_lines * float(font_size) * 1.25 > float(height_cm) * 28.35:
-        warnings.append("text may overflow its assigned box")
+    width_pt = float(item.get("w", 8)) * 72 / 2.54 - (int(frame.margin_left) + int(frame.margin_right)) / 12700
+    height_pt = float(item.get("h", 2)) * 72 / 2.54 - (int(frame.margin_top) + int(frame.margin_bottom)) / 12700
+    estimated_lines = _estimated_wrapped_lines(
+        text, width_pt, float(font_size), markdown_strong=bool(item.get("markdown_strong")),
+        bullet=bool(item.get("bullet")),
+    )
+    if estimated_lines * float(font_size) * 1.25 > height_pt:
+        already_reported = warning_details is not None and any(
+            detail.get("code") == "text_overflow_risk" and detail.get("page") == page
+            and detail.get("slide_id") == slide_id and detail.get("element_id") == item.get("id")
+            for detail in warning_details
+        )
+        if not already_reported:
+            warnings.append("text may overflow its assigned box")
+            if warning_details is not None:
+                warning_details.append({"code": "text_overflow_risk", "message": "text may overflow its assigned box",
+                                        "page": page, "slide_id": slide_id, "element_id": item.get("id"),
+                                        "severity": "warning"})
     return warnings
+
+
+def _estimated_wrapped_lines(text: str, width_pt: float, font_size_pt: float, *,
+                             markdown_strong: bool = False, bullet: bool = False) -> int:
+    """Estimate wrapped lines using the shared East Asian width model."""
+    usable_em = max(0.01, width_pt / font_size_pt)
+    estimated_lines = 0
+    for paragraph_text in text.split("\n"):
+        value = re.sub(r"\*\*(.+?)\*\*", r"\1", paragraph_text) if markdown_strong else paragraph_text
+        if bullet:
+            value = re.sub(r"^\s*-\s+", "", value)
+        line_count = 1
+        line_width = 0.0
+        japanese_context = any(unicodedata.east_asian_width(char) in {"W", "F"} for char in value)
+        for char in value:
+            char_width = (0.0 if unicodedata.combining(char) or unicodedata.category(char) in {"Mn", "Me", "Cf"}
+                          else 1.0 if unicodedata.east_asian_width(char) in {"W", "F"} or
+                          (unicodedata.east_asian_width(char) == "A" and japanese_context) else 0.5)
+            if line_width and line_width + char_width > usable_em:
+                line_count += 1
+                line_width = char_width
+            else:
+                line_width += char_width
+        estimated_lines += line_count
+    return estimated_lines
 
 
 def _crop_picture_to_frame(shape, width_emu: int, height_emu: int) -> None:
@@ -625,7 +664,9 @@ def _crop_picture_to_frame(shape, width_emu: int, height_emu: int) -> None:
         shape.crop_bottom = vertical_crop
 
 
-def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: dict[str, str], font_name: str, qmd_dir: Path) -> list[str]:
+def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: dict[str, str], font_name: str, qmd_dir: Path,
+                  warning_details: list[dict[str, Any]] | None = None,
+                  page: int | None = None, slide_id: str | None = None) -> list[str]:
     warnings: list[str] = []
     element_id = item["id"]
     kind = item["type"]
@@ -640,11 +681,11 @@ def _draw_element(slide, item: dict[str, Any], styles: dict[str, str], palette: 
         shape.line.width = Pt(float(item.get("line_width", 1.5)))
         shape.name = f"mdst-freeform-{element_id}"
         if item.get("text"):
-            warnings.extend(_set_text_style(shape.text_frame, item, styles, palette, font_name))
+            warnings.extend(_set_text_style(shape.text_frame, item, styles, palette, font_name, warning_details, page, slide_id))
     elif kind == "text":
         shape = slide.shapes.add_textbox(x, y, w, h)
         shape.name = f"mdst-freeform-{element_id}"
-        warnings.extend(_set_text_style(shape.text_frame, item, styles, palette, font_name))
+        warnings.extend(_set_text_style(shape.text_frame, item, styles, palette, font_name, warning_details, page, slide_id))
     elif kind == "image":
         source = item.get("src")
         if not isinstance(source, str) or not source.strip():
@@ -927,7 +968,8 @@ def _reapply_preserved(prs, qmd_path: Path) -> list[str]:
     return warnings
 
 
-def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True) -> list[str]:
+def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True,
+             warning_details: list[dict[str, Any]] | None = None) -> list[str]:
     qmd_path, pptx_path = Path(qmd_path).resolve(), Path(pptx_path).resolve()
     original_qmd = qmd_path.read_bytes()
     source = original_qmd.decode("utf-8")
@@ -989,7 +1031,8 @@ def generate(pptx_path: Path, qmd_path: Path, apply_preserved: bool = True) -> l
         for item in records:
             if item.get("bullet"):
                 item["bullet_char"] = body_style.get("bullet_char", "•")
-            warnings.extend(_draw_element(slide, item, styles, palette, font_name, qmd_path.parent))
+            warnings.extend(_draw_element(slide, item, styles, palette, font_name, qmd_path.parent,
+                                          warning_details, index, spec.get("slide_id")))
         slide_id = spec.get("slide_id")
         if not slide_id:
             raise FreeformError(f"slide {index}: failed to persist stable slide-id")
@@ -1026,8 +1069,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.output is None:
             parser.error("--output is required unless --print-template is used")
-        for warning in generate(args.output, args.qmd):
+        warning_details: list[dict[str, Any]] = []
+        for warning in generate(args.output, args.qmd, warning_details=warning_details):
             print(f"M7-WARNING: {warning}")
+        for detail in warning_details:
+            print("M7-WARNING-DETAIL: " + json.dumps(detail, ensure_ascii=False))
     except (FreeformError, OSError, ValueError, yaml.YAMLError) as exc:
         print(f"M7-ERROR: {exc}", file=sys.stderr)
         return 1

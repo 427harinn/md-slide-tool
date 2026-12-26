@@ -32,6 +32,359 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_export_rejects_invalid_page_lists_before_lock_or_write(self):
+        for pages, message in (([], "non-empty"), ([1, 1], "duplicates"), ([True], "integer"), ([1.5], "integer")):
+            with self.subTest(pages=pages), self.assertRaisesRegex(server.DeckError, message):
+                server.deck_export("a" * 32, "png", pages)
+        with self.assertRaisesRegex(server.DeckError, "format"):
+            server.deck_export("a" * 32, "jpg")
+
+    def test_m7_warning_projection_keeps_unknowns_and_known_fields(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            qmd = Path(temporary) / "deck.qmd"
+            qmd.write_text(
+                '---\nmd-slide-tool-format: freeform-v1\n---\n\n## Page {slide-id="slide-a"}\n',
+                encoding="utf-8",
+            )
+            details = server._project_warning_details([
+                "M7-WARNING: slide 1: element item has unknown key 'mystery'; ignored",
+                "M7-WARNING: something not structured",
+            ], qmd)
+        self.assertEqual(details[0], {
+            "code": "unknown_element_key", "message": "slide 1: element item has unknown key 'mystery'; ignored",
+            "page": 1, "slide_id": "slide-a", "element_id": "item", "severity": "warning",
+        })
+        self.assertEqual(details[1]["code"], "legacy_warning")
+        self.assertIsNone(details[1]["page"])
+
+    def test_m7_warning_projection_uses_configured_slide_level(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            qmd = Path(temporary) / "deck.qmd"
+            qmd.write_text(
+                '---\nmd-slide-tool-format: freeform-v1\nformat:\n  pptx:\n    slide-level: 1\n---\n\n'
+                '# First {slide-id="first"}\n\n## Nested heading\n\n# Second {slide-id="second"}\n',
+                encoding="utf-8",
+            )
+            details = server._project_warning_details([
+                "M7-WARNING: slide 2: element item has unknown key 'mystery'; ignored",
+            ], qmd)
+        self.assertEqual(details[0]["page"], 2)
+        self.assertEqual(details[0]["slide_id"], "second")
+
+    def test_new_operational_tools_are_registered(self):
+        self.assertEqual(len(server.mcp._tool_manager._tools), 14)
+        self.assertIn("read-only", server.deck_assets.__doc__)
+        self.assertIn("saved-PPTX", server.deck_export.__doc__)
+        export_schema = server.mcp._tool_manager.get_tool("deck_export").parameters
+        self.assertEqual(set(export_schema["properties"]), {"deck_id", "format", "pages"})
+
+    def test_deck_assets_groups_required_refs_and_marks_unreferenced_candidates(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "b" * 32
+            deck = root / f"mcp-Assets--{deck_id}"
+            (deck / "images").mkdir(parents=True)
+            Image.new("RGB", (3, 3), "white").save(deck / "images" / "used.png")
+            Image.new("RGB", (3, 3), "blue").save(deck / "images" / "candidate.png")
+            (deck / "images" / "corrupt.png").write_bytes(b"not a png")
+            qmd = deck / "deck.qmd"
+            qmd.write_text(
+                '---\nmd-slide-tool-format: freeform-v1\n---\n\n'
+                '## One {slide-id="s1"}\n```slide-elements\n- {id: img-1, type: image, x: 1, y: 1, w: 2, h: 2, src: used.png}\n```\n\n'
+                '## Two {slide-id="s2"}\n```slide-elements\n- {id: img-2, type: image, x: 1, y: 1, w: 2, h: 2, src: used.png}\n- {id: absent, type: image, x: 1, y: 1, w: 2, h: 2, src: missing.png}\n- {id: corrupt, type: image, x: 1, y: 1, w: 2, h: 2, src: corrupt.png}\n- {id: unsupported, type: image, x: 1, y: 1, w: 2, h: 2, src: bad.svg}\n- {id: unsafe, type: image, x: 1, y: 1, w: 2, h: 2, src: ../outside.png}\n```\n',
+                encoding="utf-8",
+            )
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            slot_slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+            slot_slide.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(0.5)).text = "画像スロット：hero\nDemo slot"
+            presentation.save(deck / "deck.pptx")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            before = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                      for path in (deck / "images").iterdir()}
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root):
+                result = server.deck_assets(deck_id)
+            after = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in (deck / "images").iterdir()}
+        self.assertEqual(before, after)
+        used = next(asset for asset in result["assets"] if asset["key"] == "used.png")
+        self.assertEqual(used["priority"], "required")
+        self.assertEqual(used["asset_status"], "registered")
+        self.assertEqual([reference["page"] for reference in used["references"]], [1, 2])
+        self.assertEqual([reference["slide_id"] for reference in used["references"]], ["s1", "s2"])
+        missing = next(asset for asset in result["assets"] if asset["key"] == "missing.png")
+        self.assertEqual(missing["asset_status"], "missing")
+        candidate = next(asset for asset in result["assets"] if asset["key"] == "candidate.png")
+        self.assertEqual((candidate["reference_state"], candidate["priority"]), ("unreferenced", "unknown"))
+        invalid = [asset for asset in result["assets"] if asset["asset_status"] == "invalid"]
+        self.assertEqual({asset["key"] for asset in invalid}, {"corrupt.png", "bad.svg", "invalid:../outside.png"})
+        self.assertEqual({asset["key"]: asset["invalid_reason"] for asset in invalid},
+                         {"corrupt.png": "unreadable", "bad.svg": "unsupported_format",
+                          "invalid:../outside.png": "unsafe_path"})
+        slot = next(asset for asset in result["assets"] if asset["key"] == "slot:hero@page:2")
+        self.assertEqual((slot["asset_status"], slot["priority"]), ("missing", "unknown"))
+
+    def test_deck_assets_rejects_external_images_symlink_before_scanning(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "e" * 32
+            deck = root / f"mcp-Assets--{deck_id}"
+            deck.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "secret.png").write_bytes(b"must-not-be-read")
+            try:
+                (deck / "images").symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"directory symlinks unavailable: {exc}")
+            (deck / "deck.qmd").write_text("## Slide\n", encoding="utf-8")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root):
+                with self.assertRaisesRegex(server.DeckError, "deck images directory must be a normal subdirectory of the deck"):
+                    server.deck_assets(deck_id)
+            self.assertTrue((outside / "secret.png").is_file())
+
+    def test_deck_assets_legacy_reference_has_qmd_position_not_final_page(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "f" * 32
+            deck = root / f"mcp-Assets--{deck_id}"
+            deck.mkdir()
+            (deck / "deck.qmd").write_text("---\ntitle: Legacy\n---\n\n## Body\n```slide-elements\n- {id: missing-image, type: image, src: missing.png, x: 1, y: 1, w: 2, h: 1}\n```\n", encoding="utf-8")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root):
+                result = server.deck_assets(deck_id)
+            reference = result["assets"][0]["references"][0]
+            self.assertIsNone(reference["page"])
+            self.assertEqual(reference["qmd_reference_position"], {"slide_ordinal": 1})
+
+    def test_missing_image_warning_projects_known_page_and_element_once(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            qmd = Path(temporary) / "deck.qmd"
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n\n## Slide {slide-id=\"slide-known\"}\n```slide-elements\n- {id: image-known, type: image, src: missing.png, x: 1, y: 1, w: 2, h: 1}\n```\n", encoding="utf-8")
+            warning = "image file missing or unsupported (PNG/JPG required): missing.png"
+            details = server._project_warning_details([warning, warning], qmd)
+        self.assertEqual([(item["page"], item["slide_id"], item["element_id"], item["code"]) for item in details],
+                         [(1, "slide-known", "image-known", "image_missing"),
+                          (None, None, None, "legacy_warning")])
+
+    def test_render_warning_diagnostics_require_matching_qmd_and_pptx_generation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            projects = root / "projects"
+            projects.mkdir()
+            folder = projects / ("mcp-Example--" + "a" * 32)
+            folder.mkdir()
+            qmd, pptx = folder / "deck.qmd", folder / "deck.pptx"
+            qmd.write_text("---\nmd-slide-tool-format: freeform-v1\n---\n\n## Slide {slide-id=\"slide-one\"}\n", encoding="utf-8")
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(pptx)
+            (folder / "deck.json").write_text(json.dumps({"deck_id": "a" * 32}), encoding="utf-8")
+            previews = folder / "previews"
+            previews.mkdir()
+            from PIL import Image
+            image = previews / "slide-0001.png"
+            Image.new("RGB", (16, 10), "white").save(image)
+            metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
+            metadata.update({"last_warnings": ["M7-WARNING: slide 1: element old extends beyond slide bounds"],
+                             "last_warning_details": [], "diagnostics_qmd_sha256": "old-qmd",
+                             "diagnostics_pptx_sha256": "old-pptx"})
+            (folder / "deck.json").write_text(json.dumps(metadata), encoding="utf-8")
+            def report():
+                return json.loads(server._render_deck("a" * 32)[0].text)
+            with patch.object(server, "_read_deck", return_value=(folder, metadata, qmd)), patch.object(server, "_powerpoint_export", return_value=[image]):
+                stale = report()
+                current_metadata = json.loads((folder / "deck.json").read_text(encoding="utf-8"))
+                current_metadata.update({"diagnostics_qmd_sha256": server._sha256(qmd),
+                                         "diagnostics_pptx_sha256": server._sha256(pptx)})
+                (folder / "deck.json").write_text(json.dumps(current_metadata), encoding="utf-8")
+                metadata.clear(); metadata.update(current_metadata)
+                same_sha = report()
+                same_sha_again = report()
+                pptx.write_bytes(pptx.read_bytes() + b"manual-save")
+                manual_save = report()
+            self.assertEqual(stale["overflow_evaluation"]["state"], "stale")
+            self.assertEqual(stale["warning_state"], "stale_or_unavailable")
+            self.assertEqual(stale["warnings"], ["M7-WARNING: slide 1: element old extends beyond slide bounds"])
+            self.assertEqual((same_sha["warning_state"], same_sha_again["warning_state"]), ("current", "current"))
+            self.assertEqual(manual_save["warning_state"], "stale_or_unavailable")
+            self.assertEqual(manual_save["overflow_evaluation"]["state"], "stale")
+
+    def test_deck_export_publishes_selected_original_page_names_and_source_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "c" * 32
+            deck = root / f"mcp-Export--{deck_id}"
+            deck.mkdir()
+            qmd = deck / "deck.qmd"
+            qmd.write_text("## Slide\n", encoding="utf-8")
+            pptx = deck / "deck.pptx"
+            presentation = Presentation()
+            for _ in range(3):
+                presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(pptx)
+            expected_hash = hashlib.sha256(pptx.read_bytes()).hexdigest()
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+
+            def write_selected(_deck, _pptx, *, output_dir, export_format, pages, clear_existing):
+                self.assertEqual((export_format, pages, clear_existing), ("png", [1, 3], False))
+                files = []
+                for page in pages:
+                    path = output_dir / f"slide-{page:04d}.png"
+                    path.write_bytes(b"png-data-" + str(page).encode())
+                    files.append(path)
+                return files
+
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root), \
+                 patch.object(server, "_powerpoint_export", side_effect=write_selected):
+                result = server.deck_export(deck_id, "png", [3, 1])
+            self.assertEqual(result["source_pptx_sha256"], expected_hash)
+            self.assertEqual(result["pages"], [1, 3])
+            self.assertEqual([Path(item["path"]).name for item in result["files"]],
+                             ["slide-0001.png", "slide-0003.png"])
+
+    def test_deck_export_failure_does_not_publish_partial_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "d" * 32
+            deck = root / f"mcp-Export--{deck_id}"
+            deck.mkdir()
+            (deck / "deck.qmd").write_text("## Slide\n", encoding="utf-8")
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(deck / "deck.pptx")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            source_hash = hashlib.sha256((deck / "deck.pptx").read_bytes()).hexdigest()
+            destination = deck / "exports" / source_hash[:12] / "png" / "all"
+            destination.mkdir(parents=True)
+            previous = destination / "slide-0001.png"
+            previous.write_bytes(b"previous-export")
+            previews = deck / "previews"
+            previews.mkdir()
+            old_preview = previews / "slide-0001.png"
+            old_preview.write_bytes(b"previous-preview")
+            previous_hash = hashlib.sha256(previous.read_bytes()).hexdigest()
+            preview_hash = hashlib.sha256(old_preview.read_bytes()).hexdigest()
+            qmd_hash = hashlib.sha256((deck / "deck.qmd").read_bytes()).hexdigest()
+
+            def write_then_fail(_deck, _pptx, *, output_dir, **_kwargs):
+                (output_dir / "slide-0001.png").write_bytes(b"partial-new-preview")
+                raise server.StageError("powerpoint_export", "COM unavailable after first staged page")
+
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root), \
+                 patch.object(server, "_powerpoint_export", side_effect=write_then_fail):
+                with self.assertRaisesRegex(server.StageError, "after first staged page"):
+                    server.deck_export(deck_id, "png")
+            self.assertEqual(hashlib.sha256(previous.read_bytes()).hexdigest(), previous_hash)
+            self.assertEqual(hashlib.sha256(old_preview.read_bytes()).hexdigest(), preview_hash)
+            self.assertEqual(hashlib.sha256((deck / "deck.pptx").read_bytes()).hexdigest(), source_hash)
+            self.assertEqual(hashlib.sha256((deck / "deck.qmd").read_bytes()).hexdigest(), qmd_hash)
+            self.assertFalse(list((deck / "exports").glob(".staging-*")))
+            self.assertEqual(list(destination.iterdir()), [previous])
+
+    def test_deck_export_render_failed_refuses_before_staging_or_helper(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "7" * 32
+            deck = root / f"mcp-Export--{deck_id}"
+            deck.mkdir()
+            qmd = deck / "deck.qmd"
+            qmd.write_text("## Updated\n", encoding="utf-8")
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(deck / "deck.pptx")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id, "render_failed": True,
+                "rendered_qmd_sha256": hashlib.sha256(b"old qmd").hexdigest()}), encoding="utf-8")
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root), \
+                 patch.object(server, "_powerpoint_export") as exporter:
+                with self.assertRaisesRegex(server.DeckError, "no matching successful render"):
+                    server.deck_export(deck_id, "png")
+            exporter.assert_not_called()
+            self.assertFalse((deck / "exports").exists())
+
+    def test_deck_export_rejects_external_output_symlink_before_render(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "6" * 32
+            deck = root / f"mcp-Export--{deck_id}"
+            deck.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (deck / "deck.qmd").write_text("## Slide\n", encoding="utf-8")
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(deck / "deck.pptx")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            try:
+                (deck / "exports").symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"directory symlinks unavailable: {exc}")
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root), \
+                 patch.object(server, "_powerpoint_export") as exporter:
+                with self.assertRaises(server.DeckError):
+                    server.deck_export(deck_id, "png")
+            exporter.assert_not_called()
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_deck_export_selected_pdf_preserves_order_count_and_sources(self):
+        from pypdf import PdfReader, PdfWriter
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "9" * 32
+            deck = root / f"mcp-Export--{deck_id}"
+            deck.mkdir()
+            qmd = deck / "deck.qmd"
+            qmd.write_text("## Slide\n", encoding="utf-8")
+            presentation = Presentation()
+            for _ in range(3):
+                presentation.slides.add_slide(presentation.slide_layouts[6])
+            pptx = deck / "deck.pptx"
+            presentation.save(pptx)
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            before_qmd, before_pptx = hashlib.sha256(qmd.read_bytes()).hexdigest(), hashlib.sha256(pptx.read_bytes()).hexdigest()
+
+            def write_selected(_deck, _pptx, *, output_dir, export_format, pages, clear_existing):
+                self.assertEqual((export_format, pages, clear_existing), ("pdf", [1, 3], False))
+                path = output_dir / "selected.pdf"
+                writer = PdfWriter()
+                writer.add_blank_page(width=111, height=222)
+                writer.add_blank_page(width=333, height=444)
+                with path.open("wb") as stream:
+                    writer.write(stream)
+                return [path]
+
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root), \
+                 patch.object(server, "LEGACY_DECKS_ROOT", root), patch.object(server, "_powerpoint_export", side_effect=write_selected):
+                result = server.deck_export(deck_id, "pdf", [3, 1])
+            output = deck / result["files"][0]["path"]
+            reader = PdfReader(str(output))
+            self.assertEqual(result["pages"], [1, 3])
+            self.assertEqual(len(reader.pages), 2)
+            self.assertEqual([float(page.mediabox.width) for page in reader.pages], [111, 333])
+            self.assertEqual(hashlib.sha256(qmd.read_bytes()).hexdigest(), before_qmd)
+            self.assertEqual(hashlib.sha256(pptx.read_bytes()).hexdigest(), before_pptx)
+
+    def test_deck_export_rejects_out_of_range_before_creating_exports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            deck_id = "8" * 32
+            deck = root / f"mcp-Export--{deck_id}"
+            deck.mkdir()
+            (deck / "deck.qmd").write_text("## Slide\n", encoding="utf-8")
+            presentation = Presentation()
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(deck / "deck.pptx")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root), \
+                 patch.object(server, "_powerpoint_export") as export:
+                with self.assertRaisesRegex(server.DeckError, "outside 1..1"):
+                    server.deck_export(deck_id, "png", [2])
+            export.assert_not_called()
+            self.assertFalse((deck / "exports").exists())
+
     def test_template_info_imports_freeform_helpers_without_scripts_on_path(self):
         script = r"""
 import importlib.util
@@ -448,7 +801,8 @@ print(json.dumps(results))
             deck_dir = Path(directory)
             qmd = deck_dir / "deck.qmd"
             qmd.write_text("## Slide\n", encoding="utf-8")
-            with patch.object(server, "_read_deck", return_value=(deck_dir, {}, qmd)), \
+            metadata = {}
+            with patch.object(server, "_read_deck", return_value=(deck_dir, metadata, qmd)), \
                  patch.object(server, "_render_lock", types.SimpleNamespace(acquire=lambda **kwargs: False)):
                 payload = json.loads(server._run_render("a" * 32)[0].text)
         self.assertEqual(payload["warnings"], [])
@@ -456,6 +810,7 @@ print(json.dumps(results))
         self.assertEqual(payload["design_check"]["state"], "not_checked")
         self.assertEqual(payload["design_check"]["issues"][0]["code"], "design_check_unavailable")
         self.assertEqual(payload["design_check"]["next_action"], "retry")
+        self.assertTrue(metadata["render_failed"])
 
     def test_deck_update_lock_timeout_uses_existing_freeform_mode(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -535,7 +890,7 @@ print(json.dumps(results))
         self.assertNotIn("blocks do not need frames", server.MCP_INSTRUCTIONS)
         self.assertIn("Report needed images as proposals", server.MCP_INSTRUCTIONS)
         self.assertIn("Preserve template colors and material roles by default; consult the guide before introducing or changing a color role.", server.MCP_INSTRUCTIONS)
-        self.assertEqual(len(server.mcp._tool_manager._tools), 12)
+        self.assertEqual(len(server.mcp._tool_manager._tools), 14)
         self.assertIn("unlock_preserved", server.deck_update.__doc__)
         self.assertIn("discard_manual_edits", server.deck_update.__doc__)
         self.assertIn("preserve unsupported manual designs", server.deck_import_freeform_edits.__doc__.lower())
@@ -1713,7 +2068,9 @@ print(json.dumps(results))
             shape.left += 360000
             shape.text_frame.paragraphs[0].runs[0].text = "Edited"
             presentation.save(str(qmd.with_suffix(".pptx")))
-            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
+            (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id,
+                "last_warnings": ["M7-WARNING: obsolete"], "last_warning_details": [{"message": "obsolete"}],
+                "diagnostics_qmd_sha256": "old", "diagnostics_pptx_sha256": "old"}), encoding="utf-8")
 
             with patch.object(server, "DECKS_ROOT", root):
                 result = server.deck_import_freeform_edits(deck_id)
@@ -1722,6 +2079,11 @@ print(json.dumps(results))
                 self.assertIn("text: Edited", qmd.read_text(encoding="utf-8"))
                 metadata = json.loads((deck / "deck.json").read_text(encoding="utf-8"))
                 self.assertEqual(metadata["pptx_sha256"], hashlib.sha256(qmd.with_suffix(".pptx").read_bytes()).hexdigest())
+                self.assertEqual(metadata["rendered_qmd_sha256"], hashlib.sha256(qmd.read_bytes()).hexdigest())
+                self.assertEqual(metadata["last_warnings"], [])
+                self.assertEqual(metadata["last_warning_details"], [])
+                self.assertIsNone(metadata["diagnostics_qmd_sha256"])
+                self.assertIsNone(metadata["diagnostics_pptx_sha256"])
                 qmd.write_text("---\ntitle: legacy\n---\n", encoding="utf-8")
                 with self.assertRaisesRegex(server.DeckError, "not supported.*will not be preserved"):
                     server.deck_import_freeform_edits(deck_id)
@@ -1953,7 +2315,7 @@ print(json.dumps(results))
             self.assertNotIn("locked: true", qmd.read_text(encoding="utf-8"))
             self.assertNotIn("element_id: item", manifest.read_text(encoding="utf-8"))
             self.assertEqual(json.loads(response[0].text)["status"], "success")
-            self.assertEqual(len(server.mcp._tool_manager._tools), 12)
+            self.assertEqual(len(server.mcp._tool_manager._tools), 14)
             with patch.object(server, "_read_deck", return_value=(deck, metadata, qmd)), \
                  patch.object(server, "_run_render", return_value=[summary]):
                 missing = server.deck_update("c" * 32, qmd.read_text(encoding="utf-8"), unlock_preserved=["slide-a:missing"])
@@ -2377,7 +2739,8 @@ print(json.dumps(results))
             assets = json.loads(assets_files[0].read_text(encoding="utf-8"))
             document_id = assets.get("documentId") or assets.get("document-id")
             self.assertRegex(document_id, r"^document-[0-9a-f-]{36}$")
-            self.assertTrue(summary["warnings"])
+            self.assertEqual(summary["warnings"], [])
+            self.assertEqual(summary["warning_details"], [])
             with patch.object(server, "DECKS_ROOT", Path(directory) / "decks"), \
                  patch.object(server, "_render_in_container", side_effect=run_m3), \
                  patch.object(server, "_powerpoint_export", return_value=[fake_png]):
@@ -2704,7 +3067,9 @@ class McpServerProjectsAndImageTests(unittest.TestCase):
             qmd = deck_dir / "deck.qmd"
             qmd.write_text(
                 '---\nmd-slide-tool-format: separated-v1\n---\n\n'
-                '## First {slide-id="first"}\n\n::: {#first-block}\ncontent\n:::\n\n'
+                '## First {slide-id="first"}\n\n```slide-elements\n'
+                '- id: first-image\n  type: image\n  src: missing-first.jpg\n```\n\n'
+                '::: {#first-block}\ncontent\n:::\n\n'
                 '## Second {slide-id="second"}\n\n::: {#second-block}\ncontent\n:::\n',
                 encoding="utf-8",
             )

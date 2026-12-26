@@ -119,20 +119,37 @@ class SeparatedContentDesignTests(unittest.TestCase):
         heading = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-point-heading")
         first = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-point-body-1")
         second = next(shape for shape in slide.shapes if shape.name == "mdst-freeform-point-body-2")
-        self.assertAlmostEqual(heading.height / 360000, 24 * 2.54 / 72 * 1.25, places=2)
-        self.assertAlmostEqual(first.height / 360000, 18 * 2.54 / 72 * 1.25, places=2)
-        self.assertAlmostEqual(second.top, first.top + first.height)
-        self.assertGreater(3 + 8 - (second.top + second.height) / 360000, 5)
+        self.assertAlmostEqual(heading.height / 360000, 24 * 2.54 / 72 * 1.25 + 0.254, places=2)
+        self.assertAlmostEqual(first.height / 360000, 18 * 2.54 / 72 * 1.25 + 0.254, places=2)
+        self.assertLessEqual(abs(second.top - (first.top + first.height)), 1)
+        self.assertGreater(3 + 8 - (second.top + second.height) / 360000, 4.5)
 
-    def test_short_block_rejects_text_that_cannot_fit_natural_line_heights(self):
+    def test_short_block_warns_when_text_exceeds_available_height(self):
         self._qmd('## 短い枠 {slide-id="slide-one"}\n\n::: {#point}\n### 要点\n説明その一\n説明その二\n説明その三\n説明その四\n:::\n')
         self._design([{"slide_id": "slide-one", "blocks": {"point": {
             "x": 2, "y": 3, "width": 4, "height": 3.5,
             "styles": {"heading": {"font_size": 24}, "body": {"font_size": 18}},
         }}, "elements": []}])
-        with self.assertRaisesRegex(SeparationError, "height is too small for its text at the selected font sizes"):
-            compose(self.qmd, self.design, self.output)
-        self.assertFalse(self.output.exists())
+        result = compose(self.qmd, self.design, self.output)
+        self.assertTrue(self.output.is_file())
+        self.assertTrue(any(warning == "text may overflow its assigned box" for warning in result.warnings))
+        detail = next(item for item in result.warning_details if item["code"] == "text_overflow_risk")
+        self.assertEqual((detail["page"], detail["slide_id"]), (1, "slide-one"))
+
+    def test_overflowing_heading_never_overlaps_body_rows(self):
+        self._qmd('## Slide {slide-id="slide-one"}\n\n::: {#point}\n### A heading that is too tall\nBody remains present\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"point": {
+            "x": 2, "y": 3, "width": 4, "height": 0.8,
+            "styles": {"heading": {"font_size": 28}, "body": {"font_size": 18}},
+        }}, "elements": []}])
+        result = compose(self.qmd, self.design, self.output)
+        shapes = Presentation(str(self.output)).slides[0].shapes
+        heading = next(shape for shape in shapes if shape.name == "mdst-freeform-point-heading")
+        body = next(shape for shape in shapes if shape.name == "mdst-freeform-point-body-1")
+        self.assertGreater(heading.top + heading.height, int((3 + 0.8 - 0.254) * 360000))
+        self.assertGreaterEqual(body.top + 1, heading.top + heading.height)
+        self.assertTrue(any(item["element_id"] == "point-heading" for item in result.warning_details))
+        self.assertTrue(any(item["element_id"] == "point-body-1" for item in result.warning_details))
 
     def test_long_japanese_text_estimates_more_wrapped_lines_than_latin(self):
         style = {"font_size": 18}
@@ -141,18 +158,19 @@ class SeparatedContentDesignTests(unittest.TestCase):
 
         self.assertGreater(japanese_height, latin_height)
         one_line_height = 18 * 2.54 / 72 * 1.25
-        self.assertAlmostEqual(japanese_height / one_line_height, 3)
+        self.assertAlmostEqual(japanese_height / one_line_height, 3 + 0.254 / one_line_height)
 
-    def test_long_japanese_text_is_rejected_by_narrow_block_height(self):
+    def test_long_japanese_text_warns_instead_of_blocking_render(self):
         self._qmd('## 説明 {slide-id="slide-one"}\n\n::: {#point}\nとても長い和文の説明文です。文字が多いので狭い枠では複数行に折り返します。\n:::\n')
         self._design([{"slide_id": "slide-one", "blocks": {"point": {
             "x": 2, "y": 3, "width": 4, "height": 2,
             "styles": {"body": {"font_size": 18}},
         }}, "elements": []}])
 
-        with self.assertRaisesRegex(SeparationError, "height is too small for its text at the selected font sizes"):
-            compose(self.qmd, self.design, self.output)
-        self.assertFalse(self.output.exists())
+        result = compose(self.qmd, self.design, self.output)
+        self.assertTrue(self.output.is_file())
+        self.assertTrue(any(item["code"] == "text_overflow_risk" and item["element_id"] == "point-body-1"
+                            for item in result.warning_details))
 
     def test_normal_japanese_text_fits_wide_block(self):
         self._qmd('## 説明 {slide-id="slide-one"}\n\n::: {#point}\n旅行の準備を進めます。\n:::\n')
@@ -165,7 +183,7 @@ class SeparatedContentDesignTests(unittest.TestCase):
 
         body = next(shape for shape in Presentation(str(self.output)).slides[0].shapes
                     if shape.name == "mdst-freeform-point-body-1")
-        self.assertAlmostEqual(body.height / 360000, 18 * 2.54 / 72 * 1.25, places=2)
+        self.assertAlmostEqual(body.height / 360000, 18 * 2.54 / 72 * 1.25 + 0.254, places=2)
 
     def test_slide_level_elements_render_line_and_image_with_explanation(self):
         from PIL import Image

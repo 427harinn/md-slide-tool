@@ -7,7 +7,6 @@ import json
 import re
 import sys
 import tempfile
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,12 +16,12 @@ import yaml
 try:
     from scripts.freeform_pptx import (
         FORMAT_MARKER, FORMAT_VERSION, FreeformError, _extract_notes, _front_matter,
-        _split_slides, generate as generate_freeform,
+        _split_slides, _estimated_wrapped_lines, generate as generate_freeform,
     )
 except ModuleNotFoundError:
     from freeform_pptx import (
         FORMAT_MARKER, FORMAT_VERSION, FreeformError, _extract_notes, _front_matter,
-        _split_slides, generate as generate_freeform,
+        _split_slides, _estimated_wrapped_lines, generate as generate_freeform,
     )
 
 
@@ -61,6 +60,7 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 class SeparationResult:
     output: Path
     warnings: list[str]
+    warning_details: list[dict[str, Any]]
 
 
 def _read_mapping(path: Path, label: str) -> dict[str, Any]:
@@ -182,37 +182,38 @@ def _styled_text(element_id: str, text: str, box: tuple[float, float, float, flo
     return record
 
 
-def _natural_text_height(text: str, width: float, style: dict[str, Any]) -> float:
+def _natural_text_height(text: str, width: float, style: dict[str, Any], *,
+                         bullet: bool = False, markdown_strong: bool = False) -> float:
     """Estimate wrapped line count and return a font-relative text box height in cm."""
     font_size = float(style.get("font_size", 18))
-    units_per_line = max(1.0, width * 28 / max(6, font_size * 0.55))
-    line_count = 1
-    used_units = 0.0
-    for character in text:
-        units = 2.0 if unicodedata.east_asian_width(character) in {"W", "F"} else 1.0
-        if used_units and used_units + units > units_per_line:
-            line_count += 1
-            used_units = 0.0
-        used_units += units
-    return font_size * 2.54 / 72 * TEXT_LINE_HEIGHT * line_count
+    width_pt = width * 72 / 2.54 - 14.4
+    line_count = _estimated_wrapped_lines(text, width_pt, font_size,
+                                          markdown_strong=markdown_strong, bullet=bullet)
+    return (font_size * TEXT_LINE_HEIGHT * line_count + 7.2) * 2.54 / 72
 
 
 def _append_text_rows(
     records: list[dict[str, Any]], block_id: str, active_lines: list[tuple[str, str, bool]],
     x: float, y: float, width: float, bottom: float, styles: list[dict[str, Any]],
+    warnings: list[str], warning_details: list[dict[str, Any]], page: int, slide_id: str,
 ) -> None:
-    """Place text at natural line heights and reject blocks that cannot contain it."""
+    """Place text at natural line heights and report rows beyond their assigned block."""
     cursor = y
-    natural_heights = [_natural_text_height(line[0], width, style) for line, style in zip(active_lines, styles)]
-    if sum(natural_heights) > max(0.0, bottom - cursor) + 1e-6:
-        raise SeparationError(f"block {block_id}: height is too small for its text at the selected font sizes")
+    natural_heights = [_natural_text_height(line[0], width, style, bullet=line[2], markdown_strong=True)
+                       for line, style in zip(active_lines, styles)]
     for row, (((text, _role, bullet), style), row_height) in enumerate(zip(zip(active_lines, styles), natural_heights)):
-        records.append(_styled_text(f"{block_id}-body-{row + 1}", text,
-                                    (x, cursor, width, row_height), style, bullet))
+        element_id = f"{block_id}-body-{row + 1}"
+        records.append(_styled_text(element_id, text, (x, cursor, width, row_height), style, bullet))
+        if cursor + row_height > bottom + 1e-6:
+            warnings.append("text may overflow its assigned box")
+            warning_details.append({"code": "text_overflow_risk", "message": "text may overflow its assigned box",
+                                    "page": page, "slide_id": slide_id, "element_id": element_id,
+                                    "severity": "warning"})
         cursor += row_height
 
 
-def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any], warnings: list[str]) -> list[dict[str, Any]]:
+def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any], warnings: list[str],
+                   warning_details: list[dict[str, Any]], page: int) -> list[dict[str, Any]]:
     block_id = block["id"]
     x, y = float(design["x"]), float(design["y"])
     width = float(design.get("width", design.get("w")))
@@ -253,29 +254,37 @@ def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any],
         heading_style = _resolve_style(design, "heading") if heading_text else None
         heading_h = _natural_text_height(heading_text, content_w, heading_style) if heading_text and heading_style else 0
         if heading_h > max(0.0, content_bottom - heading_y) + 1e-6:
-            raise SeparationError(f"block {block_id}: height is too small for its heading at the selected font size")
+            warnings.append("text may overflow its assigned box")
+            warning_details.append({"code": "text_overflow_risk", "message": "text may overflow its assigned box",
+                                    "page": page, "slide_id": slide_id, "element_id": f"{block_id}-heading",
+                                    "severity": "warning"})
         if heading_text:
             records.append(_styled_text(f"{block_id}-heading", heading_text,
                                         (content_x, heading_y, content_w, heading_h), heading_style))
         body_y = heading_y + heading_h
         if heading_text and active_lines:
-            body_y = min(content_bottom, body_y + min(CARD_BODY_TOP_GAP_CM, max(0.0, content_bottom - body_y)))
+            body_y += min(CARD_BODY_TOP_GAP_CM, max(0.0, content_bottom - body_y))
         if active_lines:
             row_styles = [_resolve_style(design, role) for _, role, _ in active_lines]
-            _append_text_rows(records, block_id, active_lines, content_x, body_y, content_w, content_bottom, row_styles)
+            _append_text_rows(records, block_id, active_lines, content_x, body_y, content_w, content_bottom,
+                              row_styles, warnings, warning_details, page, slide_id)
     else:
         content_bottom = y + height
         heading_style = _resolve_style(design, "heading") if heading_text else None
         heading_h = _natural_text_height(heading_text, width, heading_style) if heading_text and heading_style else 0
         if heading_h > max(0.0, content_bottom - y) + 1e-6:
-            raise SeparationError(f"block {block_id}: height is too small for its heading at the selected font size")
+            warnings.append("text may overflow its assigned box")
+            warning_details.append({"code": "text_overflow_risk", "message": "text may overflow its assigned box",
+                                    "page": page, "slide_id": slide_id, "element_id": f"{block_id}-heading",
+                                    "severity": "warning"})
         if heading_text:
             records.append(_styled_text(f"{block_id}-heading", heading_text,
                                         (x, y, width, heading_h), heading_style))
         if active_lines:
             body_y = y + heading_h
             row_styles = [_resolve_style(design, role) for _, role, _ in active_lines]
-            _append_text_rows(records, block_id, active_lines, x, body_y, width, content_bottom, row_styles)
+            _append_text_rows(records, block_id, active_lines, x, body_y, width, content_bottom,
+                              row_styles, warnings, warning_details, page, slide_id)
     return records
 
 
@@ -290,6 +299,7 @@ def compose(qmd_path: Path, design_path: Path, output: Path) -> SeparationResult
     slide_specs = _split_slides(body, 2)
     qmd_slides: dict[str, tuple[dict[str, Any], list[dict[str, Any]], str]] = {}
     warnings: list[str] = []
+    warning_details: list[dict[str, Any]] = []
     for number, spec in enumerate(slide_specs, 1):
         slide_id = spec.get("slide_id")
         if not slide_id:
@@ -306,7 +316,7 @@ def compose(qmd_path: Path, design_path: Path, output: Path) -> SeparationResult
         raise SeparationError(f"slide_id mismatch: design slide {missing_qmd[0]} has no matching QMD slide")
 
     generated_slides: list[dict[str, Any]] = []
-    for slide_id, (spec, blocks, notes) in qmd_slides.items():
+    for number, (slide_id, (spec, blocks, notes)) in enumerate(qmd_slides.items(), start=1):
         design_slide = design_slides[slide_id]
         design_blocks = design_slide.get("blocks", {})
         qmd_ids = [block["id"] for block in blocks]
@@ -321,7 +331,8 @@ def compose(qmd_path: Path, design_path: Path, output: Path) -> SeparationResult
                 raise SeparationError(f"slide {slide_id}, block {block_id}: QMD block has no design assignment")
         records: list[dict[str, Any]] = []
         for block in blocks:
-            records.extend(_compose_block(slide_id, block, design_blocks[block["id"]], warnings))
+            records.extend(_compose_block(slide_id, block, design_blocks[block["id"]], warnings,
+                                          warning_details, number))
         decorative = design_slide.get("elements", [])
         if not isinstance(decorative, list):
             raise SeparationError(f"slide {slide_id}: elements must be an array")
@@ -354,10 +365,10 @@ def compose(qmd_path: Path, design_path: Path, output: Path) -> SeparationResult
         temp_qmd = Path(handle.name)
         handle.write(temp_qmd_text)
     try:
-        warnings.extend(generate_freeform(output, temp_qmd))
+        warnings.extend(generate_freeform(output, temp_qmd, warning_details=warning_details))
     finally:
         temp_qmd.unlink(missing_ok=True)
-    return SeparationResult(output=output, warnings=warnings)
+    return SeparationResult(output=output, warnings=warnings, warning_details=warning_details)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -371,7 +382,8 @@ def main(argv: list[str] | None = None) -> int:
     except (SeparationError, FreeformError, OSError, ValueError, yaml.YAMLError) as exc:
         print(json.dumps({"status": "incomplete", "error": str(exc)}, ensure_ascii=False))
         return 1
-    print(json.dumps({"status": "success", "output": str(result.output), "warnings": result.warnings}, ensure_ascii=False))
+    print(json.dumps({"status": "success", "output": str(result.output), "warnings": result.warnings,
+                      "warning_details": result.warning_details}, ensure_ascii=False))
     return 0
 
 
