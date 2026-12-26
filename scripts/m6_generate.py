@@ -583,14 +583,16 @@ def draw_pattern(ppt_slide, pattern: Pattern, style, target, qmd_dir: Path, slid
     return True
 
 
-def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
+def generate(pptx_path: Path, qmd_path: Path, style_path: Path,
+             skip_parts: set[str] | None = None) -> None:
     text = qmd_path.read_text(encoding="utf-8")
     slides = parse_qmd(text)
+    skip_parts = skip_parts or set()
     front = text.split("---", 2)[1] if text.startswith("---") and "---" in text[3:] else ""
     slide_offset = 1 if re.search(r"(?m)^\s*title\s*:", front) else 0
     style = parse_style(style_path.read_text(encoding="utf-8")) if style_path.is_file() else {}
     ppt = Presentation(str(pptx_path))
-    if not any(s.patterns or "band-text" in s.attrs for s in slides):
+    if not any(any(p.part not in skip_parts for p in s.patterns) or "band-text" in s.attrs for s in slides):
         return
     original_shape_counts = [len(slide.shapes) for slide in ppt.slides]
     for source in slides:
@@ -608,15 +610,16 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
         y = top
         width = max(0.1, int(ppt.slide_width) / EMU_PER_CM - left - right)
         height = max(0.1, int(ppt.slide_height) / EMU_PER_CM - top - bottom)
+        source_patterns = [p for p in source.patterns if p.part not in skip_parts]
         automatic_band = ("band-text" in source.attrs and source.attrs.get("band", "true").lower() != "false"
-                          and not any(p.part == "band" for p in source.patterns))
+                          and not any(p.part == "band" for p in source_patterns))
         band_h = baseline(style, "band")
-        explicit_band = next((p for p in source.patterns if p.part == "band"), None)
+        explicit_band = next((p for p in source_patterns if p.part == "band"), None)
         fixed_h = band_h[3] if automatic_band and band_h else 0
         if explicit_band:
             fixed_h = baseline(style, "band")[3] if baseline(style, "band") else 0
         parts = []
-        for p in source.patterns:
+        for p in source_patterns:
             if p.part in PARTS and p.part not in {"cover", "toc"} and part_is_usable(style, p.part):
                 b = baseline(style, p.part)
                 if p.part == "band":
@@ -636,7 +639,7 @@ def generate(pptx_path: Path, qmd_path: Path, style_path: Path) -> None:
             if ok:
                 success_parts.add(id(p))
             cy += allocated + gap_y
-        for p in source.patterns:
+        for p in source_patterns:
             if id(p) not in success_parts:
                 draw_pattern(slide, p, style, (cm(x), cm(y), cm(width), cm(height)), qmd_path.parent, slide_no)
         if automatic_band:
