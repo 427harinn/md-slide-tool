@@ -136,6 +136,21 @@ class SeparatedContentDesignTests(unittest.TestCase):
         detail = next(item for item in result.warning_details if item["code"] == "text_overflow_risk")
         self.assertEqual((detail["page"], detail["slide_id"]), (1, "slide-one"))
 
+    def test_overflowing_heading_never_overlaps_body_rows(self):
+        self._qmd('## Slide {slide-id="slide-one"}\n\n::: {#point}\n### A heading that is too tall\nBody remains present\n:::\n')
+        self._design([{"slide_id": "slide-one", "blocks": {"point": {
+            "x": 2, "y": 3, "width": 4, "height": 0.8,
+            "styles": {"heading": {"font_size": 28}, "body": {"font_size": 18}},
+        }}, "elements": []}])
+        result = compose(self.qmd, self.design, self.output)
+        shapes = Presentation(str(self.output)).slides[0].shapes
+        heading = next(shape for shape in shapes if shape.name == "mdst-freeform-point-heading")
+        body = next(shape for shape in shapes if shape.name == "mdst-freeform-point-body-1")
+        self.assertGreater(heading.top + heading.height, int((3 + 0.8 - 0.254) * 360000))
+        self.assertGreaterEqual(body.top + 1, heading.top + heading.height)
+        self.assertTrue(any(item["element_id"] == "point-heading" for item in result.warning_details))
+        self.assertTrue(any(item["element_id"] == "point-body-1" for item in result.warning_details))
+
     def test_long_japanese_text_estimates_more_wrapped_lines_than_latin(self):
         style = {"font_size": 18}
         latin_height = _natural_text_height("A" * 30, 10, style)

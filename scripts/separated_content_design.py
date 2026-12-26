@@ -263,7 +263,7 @@ def _compose_block(slide_id: str, block: dict[str, Any], design: dict[str, Any],
                                         (content_x, heading_y, content_w, heading_h), heading_style))
         body_y = heading_y + heading_h
         if heading_text and active_lines:
-            body_y = min(content_bottom, body_y + min(CARD_BODY_TOP_GAP_CM, max(0.0, content_bottom - body_y)))
+            body_y += min(CARD_BODY_TOP_GAP_CM, max(0.0, content_bottom - body_y))
         if active_lines:
             row_styles = [_resolve_style(design, role) for _, role, _ in active_lines]
             _append_text_rows(records, block_id, active_lines, content_x, body_y, content_w, content_bottom,

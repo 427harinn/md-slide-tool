@@ -210,7 +210,8 @@ class FreeformGenerationTests(unittest.TestCase):
         warning_details = []
         warnings = freeform_pptx.generate(self.output, self.qmd, warning_details=warning_details)
 
-        self.assertTrue(all(warning == "text may overflow its assigned box" for warning in warnings))
+        self.assertEqual(warnings, ["text may overflow its assigned box"])
+        self.assertEqual([detail["element_id"] for detail in warning_details], ["cover-subtitle"])
         self.assertEqual(len(warnings), len(warning_details))
         self.assertTrue(all(detail["code"] == "text_overflow_risk" and detail["page"] is not None
                             and detail["slide_id"] and detail["element_id"] for detail in warning_details))
@@ -223,7 +224,7 @@ class FreeformGenerationTests(unittest.TestCase):
             "## Slide\n\n```slide-elements\n"
             "- id: japanese-long\n  type: text\n  x: 1\n  y: 1\n  w: 5\n  h: 0.6\n  font_size: 14\n  text: 長い日本語の文章をこの小さな箱にたくさん入れて幅と高さが足りなくなることを確認するための文章です\n"
             "- id: japanese-fit\n  type: text\n  x: 1\n  y: 3\n  w: 5\n  h: 1.2\n  font_size: 14\n  text: 短い文\n"
-            "- id: mixed-lines\n  type: text\n  x: 8\n  y: 1\n  w: 4\n  h: 0.6\n  font_size: 14\n  text: 'Mixed ASCII 日本語\\nSecond line with more content'\n"
+            "- id: mixed-lines\n  type: text\n  x: 8\n  y: 1\n  w: 4\n  h: 1.2\n  font_size: 14\n  text: |\n    Mixed ASCII \u65e5\u672c\u8a9e\n    Second line\n"
             "```\n"
         )
         details = []

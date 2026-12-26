@@ -22,8 +22,8 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 ## 3. QMDと生成
 - 新規制作の既定は freeform と有効な slide-elements。簡易経路を意図して使う場合だけ、利用者が指定した legacy を明示する。本文と配置を分けて管理する場合は、既定を変えず `generation_mode="separated"` を明示し、`deck_render` に本文QMDと `design_yaml` を渡す。
 - separated の本文QMDは通常Markdownで記述する。ページは `## タイトル {slide-id="slide-id"}`、配置ブロックは `::: {#block-id}` から `:::` までで囲み、ブロック内では `### 見出し`、段落、`- 箇条書き`、`**強調**` を使う。ブロックの座標・寸法・図形・色・文字スタイルは `design_yaml` の同じ slide_id / block_id に割り当てる。本文外の可視テキスト、ID不一致、割り当て漏れは incomplete になる。
-- separated の `design_yaml` ブロックは `shape` を省略でき、その場合は枠なしで文字を描画する。本文行はフォントサイズに応じた高さで上寄せし、残りの高さは下に残る。自然な行高がブロックに収まらない場合は生成を incomplete にして寸法や内容の見直しを促す。意味のある関係線や矢印、画像などページ全体に置く要素は `slides[].elements` に記述できる。図形がない見出し・本文、線でつなぐ順序、画像と説明文などを内容に合わせて組み合わせる。枠の有無やページ用途を固定の型にしない。テンプレート材料を確認し、必要な値を `styles.heading`, `styles.body`, `styles.strong` など個別の styles に指定する。実装の `DEFAULT_STYLES` はテンプレート固有値を自動適用するものではない。
-
+- separated の本文overflowは警告のみで、生成statusを変えず、自動縮小・削除もhard gateの復活もしない。タイトルoverflowは保存された領域とフォントを特定できる場合のみ評価し、不明なら対象外とする。
+- PDF書き出しには `pypdf` が必要。依存を更新した後は環境を再構築して接続し直し、MCP `tools/list` に14件のツールがあることを確認する。
 ```yaml
 # 枠なしの見出しと本文。見出し・説明文は本文QMDに書く
 slides:

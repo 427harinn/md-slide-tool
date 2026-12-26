@@ -362,10 +362,7 @@ def deck_upload_image(deck_id: str, filename: str, image_data_base64: str) -> Im
         raise DeckError("Uploaded image is unreadable or corrupt") from exc
 
     deck_dir, _metadata, _qmd = _read_deck(deck_id)
-    image_dir = deck_dir / "images"
-    image_dir.mkdir(exist_ok=True)
-    if image_dir.is_symlink() or image_dir.resolve().parent != deck_dir.resolve():
-        raise DeckError("deck images directory must be a normal subdirectory of the deck")
+    image_dir = _validated_images_dir(deck_dir, create=True)
     destination = image_dir / filename
     if destination.parent.resolve() != image_dir.resolve():
         raise DeckError("filename must stay inside the deck images directory")
@@ -1057,8 +1054,15 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     if not pptx_path.is_file():
         raise DeckError(f"Rendered PowerPoint is missing: {deck_id}")
     images = _powerpoint_export(deck_dir, pptx_path)
-    warnings = metadata.pop("last_warnings", [])
-    stored_warning_details = metadata.pop("last_warning_details", [])
+    warnings = metadata.get("last_warnings", [])
+    stored_warning_details = metadata.get("last_warning_details", [])
+    current_qmd_sha256 = _sha256(qmd)
+    current_pptx_sha256 = _sha256(pptx_path)
+    diagnostics_current = (
+        not metadata.get("render_failed")
+        and metadata.get("diagnostics_qmd_sha256") == current_qmd_sha256
+        and metadata.get("diagnostics_pptx_sha256") == current_pptx_sha256
+    )
     presentation = Presentation(str(pptx_path))
     preserved_elements = _preserved_elements(deck_dir)
     notes_by_slide = []
@@ -1097,7 +1101,10 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
         "images": [p.name for p in images],
         "preserved_elements": preserved_elements,
         "overflow_evaluation": {
-            "state": "not_checked" if metadata.get("render_failed") else ("partial" if preserved_elements else "checked"),
+            "state": "not_checked" if metadata.get("render_failed") else ("stale" if not diagnostics_current else ("partial" if preserved_elements else "checked")),
+            "scope": "render-time freeform/separated text elements only; title elements are evaluated only when their saved region and font are known; preserved manual elements and legacy decks are not evaluated",
+            "source_qmd_sha256": metadata.get("diagnostics_qmd_sha256"),
+            "source_pptx_sha256": metadata.get("diagnostics_pptx_sha256"),
             "unevaluated_preserved_elements": [
                 {"slide_id": item.get("slide_id"), "element_id": item.get("element_id")}
                 for item in preserved_elements if isinstance(item, dict)
@@ -1122,10 +1129,14 @@ def _render_deck(deck_id: str) -> list[TextContent | ImageContent]:
     for item in stored_warning_details:
         if isinstance(item, dict) and item.get("severity") == "warning":
             details_by_message.setdefault(str(item.get("message", "")), []).append(item)
+    summary["warning_state"] = "current" if diagnostics_current else ("failed" if metadata.get("render_failed") else "stale_or_unavailable")
     summary["warning_details"] = []
-    for item in _project_warning_details(summary["warnings"], qmd):
+    projected = _project_warning_details(summary["warnings"], qmd)
+    for item in projected:
         source_details = details_by_message.get(item["message"], [])
-        summary["warning_details"].append(source_details.pop(0) if source_details else item)
+        detail = source_details.pop(0) if source_details else item
+        detail["diagnostic_state"] = summary["warning_state"]
+        summary["warning_details"].append(detail)
     blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))]
     for path in images:
         blocks.append(ImageContent(type="image", data=base64.b64encode(path.read_bytes()).decode("ascii"), mimeType="image/png"))
@@ -1154,6 +1165,12 @@ def _project_warning_details(warnings: list[str], qmd: Path) -> list[dict[str, A
                     slide_ids[number] = slide["slide_id"]
     except Exception:
         slide_ids = {}
+    image_references = []
+    try:
+        image_references = _missing_images(qmd)
+    except Exception:
+        image_references = []
+    used_image_references: set[int] = set()
     for warning in warnings:
         message = warning.removeprefix("M7-WARNING: ")
         page = None
@@ -1173,6 +1190,20 @@ def _project_warning_details(warnings: list[str], qmd: Path) -> list[dict[str, A
                 slide_id = slide_ids.get(page)
                 element_id = match.group(2)
                 code = "element_out_of_bounds"
+        if element_id is None:
+            for index, reference in enumerate(image_references):
+                if index in used_image_references:
+                    continue
+                source = str(reference.get("src", ""))
+                known_id = reference.get("element_id")
+                if (source and source in message) or (known_id and f"image {known_id}" in message):
+                    used_image_references.add(index)
+                    page = reference.get("slide")
+                    slide_id = reference.get("slide_id") or slide_ids.get(page)
+                    element_id = known_id
+                    code = {"unreadable": "image_unreadable", "unsupported_format": "image_unsupported_format",
+                            "unsafe_path": "image_unsafe_path", "not_found": "image_missing"}.get(reference.get("reason"), "image_warning")
+                    break
         details.append({"code": code, "message": message, "page": page,
                         "slide_id": slide_id, "element_id": element_id,
                         "severity": "warning"})
@@ -1198,6 +1229,23 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _validated_images_dir(deck_dir: Path, *, create: bool = False) -> Path:
+    """Validate the shared deck-local images boundary before reading or writing assets."""
+    root = Path(deck_dir).resolve()
+    image_dir = root / "images"
+    is_junction = getattr(os.path, "isjunction", None)
+    if image_dir.is_symlink() or (is_junction is not None and is_junction(image_dir)):
+        raise DeckError("deck images directory must be a normal subdirectory of the deck")
+    if create and not image_dir.exists():
+        image_dir.mkdir()
+    resolved = image_dir.resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise DeckError("deck images directory escapes the deck") from exc
+    return resolved
 
 
 def _safe_deck_write_path(deck_dir: Path, relative_path: str | Path) -> Path:
@@ -1548,7 +1596,7 @@ def _missing_images(qmd: Path, separated_design: Path | None = None, *, include_
                 records.append((max(1, slide), "slot", Path(card_image.group("src")).name, card_image.group("src")))
 
     missing = []
-    image_root = (qmd.parent / "images").resolve()
+    image_root = _validated_images_dir(qmd.parent)
     for slide_no, owner_key, owner, source in records:
         normalized = source.replace("\\", "/")
         relative = Path(normalized)
@@ -1790,6 +1838,8 @@ def deck_assets(deck_id: str) -> dict[str, Any]:
         raise DeckError(f"deck lock timed out after {RENDER_TIMEOUT_SECONDS} seconds")
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
+        image_dir = deck_dir / "images"
+        _validated_images_dir(deck_dir)
         references = _missing_images(qmd, include_valid=True)
         grouped: dict[str, dict[str, Any]] = {}
         for ref in references:
@@ -1804,46 +1854,55 @@ def deck_assets(deck_id: str) -> dict[str, Any]:
             asset_status = "registered" if reason == "valid" else "missing" if reason == "not_found" else "invalid"
             entry = grouped.setdefault(key, {
                 "key": key, "references": [], "reference_state": "referenced",
-                "asset_status": asset_status, "priority": "required",
-                "source": "saved_qmd",
+                "asset_status": asset_status, "invalid_reason": reason if asset_status == "invalid" else None,
+                "priority": "required", "source": "saved_qmd",
             })
             owner = "slot" if "slot" in ref else "element_id"
+            page = ref.get("slide")
+            is_legacy = _qmd_generation_mode(qmd) == "legacy"
             entry["references"].append({
-                "page": ref.get("slide"), "slide_id": ref.get("slide_id"),
+                "page": None if is_legacy else page, "slide_id": ref.get("slide_id"),
+                "qmd_reference_position": {"slide_ordinal": page} if is_legacy else None,
                 "element_id": ref.get("element_id") if owner == "element_id" else None,
                 "slot": ref.get("slot") if owner == "slot" else None,
             })
             if asset_status != "registered":
                 entry["asset_status"] = asset_status
+                entry["invalid_reason"] = reason if asset_status == "invalid" else None
 
-        image_dir = deck_dir / "images"
         if image_dir.is_dir():
-            resolved_root = image_dir.resolve()
+            resolved_root = _validated_images_dir(deck_dir)
+            is_junction = getattr(os.path, "isjunction", None)
             for candidate in sorted(image_dir.rglob("*")):
-                if not candidate.is_file() and not candidate.is_symlink():
+                if is_junction is not None and is_junction(candidate):
+                    continue
+                if candidate.is_symlink():
+                    resolved = candidate.resolve()
+                elif candidate.is_file():
+                    resolved = candidate.resolve()
+                else:
                     continue
                 rel = candidate.relative_to(image_dir).as_posix()
-                resolved = candidate.resolve()
                 try:
                     resolved.relative_to(resolved_root)
                 except ValueError:
-                    status = "invalid"
+                    status, invalid_reason = "invalid", "unsafe_path"
                 else:
-                    status = "registered"
+                    status, invalid_reason = "registered", None
                     if candidate.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
-                        status = "invalid"
+                        status, invalid_reason = "invalid", "unsupported_format"
                     else:
                         try:
                             from PIL import Image
                             with Image.open(candidate) as image:
                                 image.verify()
                         except Exception:
-                            status = "invalid"
+                            status, invalid_reason = "invalid", "unreadable"
                 if rel not in grouped:
                     grouped[rel] = {
                         "key": rel, "references": [], "reference_state": "unreferenced",
-                        "asset_status": status, "priority": "unknown",
-                        "source": "images_directory",
+                        "asset_status": status, "invalid_reason": invalid_reason,
+                        "priority": "unknown", "source": "images_directory",
                     }
 
         pptx_path = qmd.with_suffix(".pptx")
@@ -2036,6 +2095,8 @@ def _deck_fill_images_locked(deck_id: str, images: list[dict[str, str]]) -> list
 
 def _mark_render_failed(deck_dir: Path, metadata: dict[str, Any]) -> None:
     metadata["render_failed"] = True
+    metadata["diagnostics_qmd_sha256"] = None
+    metadata["diagnostics_pptx_sha256"] = None
     try:
         (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError:
@@ -2079,6 +2140,9 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
         return _failed_render_response(details, _qmd_generation_mode(qmd))
 
     if not _render_lock.acquire(timeout=RENDER_TIMEOUT_SECONDS):
+        # The updated QMD is not paired with a successful PPTX generation. Persist
+        # the failure state even though the global render lock was unavailable.
+        _mark_render_failed(deck_dir, metadata)
         return failed_response({"deck_id": deck_id, "status": "failed", "timed_out": True, "error": f"render lock timed out after {RENDER_TIMEOUT_SECONDS} seconds"})
     _render_context.deadline = time.monotonic() + RENDER_TIMEOUT_SECONDS
     try:
@@ -2105,6 +2169,10 @@ def _run_render(deck_id: str) -> list[TextContent | ImageContent]:
             pptx_path = qmd.with_suffix(".pptx")
             if pptx_path.is_file():
                 metadata["pptx_sha256"] = _sha256(pptx_path)
+                metadata["rendered_qmd_sha256"] = _sha256(qmd)
+                metadata["diagnostics_qmd_sha256"] = metadata["rendered_qmd_sha256"]
+                metadata["diagnostics_pptx_sha256"] = metadata["pptx_sha256"]
+            metadata.pop("render_failed", None)
             metadata["updated_at"] = _now()
             (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return _render_deck(deck_id)
@@ -2508,7 +2576,14 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
         if qmd.read_bytes() != before:
             result["qmd_updated"] = True
         deck_dir, metadata, _ = _read_deck(deck_id)
-        metadata["pptx_sha256"] = _sha256(pptx)
+        current_pptx_hash = _sha256(pptx)
+        if qmd.read_bytes() != before or current_pptx_hash != metadata.get("diagnostics_pptx_sha256"):
+            metadata["last_warnings"] = []
+            metadata["last_warning_details"] = []
+            metadata["diagnostics_qmd_sha256"] = None
+            metadata["diagnostics_pptx_sha256"] = None
+        metadata["pptx_sha256"] = current_pptx_hash
+        metadata["rendered_qmd_sha256"] = _sha256(qmd)
         (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         result["deck_id"] = deck_id
         result.setdefault("qmd_updated", result.get("updated_elements", 0) > 0 or bool(result.get("deleted_elements")) or bool(result.get("added_elements")))
@@ -2575,8 +2650,11 @@ def deck_export(deck_id: str, format: Literal["png", "pdf"], pages: list[int] | 
     try:
         deck_dir, metadata, qmd = _read_deck(deck_id)
         pptx_path = qmd.with_suffix(".pptx")
+        rendered_qmd_sha256 = metadata.get("rendered_qmd_sha256")
         if metadata.get("render_failed"):
-            raise DeckError("The current QMD has a failed render; the previous PPTX is not eligible for export")
+            raise DeckError("The current QMD has no matching successful render; the previous PPTX is not eligible for export")
+        if rendered_qmd_sha256 and rendered_qmd_sha256 != _sha256(qmd):
+            raise DeckError("The current QMD has no matching saved PPTX generation; the previous PPTX is not eligible for export")
         if not pptx_path.is_file():
             raise DeckError("Saved PowerPoint is missing")
         source_hash = _sha256(pptx_path)

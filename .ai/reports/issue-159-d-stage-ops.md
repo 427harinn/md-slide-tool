@@ -1,62 +1,44 @@
-﻿# Issue #159: D-stage operations report
+﻿# Issue #159: D-stage review fixes report
 
-## Branch
+## Branch / commit / PR
 
-`codex/d-stage-ops` (based on `main` at `2a9305843475782306267f7c6428cb8f1822cebe`)
-
-## Commit
-
-Implementation commit: `3bbf2f1` (`Implement D stage operational tools`).
-
-## PR
-
-Not created. PR creation and merge are assigned to the department lead.
+- Branch: `codex/d-stage-ops`
+- Commit: final review-fix commit SHA is recorded in the Issue #159 completion comment after push.
+- PR: not created; the department lead owns PR creation and merge.
 
 ## Changes
 
-- Added `warning_details` to render/update/preview responses while retaining legacy warning strings. Structured events carry code, message, page, slide ID, element ID, and warning severity. Legacy warnings are projected only when their fields are explicit.
-- Replaced the freeform character-count overflow estimate with a shared East Asian Width based wrap estimate used in freeform and separated rendering. Overflow remains warning-only. Added `overflow_evaluation` to preview responses to list preserved elements whose final manual geometry was not evaluated.
-- Added read-only `deck_assets` with normalized image keys, reference locations, reference and asset states, and required/unknown priority. Separated image references use the saved design source once, avoiding duplicate generated-QMD references.
-- Added `deck_export` for PNG/PDF, all pages or validated page selections. It returns the actual PPTX SHA-256, sorted original page numbers, output paths, timestamp, status, design check, and missing-image state. Exports stage and validate outputs before publishing.
-- Extended the isolated PowerPoint helper for selected-page PNG/PDF export and added `pypdf` for PDF assembly.
-- Added focused tests and documented both tools and `warning_details` in README and `docs/AI_DECK_WORKFLOW.md`.
+- Bound warning and overflow diagnostics to the QMD and PPTX SHA-256 values recorded by a successful render. Legacy warning strings remain present, while unknown or mismatched generations report stale/unavailable diagnostic state. Preview scope names preserved manual elements, legacy decks, and titles whose region/font cannot be proven.
+- Invalidate diagnostic metadata after import changes the QMD or PPTX, and record the imported QMD/PPTX pair for export eligibility.
+- Project image warnings to a known page/element only when the saved `missing_images` reference identifies the same event; unknown references remain null and repeated warning strings do not reuse one event.
+- Share deck-local `images/` symlink/junction containment validation across upload, reference inspection, and asset enumeration. Return `unreadable`, `unsupported_format`, or `unsafe_path` for invalid assets. Legacy references expose a QMD slide ordinal and `page: null`.
+- Keep the separated body cursor after the heading even when the heading overflows. Text remains present and overflow remains warning-only.
+- Mark lock-timeout render attempts failed and require the current generation to succeed before clearing that state. Export rejects failed generations before staging.
+- Strengthen tests for stale/manual/import/same-SHA diagnostic cases, overlap coordinates, invalid asset reasons, legacy page mapping, external symlinks, partial export failure with previous files, range/render-failed refusal, PDF selection order/count, and QMD/PPTX immutability.
+- Correct separated overflow documentation and document `pypdf` plus reconnect/tools-list checks.
 
 Changed files:
 
-- `README.md`
 - `docs/AI_DECK_WORKFLOW.md`
-- `mcp/export_powerpoint.py`
-- `mcp/requirements.txt`
 - `mcp/server.py`
-- `package.json`
-- `scripts/freeform_pptx.py`
 - `scripts/separated_content_design.py`
 - `tests/test_freeform_pptx.py`
 - `tests/test_mcp_server.py`
 - `tests/test_separated_content_design.py`
-- `tests/test_template_selection.py`
+- `.ai/reports/issue-159-d-stage-ops.md`
 
 ## Verification
 
-- `npm test`: Python 447 tests passed, 67 skipped; VS Code extension 23 tests passed, 0 skipped. A temporary `python3` shim selected the workspace virtual environment because the Windows `python3` command resolves to the Microsoft Store stub.
-- Focused MCP/freeform/separated suite: 183 tests passed, 3 skipped.
-- Dev Container full `npm test`: 510 Python tests passed, 1 skipped; extension 23 tests passed. This run preceded the final two review fixes, which were covered by the focused suite and the Windows full run above.
+- Focused tests: `python -m unittest tests.test_separated_content_design tests.test_freeform_pptx tests.test_mcp_server` — 192 passed, 5 skipped.
+- Full `npm test` (Windows temporary `python3` shim to `.venv-mcp`): Python 456 passed, 69 skipped; VS Code extension 23 passed, 0 skipped.
+- Skip reasons: platform-dependent symlink/junction creation and Windows-only junction cases; Dev Container `/work` integration unavailable in this Windows run; optional Commander dependency absent in the active Python runtime.
 - `git diff --check`: passed.
-- Live MCP server restart and `tools/list`: 14 tools. `deck_assets` and `deck_export` schemas were present.
-- Live validation deck: `projects/mcp-D-stage-ops-validation--7a7ccbd6aab94c85b9ffb8c117896384`. `deck_assets` reported a registered required image on page 1, a missing required image on page 2, an unreferenced registered candidate, and an unfilled `hero` slot on page 2. Export status correctly reported `incomplete`; page 2 visibly showed the missing picture and the empty `hero` slot.
-- Actual PPTX SHA-256 before and after export was unchanged: `0af9b8550ff1c46122eaff8d5131e22a15764fa5fb0f806935c81cc0563a5bbf`.
-- Full-page PNG export produced pages 1–3. Selected PNG request `[3, 1]` returned sorted pages `[1, 3]`, with bytes matching those pages in the full export. Selected PDF contained pages 1 and 3 in that order; full PDF contained pages 1–3.
-
-PNG paths:
-
-- `projects/mcp-D-stage-ops-validation--7a7ccbd6aab94c85b9ffb8c117896384/exports/0af9b8550ff1/png/all/slide-0001.png`
-- `projects/mcp-D-stage-ops-validation--7a7ccbd6aab94c85b9ffb8c117896384/exports/0af9b8550ff1/png/all/slide-0002.png`
-- `projects/mcp-D-stage-ops-validation--7a7ccbd6aab94c85b9ffb8c117896384/exports/0af9b8550ff1/png/all/slide-0003.png`
-- `projects/mcp-D-stage-ops-validation--7a7ccbd6aab94c85b9ffb8c117896384/exports/0af9b8550ff1/png/pages-0001-0003/slide-0001.png`
-- `projects/mcp-D-stage-ops-validation--7a7ccbd6aab94c85b9ffb8c117896384/exports/0af9b8550ff1/png/pages-0001-0003/slide-0003.png`
+- The repository npm suite does not run the render/DOCX regression scripts. Their existing known failure is not represented as a pass here.
+- No tracked file under `projects/mcp-test-20261226-*` was changed. Existing untracked user files were left untouched.
 
 ## Verified / unmet / next
 
-- **Verified:** implementation tests, live MCP tool registration, `deck_assets`, all-page and selected PNG/PDF exports, original-page ordering, stale/missing asset reporting, and source PPTX byte hash stability.
-- **Unmet:** none identified in the requested automated or live checks. The validation deck intentionally contains one missing image and an unfilled slot; export is marked incomplete and this is recorded above.
-- **Next:** department lead reviews the branch and creates/merges the PR. No PR was created by this implementation task.
+- Verified: code-level review fixes and the automated assertions listed above. Automated tests use mocked PowerPoint export where noted; the PDF test reads back the produced PDF and verifies selected page count/order markers and source-file hashes.
+- Unmet: this session has no connected md-slide-tool MCP service/tools, so a post-fix server restart, `tools/list` 14-tool check, and actual `deck_assets`/`deck_export` calls on a validation deck could not be performed. Earlier live results on the pre-review SHA are not evidence for this final SHA. No final-SHA PNG paths or source-PPTX hash-preservation claim is made.
+- Next: the department lead reviews the pushed branch and creates the PR. Before merge, reconnect the real MCP client, confirm 14 tools, run `deck_assets` and `deck_export` on a separate validation deck, inspect every PNG including the problem page, and record the original PPTX SHA before/after.
+- Merge: not performed.
