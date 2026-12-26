@@ -142,7 +142,7 @@ class McpServerUnitTests(unittest.TestCase):
             (deck / "deck.qmd").write_text("## Slide\n", encoding="utf-8")
             (deck / "deck.json").write_text(json.dumps({"deck_id": deck_id}), encoding="utf-8")
             with patch.object(server, "DECKS_ROOT", root), patch.object(server, "PROJECTS_ROOT", root):
-                with self.assertRaisesRegex(server.DeckError, "images directory must not be a symlink or junction"):
+                with self.assertRaisesRegex(server.DeckError, "deck images directory must be a normal subdirectory of the deck"):
                     server.deck_assets(deck_id)
             self.assertTrue((outside / "secret.png").is_file())
 
