@@ -20,6 +20,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import m7_generate
+import m6_style
 
 class M7CoverTests(unittest.TestCase):
     def test_title_and_subtitle_fill_empty_title_slide_placeholders(self):
@@ -122,6 +123,45 @@ class M7CoverTests(unittest.TestCase):
 
 
 class M7NormalPatternDispatchTests(unittest.TestCase):
+    def test_company_blue_flowh_card_image_is_rendered(self):
+        style_path = ROOT / "mcp" / "templates" / "company_blue" / "style.css"
+        style = m6_style.parse_style(style_path.read_text(encoding="utf-8"))
+        self.assertTrue(m6_style.part_is_usable(style, "flowh"))
+
+        with tempfile.TemporaryDirectory() as temp:
+            deck_dir = Path(temp)
+            (deck_dir / "images").mkdir()
+            Image.new("RGB", (120, 80), "navy").save(deck_dir / "images" / "sample-sea.png")
+            qmd_path = deck_dir / "deck.qmd"
+            qmd_path.write_text(
+                "## イメージ\n"
+                "::: {.flowh variant=cards}\n"
+                "- 海 | サンプル画像です | img:images/sample-sea.png 海のサンプル画像\n"
+                "- 説明 | カード画像の確認です\n"
+                "- 次 | 手動で動かしてみる\n"
+                ":::\n"
+                "::: {.flowh}\n"
+                "- Plain | M6-part card still renders\n"
+                "- Another | second card\n"
+                ":::\n",
+                encoding="utf-8",
+            )
+            pptx_path = deck_dir / "deck.pptx"
+            presentation = Presentation()
+            presentation.slide_width = Cm(33.87)
+            presentation.slide_height = Cm(19.05)
+            presentation.slides.add_slide(presentation.slide_layouts[6])
+            presentation.save(pptx_path)
+
+            warnings = m7_generate.generate(pptx_path, qmd_path, style_path)
+            rendered = Presentation(pptx_path)
+            pictures = [shape for shape in rendered.slides[0].shapes if shape.shape_type == 13]
+
+        self.assertEqual(len(pictures), 1)
+        self.assertTrue(any(shape.has_text_frame and "M6-part card still renders" in shape.text
+                            for shape in rendered.slides[0].shapes))
+        self.assertFalse(any("sample-sea.png" in warning or "画像" in warning for warning in warnings))
+
     def test_plain_pipe_flowh_uses_style_driven_cards_text_and_block_arrows(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

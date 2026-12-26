@@ -201,6 +201,15 @@ def _items_with_images(block: dict) -> List[Tuple[str, str, Optional[str], str, 
     return [_parse_item(line) for line in block.get("content", []) if line.strip()]
 
 
+def _pattern_has_m7_card_image(pattern) -> bool:
+    if (pattern.part not in {"flowh", "cols3h"}
+            or pattern.attrs.get("variant", "cards") != "cards"):
+        return False
+    return any(filename or malformed
+               for _label, _body, filename, _description, malformed
+               in (_parse_item(row) for row in pattern.rows))
+
+
 def _strip_item_image_fields(block: dict) -> dict:
     """Remove img metadata from list items before ordinary fallback rendering."""
     content = []
@@ -1077,11 +1086,18 @@ def generate(
 
         style = parse_style(style_path.read_text(encoding="utf-8")) if style_path.is_file() else {}
         parsed_slides = m6_generate.parse_qmd(qmd_text)
+        m7_image_parts = {
+            pattern.part
+            for source in parsed_slides
+            for pattern in source.patterns
+            if _pattern_has_m7_card_image(pattern)
+        }
         usable_parts = {
             pattern.part
             for source in parsed_slides
             for pattern in source.patterns
-            if pattern.part in PARTS and part_is_usable(style, pattern.part)
+            if pattern.part in PARTS and pattern.part not in m7_image_parts
+            and part_is_usable(style, pattern.part)
         }
         complete_layout = bool(style.get("frame")) and all(
             all(key in style.get(f"{part}.{role}", {}) for key in ("x", "y", "w", "h"))
@@ -1100,7 +1116,7 @@ def generate(
                         and part_is_usable(style, "band")):
             captured = io.StringIO()
             with contextlib.redirect_stdout(captured):
-                m6_generate.generate(pptx_path, qmd_path, style_path)
+                m6_generate.generate(pptx_path, qmd_path, style_path, skip_parts=m7_image_parts)
             m6_warnings = [
                 line.removeprefix("[WARN] ")
                 for line in captured.getvalue().splitlines()
