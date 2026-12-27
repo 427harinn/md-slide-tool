@@ -90,6 +90,31 @@ Apply Template materials when deciding whether to add or change color roles. Rev
 - Follow the user's instructions about whether AI-generated images may be used.
 - Keep each image's original aspect ratio; crop it to fill a frame instead of stretching it.
 
+## Charts
+
+Use a chart when the audience needs to see a comparison, a trend, or a composition in numbers, and the shape of the data carries the point better than the figures alone. When only one or two values matter, show the numbers themselves instead of drawing a chart around them.
+
+There is no chart element and no automatic scale, axis, or label calculation. Charts are drawn from the ordinary elements (rectangles, ellipses, lines, and text), so the producer calculates every position and size from the data before writing QMD. Follow the coordinate calculation and verification procedure in [`AI_DECK_WORKFLOW.md`](AI_DECK_WORKFLOW.md); a calculation error becomes a false statement in the figure, so the verification step is part of producing a chart, not an optional extra.
+
+Choose the chart type by the relationship the audience must read:
+
+- **Bar chart** for comparing values across categories or periods. Draw each bar as a rectangle whose length is proportional to its value.
+- **Line chart** for continuous change over an ordered axis such as time. Draw one line element per segment between adjacent points, and mark each data point (for example with a small ellipse) so the measured positions stay visible.
+- **100% stacked bar** for composition (shares of a whole). A pie chart cannot be drawn directly because there is no sector (pie/arc) shape; do not approximate one with many small shapes, which makes manual editing and re-import heavy. Use a stacked bar with a legend instead.
+
+Present axes and labels so the chart can be read without guessing:
+
+- Start bar and stacked-bar scales at zero. For a line chart, also start at zero unless the variation would be invisible; if the axis does not start at zero, make the starting value explicit on the axis.
+- Round the axis maximum up to a readable value above the largest data point, and use even tick intervals (for example 0, 200, 400, 600) rather than intervals derived from the data maximum.
+- Show the unit once, in the axis title or chart heading (for example "New registrations (people)"), not on every label.
+- Put a value label on each bar, point, or segment when the exact figure matters; keep tick labels for scale. Do not make the audience estimate a value the slide depends on.
+- Keep gridlines light and few. The axis line itself is a functional line, not decoration.
+- Label categories directly under or beside their bars or points. Use a legend only when series or segments cannot be labeled in place, and keep legend order and colors consistent with the chart.
+
+Color follows the template materials and their roles, as elsewhere. A single series normally uses one material color; distinguish series by color only when the audience must tell them apart, use the closest suitable template materials, and keep the same color meaning the same series on every page. Do not introduce a new color role just to make a chart look varied.
+
+Do not distort the data for appearance: bar lengths, point positions, and segment widths must stay proportional to the values, categories must not be reordered to exaggerate a trend unless the ordering itself is the message and is stated, and a truncated or broken axis must be visible as such. If data changes, recalculate the coordinates and regenerate the chart as a whole; stretching one bar or moving one point by hand breaks the proportion between the figure and the numbers.
+
 ## Presenter notes
 
 The user can specify notes for every page, no notes, selected pages only, or another scope. If no scope is specified, the default is to write notes for every page. When notes are requested, write speakable sentences in a style appropriate to the presenter and audience. Explain what the on-slide material means, with relevant examples, reasoning, conditions, evidence or demo cues. A brief restatement can orient the speaker; do not merely read every slide item aloud. Connect pages where the relationship needs explanation, not by adding a standard closing or transition to every page. Do not invent the presenter's experience, feelings or recommendations. Keep essential conditions on screen when the audience needs them there.
@@ -120,6 +145,7 @@ After production, a reviewer other than the producer (for example, an independen
 - [ ] **Decorative accent lines:** Flag any added title rule, heading or edge bar, top/bottom color bar, or card/callout stripe that is neither template material nor specified design. Do not flag existing master/sample decoration or functional dividers, connectors, axes, or table rules.
 
 - [ ] **Overlaps:** Do any elements overlap unintentionally, including numbers, labels, arrows, or captions covering text or card borders?
+- [ ] **Charts:** For every chart, confirm the type matches the relationship (comparison, trend, or composition), the scale starts at zero or the non-zero start is explicit, tick intervals are even, the unit is shown, and value/category labels are readable without overlap. Verify bar lengths, point positions, or segment widths are proportional to the source values using the producer's recorded reverse calculation; a chart whose proportions do not match its numbers is a failed item, not an advisory one.
 - [ ] **Overflow and bounds:** Does any text overflow its box, break unnaturally mid-word, shrink unintentionally, or extend beyond the slide or its card?
 - [ ] **Image display:** Does every image actually appear, with the intended crop and aspect ratio, and without unintended reuse of the same image?
 - [ ] **Master elements:** Are template master elements such as logos, copyright notices, and page furniture visible and not covered or hidden by added shapes?
