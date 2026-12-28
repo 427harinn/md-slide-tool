@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m2_identity import atomic_write_text, new_id, validate_id
+from m2_identity import (
+    SLIDE_ID_GUIDANCE, atomic_write_text, canonical_slide_id,
+    heading_slide_id, new_id, replace_heading_slide_id,
+)
 from m6_style import parse_style, part_is_usable
 
 
@@ -48,7 +51,12 @@ def set_attr(line: str, key: str, value: str) -> str:
         separator = re.match(r"\s*", match.group(0)).group(0)
         attrs = match.group(1).strip()
         body = prefix.rstrip()
-        attrs = f'{attrs} {key}="{value}"'.strip()
+        if re.search(rf'(?:^|\s){re.escape(key)}\s*=', attrs):
+            attrs = re.sub(
+                rf"(?<![\w-]){re.escape(key)}\s*=\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
+                f'{key}="{value}"', attrs, count=1)
+        else:
+            attrs = f'{attrs} {key}="{value}"'.strip()
     else:
         separator = " "
         attrs = f'{key}="{value}"'
@@ -81,11 +89,12 @@ def main() -> int:
     output_lines: List[str] = []
     source_lines: List[str] = []
     in_front_matter = False
-    slide_ids = set()
+    slide_ids = {}
     in_fence = False
     fence_token = ""
 
-    # Validate IDs already present before generating any replacements.
+    # Validate heading identity attributes before generating any replacements.
+    slide_number = 0
     for i, line in enumerate(lines):
         stripped = line.strip()
         if i == 0 and stripped == "---":
@@ -108,15 +117,23 @@ def main() -> int:
 
         heading_match = HEADING_PATTERN.match(line)
         if heading_match:
-            attrs_match = re.search(r"\{([^{}]*)\}\s*$", heading_match.group(1))
-            attrs = parse_attrs(attrs_match.group(1) if attrs_match else None)
-            sid = attrs.get("slide-id")
-            if sid:
-                if not validate_id(sid, "slide"):
-                    raise ValueError(f"invalid slide-id: {sid}")
+            slide_number += 1
+            try:
+                heading_title, sid = heading_slide_id(heading_match.group(1).strip())
+            except ValueError as exc:
+                raise ValueError(f"slide {slide_number} ({heading_match.group(1).strip()}): {exc}. {SLIDE_ID_GUIDANCE}") from exc
+            if sid and canonical_slide_id(sid):
                 if sid in slide_ids:
-                    raise ValueError(f"duplicate slide-id: {sid}")
-                slide_ids.add(sid)
+                    prior_number, prior_title = slide_ids[sid]
+                    raise ValueError(
+                        f"duplicate slide-id {sid!r}: slide {prior_number} ({prior_title}) and "
+                        f"slide {slide_number} ({heading_title}). Restore distinct saved UUIDs, "
+                        "or omit the ID only for a new slide. " + SLIDE_ID_GUIDANCE
+                    )
+                slide_ids[sid] = (slide_number, heading_title)
+            # Non-canonical (human-readable) IDs such as "cover" or
+            # "slide-01" are replaced with slide-<UUID> in the second pass
+            # below, with a warning, instead of failing the render.
 
 
     in_front_matter = False
@@ -124,6 +141,7 @@ def main() -> int:
     fence_token = ""
     in_pattern_div = False
     render_pattern_div = True
+    slide_number = 0
     for i, line in enumerate(lines):
         stripped = line.strip()
 
@@ -185,12 +203,38 @@ def main() -> int:
 
         heading_match = HEADING_PATTERN.match(line)
         if heading_match:
+            slide_number += 1
             raw_heading = heading_match.group(1).strip()
-            attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
-            attrs = parse_attrs(attrs_match.group(1) if attrs_match else None)
-            slide_id = attrs.get("slide-id") or new_id("slide")
-            if not attrs.get("slide-id"):
-                line = set_attr(line, "slide-id", slide_id)
+            heading_title, existing_id = heading_slide_id(raw_heading)
+            if existing_id and canonical_slide_id(existing_id):
+                slide_id = existing_id
+            else:
+                slide_id = new_id("slide")
+                while slide_id in slide_ids:
+                    slide_id = new_id("slide")
+                slide_ids[slide_id] = (slide_number, heading_title)
+                if existing_id:
+                    updated_heading = replace_heading_slide_id(raw_heading, slide_id)
+                    start, end = heading_match.span(1)
+                    line = line[:start] + updated_heading + line[end:]
+                else:
+                    attr_block = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
+                    if attr_block:
+                        insert_at = heading_match.start(1) + attr_block.end() - 1
+                        line = line[:insert_at] + f' slide-id="{slide_id}"' + line[insert_at:]
+                    else:
+                        start, end = heading_match.span(1)
+                        updated_heading = f'{raw_heading} {{slide-id="{slide_id}"}}'
+                        line = line[:start] + updated_heading + line[end:]
+                if existing_id:
+                    # M7-WARNING lines are collected by the MCP server into
+                    # the response "warnings" list. The replacement is
+                    # written back to the source QMD below, so later renders
+                    # keep this canonical ID instead of changing it again.
+                    print(
+                        f'M7-WARNING: slide {slide_number} ({heading_title!r}) slide-id '
+                        f'"{existing_id}" -> "{slide_id}". {SLIDE_ID_GUIDANCE}'
+                    )
             output_lines.append(line)
             source_lines.append(line)
             continue

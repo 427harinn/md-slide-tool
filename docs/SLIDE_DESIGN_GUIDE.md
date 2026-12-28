@@ -133,8 +133,25 @@ Classify each finding as a failed checklist item or an advisory improvement, wit
 See [SLIDE_COMPOSITION_EXAMPLES.md](SLIDE_COMPOSITION_EXAMPLES.md) for optional composition and QMD syntax examples. MCP clients can retrieve it with `get_creation_guide(include_examples=True)`.
 
 
-## ???????????
+## QMD headings and slide-id
 
-freeform???? `preserved_elements` ???????PowerPoint???????????????????QMD????? `locked: true` ??????????????manifest?????????????????????????????????????????????????????QMD???????????????????????????????????
+構文断片です。これ単体は生成用ではありません。freeform では各ページに有効な slide-elements を置いてください。通常本文との併記は品質ゲートで incomplete になります。
 
-????? `deck_get_qmd` ? render / update / preview ???????????????????????????????????`deck_update` ? `unlock_preserved=["<slide_id>:<element_id>"]` ????????????????????????????PPTX???????? `deck_import_freeform_edits` ???????????????????????????? `discard_manual_edits=true` ??????
+In freeform (the default) and legacy decks, do not write a slide-id in headings. Write the title only:
+
+```markdown
+## Cover
+
+## Goals
+
+- First goal
+- Second goal
+```
+
+The server assigns a `slide-<UUID>` ID automatically and writes it back to the saved QMD; keep that saved value unchanged in later revisions. If you write slide-id yourself it must be `slide-<UUID>` format (for example `## Goals {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}`). Human-readable IDs such as `cover`, `goals` or `slide-01` are automatically replaced with `slide-<UUID>` and reported in `warnings`; do not invent them. The only exception is separated mode, where the heading slide-id is a matching key that must equal the `design_yaml` `slide_id` for that page (for example `## Intro {slide-id="intro"}` with `slide_id: intro`); that key is separated-only and must not be copied into freeform or legacy headings.
+
+AI authoring must use the MCP API as the production path. Do not hide a failed MCP generation by assembling and delivering a substitute PPTX. Human-operated GUI/CLI manual edits and imports, plus internal python-pptx use, remain supported. If generation fails, fix the QMD and retry with deck_render/deck_update; if it still cannot be generated, report the deck as incomplete with the error.
+
+## Preserved manual edits (freeform)
+
+For freeform decks, manual PowerPoint edits are imported back to QMD with `deck_import_freeform_edits`. Details that cannot be represented in QMD are preserved as the full saved shape, and the preservation list is exposed as `preserved_elements` by `deck_get_qmd` and the render/update/preview summaries. `locked: true` in QMD is an informational marker; the deck-local manifest (`deck.preserved.yaml`) is the source of truth, and AI-authored updates must not change or remove a locked design. Remove selected preservation entries only by explicitly passing `unlock_preserved=["<slide_id>:<element_id>"]` to `deck_update`; normal updates never unlock entries. If the saved PPTX changed since the last render/import, call `deck_import_freeform_edits` before `deck_update`, or pass `discard_manual_edits=true` to explicitly overwrite those edits. Separated and legacy manual edits cannot be imported or preserved.

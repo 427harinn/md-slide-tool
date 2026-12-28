@@ -1,5 +1,13 @@
 # TEST_PLAN
 
+## Slide identity correction boundary (PR #114)
+
+- Exercise new freeform/legacy headings with omitted, repeated human-readable, and canonical slide IDs. Verify only real heading attributes are parsed, noncanonical values receive unique UUIDs and one location-aware old-to-new warning each, other attributes remain unchanged, persisted QMD is stable on the next render, and duplicate canonical IDs show both page numbers/titles without changing saved files.
+- Exercise MCP `deck_update` identity reconciliation: saved UUIDs survive rename/reorder, unprotected unique-title fallback remains available, and preserved pages missing/duplicating their saved UUID stop before any QMD/PPTX/manifest write. Verify a real preserved PPTX shape remains on its UUID page after rename/reorder; explicit `unlock_preserved` remains the only removal path.
+- Verify separated key matching is unchanged, and direct/internal freeform generation plus `element-id` tests continue to pass. Error details vary by mode/cause; image, dependency, and connection failures must not receive slide-ID instructions.
+- Verify executable freeform guide example has effective `slide-elements` on every page, syntax fragments are labeled, and instructions preserve normal human GUI/CLI editing, imports, and internal `python-pptx` use while prohibiting AI substitute-PPTX delivery after MCP failure.
+- Run `tests.test_m2_stable_ids_assets`, `tests.test_freeform_pptx`, `tests.test_freeform_import`, `tests.test_mcp_server`, separated tests identified in source, then `npm test`, `py_compile`, and `git diff --check`. Separate existing baseline failures and all skips from PASS. Record MCP API render/update QMD, warning, preview and preserved-shape evidence.
+
 ## Stronger template material and independent visual audit (2026-12-16)
 
 - Assert MCP instructions direct the producer to get_creation_guide, which returns both canonical documents; assert the workflow defines the ordered retrieval and pre-QMD design/material inventory.
@@ -17,7 +25,7 @@
 
 ## AI deck authoring workflow (2026-12-14)
 
-- Assert the `deck_render`, `deck_update`, `deck_upload_image`, and `deck_preview` descriptions contain the required single-deck freeform route, image element flow, notes coverage check, and no-GUI rule.
+- Assert the `deck_render`, `deck_update`, `deck_upload_image`, and `deck_preview` descriptions contain the required single-deck freeform route, image element flow, notes coverage check, and AI-only substitute-PPTX prohibition; preserve allowed manual editing/import behavior.
 - Assert a successful new-deck response tells the AI to preserve `deck_id`, update QMD through `deck_update`, inspect `deck_get_qmd` and all previews, and require complete presenter notes.
 - Create a synthetic PPTX with one noted and one unnoted slide and verify the rendered response reports each slide and `presenter_notes.complete=false`; verify complete notes report true.
 - Review `docs/AI_DECK_WORKFLOW.md`, README, and AGENTS.md for consistent required steps and tool refresh guidance. Confirm tool names, argument lists, and templates are unchanged.
