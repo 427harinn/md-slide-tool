@@ -31,9 +31,9 @@ from pptx.parts.image import ImagePart
 from pptx.parts.image import Image as PptxImage
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 try:
-    from .m2_identity import canonical_slide_id, heading_slide_id
+    from .m2_identity import canonical_slide_id, heading_slide_id, replace_heading_slide_id
 except ImportError:
-    from m2_identity import canonical_slide_id, heading_slide_id
+    from m2_identity import canonical_slide_id, heading_slide_id, replace_heading_slide_id
 
 
 FORMAT_MARKER = "md-slide-tool-format"
@@ -258,10 +258,11 @@ def _split_slides(body: str, slide_level: int = 2) -> list[dict[str, Any]]:
         heading = HEADING_RE.match(line)
         if heading and len(heading.group(1)) == slide_level and not in_notes and not in_code_fence:
             raw_title = heading.group(2)
-            attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_title)
-            attrs = dict(re.findall(r'([\w-]+)\s*=\s*["\']([^"\']*)["\']', attrs_match.group(1))) if attrs_match else {}
-            title = raw_title[:attrs_match.start()].strip() if attrs_match else raw_title
-            current = {"level": slide_level, "title": title, "lines": pending, "notes": "", "slide_id": attrs.get("slide-id")}
+            try:
+                title, slide_id = heading_slide_id(raw_title)
+            except ValueError as exc:
+                raise FreeformError(f"malformed slide heading: {exc}") from exc
+            current = {"level": slide_level, "title": title, "lines": pending, "notes": "", "slide_id": slide_id}
             slides.append(current)
             pending = []
         elif current is None:
@@ -275,7 +276,8 @@ def _split_slides(body: str, slide_level: int = 2) -> list[dict[str, Any]]:
 
 def _persist_missing_slide_ids(qmd_path: Path, text: str, slide_level: int,
                                replacement_warnings: list[str] | None = None,
-                               replace_noncanonical: bool = False) -> str:
+                               replace_noncanonical: bool = False,
+                               persist: bool = True) -> str:
     """Persist missing IDs; public MCP callers may opt into harmless-value replacement."""
     newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
@@ -352,25 +354,24 @@ def _persist_missing_slide_ids(qmd_path: Path, text: str, slide_level: int,
                 )
             seen[slide_id] = (slide_number, title_text)
             if submitted_id is None or (replace_value and replace_noncanonical):
-                attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_title)
-                content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
-                attrs = attrs_match.group(1).strip() if attrs_match else ""
                 if replace_value:
-                    attrs = re.sub(
-                        r"(?<![\w-])slide-id\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s{}]+)",
-                        f'slide-id="{slide_id}"', attrs, count=1)
+                    updated_title = replace_heading_slide_id(raw_title, slide_id)
                     if replacement_warnings is not None:
                         replacement_warnings.append(
                             f'slide {slide_number} ({title_text!r}) slide-id "{submitted_id}" -> "{slide_id}"')
                 else:
+                    attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_title)
+                    content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
+                    attrs = attrs_match.group(1).strip() if attrs_match else ""
                     attrs = f'{attrs} slide-id="{slide_id}"'.strip()
-                bare = f"{heading.group(1)} {content} {{{attrs}}}"
+                    updated_title = f"{content} {{{attrs}}}"
+                bare = f"{heading.group(1)} {updated_title}"
                 ending = line[len(line.rstrip("\r\n")):]
                 line = bare + (ending or newline)
                 changed = True
         output.append(line)
     result = "".join(output)
-    if changed:
+    if changed and persist:
         original = qmd_path.read_bytes()
         bom = b"\xef\xbb\xbf" if original.startswith(b"\xef\xbb\xbf") else b""
         qmd_path.write_bytes(bom + result.encode("utf-8"))
@@ -456,15 +457,14 @@ def preserve_matching_slide_ids(body: str, previous_body: str, slide_level: int 
                 seen[slide_id] = (slide_number, title)
                 content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
                 if submitted_id is not None:
-                    attrs = re.sub(
-                        r"(?<![\w-])slide-id\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s{}]+)",
-                        f'slide-id="{slide_id}"', attrs, count=1)
+                    updated_title = replace_heading_slide_id(raw_title, slide_id)
                     if replacement_warnings is not None:
                         replacement_warnings.append(f'slide {slide_number} ({title!r}) slide-id "{submitted_id}" -> "{slide_id}"')
                 else:
                     attrs = f'{attrs} slide-id="{slide_id}"'.strip()
-                content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
-                bare = f"{heading.group(1)} {content} {{{attrs}}}"
+                    content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
+                    updated_title = f"{content} {{{attrs}}}"
+                bare = f"{heading.group(1)} {updated_title}"
                 line = bare + (line[len(line.rstrip("\r\n")):] or newline)
         output.append(line)
     return "".join(output)

@@ -612,6 +612,52 @@ print(json.dumps(results))
             self.assertEqual(server._sha256(qmd), before)
             render.assert_not_called()
 
+    def test_legacy_duplicate_canonical_ids_fail_before_any_deck_file_changes(self):
+        slide_id = "slide-123e4567-e89b-42d3-a456-426614174000"
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text(f'## First {{slide-id="{slide_id}"}}\n\n## Second {{slide-id="slide-223e4567-e89b-42d3-a456-426614174000"}}\n', encoding="utf-8")
+            pptx = deck / "deck.pptx"
+            pptx.write_bytes(b"legacy pptx bytes")
+            manifest = deck / "deck.preserved.yaml"
+            manifest.write_text("entries: []\n", encoding="utf-8")
+            metadata_path = deck / "deck.json"
+            metadata_path.write_text(json.dumps({"generation_mode": "legacy"}), encoding="utf-8")
+            paths = [qmd, pptx, manifest, metadata_path]
+            before = {path: server._sha256(path) for path in paths}
+            submitted = f'## Submitted A {{slide-id="{slide_id}"}}\n\n## Submitted B {{slide-id="{slide_id}"}}\n'
+            with patch.object(server, "_read_deck", return_value=(deck, {"generation_mode": "legacy"}, qmd)), \
+                 patch.object(server, "_run_render") as render:
+                response = server.deck_update("d" * 32, submitted)
+            payload = json.loads(response[0].text)
+            self.assertEqual(payload["status"], "failed")
+            self.assertIn("slide 1 (Submitted A)", payload["error"])
+            self.assertIn("slide 2 (Submitted B)", payload["error"])
+            self.assertEqual({path: server._sha256(path) for path in paths}, before)
+            render.assert_not_called()
+
+    def test_preserved_duplicate_uuid_diagnostic_names_saved_and_both_submitted_pages(self):
+        import yaml
+        slide_id = "slide-123e4567-e89b-42d3-a456-426614174000"
+        with tempfile.TemporaryDirectory() as directory:
+            deck = Path(directory)
+            qmd = deck / "deck.qmd"
+            qmd.write_text(f'---\nmd-slide-tool-format: freeform-v1\n---\n\n## Saved {{slide-id="{slide_id}"}}\n', encoding="utf-8")
+            manifest = deck / "deck.preserved.yaml"
+            manifest.write_text(yaml.safe_dump({"entries": [{"slide_id": slide_id, "element_id": "manual"}]}), encoding="utf-8")
+            before = server._sha256(qmd)
+            body = f'## Submitted A {{slide-id="{slide_id}"}}\n\n## Submitted B {{slide-id="{slide_id}"}}\n'
+            with patch.object(server, "_read_deck", return_value=(deck, {"generation_mode": "freeform"}, qmd)), \
+                 patch.object(server, "_run_render") as render:
+                response = server.deck_update("e" * 32, body)
+            error = json.loads(response[0].text)["error"]
+            self.assertIn("slide 1 (Saved)", error)
+            self.assertIn("slide 1 (Submitted A)", error)
+            self.assertIn("slide 2 (Submitted B)", error)
+            self.assertEqual(server._sha256(qmd), before)
+            render.assert_not_called()
+
     def test_mcp_render_replaces_actual_heading_ids_and_warns_after_match(self):
         template = Path(__file__).parents[1] / "mcp" / "templates" / "company_blue"
         with tempfile.TemporaryDirectory() as directory:
@@ -688,7 +734,8 @@ print(json.dumps(results))
             }, sort_keys=False), encoding="utf-8")
             metadata = {"generation_mode": "freeform", "pptx_sha256": server._sha256(pptx)}
             (deck / "deck.json").write_text(json.dumps(metadata), encoding="utf-8")
-            body = f'## Second {{slide-id="{second_id}"}}\n\n## Renamed first {{slide-id="{first_id}"}}\n'
+            body = (f'## Second {{slide-id="{second_id}"}}\n\n'
+                    f'## Renamed first {{custom="example slide-id=cover" slide-id={first_id}}}\n')
 
             def render(_deck_id):
                 warnings = freeform_pptx.generate(pptx, qmd)
@@ -708,7 +755,8 @@ print(json.dumps(results))
             self.assertEqual((shape.left, shape.top, shape.width, shape.height), (Cm(2), Cm(3), Cm(4), Cm(2)))
             self.assertFalse(any(shape.name == "mdst-freeform-manual-1" for slide in rendered.slides if slide.name == second_id for shape in slide.shapes))
             saved = qmd.read_text(encoding="utf-8")
-            self.assertLess(saved.index(f'slide-id="{second_id}"'), saved.index(f'slide-id="{first_id}"'))
+            self.assertLess(saved.index(f'slide-id="{second_id}"'), saved.index(f'slide-id={first_id}'))
+            self.assertIn('custom="example slide-id=cover"', saved)
 
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
         self.assertIn("Design each page's information relationships before positions and formatting", server.MCP_INSTRUCTIONS)

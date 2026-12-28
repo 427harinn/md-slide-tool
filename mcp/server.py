@@ -1196,6 +1196,7 @@ def _preserved_identity_error(body: str, previous_body: str, entries: list[dict[
     if not protected:
         return None
     counts: dict[str, int] = {}
+    submitted_pages: dict[str, list[str]] = {}
     in_fence: tuple[str, int] | None = None
     in_notes = False
     slide_number = 0
@@ -1221,6 +1222,7 @@ def _preserved_identity_error(body: str, previous_body: str, entries: list[dict[
                 return f"slide {slide_number}: {exc}"
             if slide_id:
                 counts[slide_id] = counts.get(slide_id, 0) + 1
+                submitted_pages.setdefault(slide_id, []).append(f"slide {slide_number} ({_title})")
     missing = sorted(slide_id for slide_id in protected if counts.get(slide_id) != 1)
     if not missing:
         return None
@@ -1229,7 +1231,9 @@ def _preserved_identity_error(body: str, previous_body: str, entries: list[dict[
     for number, slide in enumerate(_split_slides(previous_body, slide_level), start=1):
         if slide.get("slide_id") in missing:
             old_titles[slide["slide_id"]] = f"slide {number} ({slide.get('title', '')})"
-    pages = ", ".join(f"{old_titles.get(slide_id, slide_id)} [{slide_id}]" for slide_id in missing)
+    pages = ", ".join(
+        f"{old_titles.get(slide_id, slide_id)} -> {', '.join(submitted_pages.get(slide_id, [])) or 'no submitted page'} [{slide_id}]"
+        for slide_id in missing)
     return ("Preserved slide identity is missing or ambiguous for " + pages + ". Restore each saved UUID "
             "from deck_get_qmd before updating, or explicitly remove its preservation entry with "
             "unlock_preserved=[\"<slide_id>:<element_id>\"]. No files were changed.")
@@ -2301,6 +2305,21 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
                                                   slide_level, requested_unlocks)
         else:
             locked_changes = []
+        if new_mode in {"freeform", "legacy"}:
+            # Run the same canonical-ID validator used by generation before any deck files change.
+            scripts_path = str(ROOT / "scripts")
+            if scripts_path not in sys.path:
+                sys.path.insert(0, scripts_path)
+            from freeform_pptx import FreeformError, _front_matter, _persist_missing_slide_ids
+            try:
+                current_metadata, _ = _front_matter(qmd.read_text(encoding="utf-8"))
+                fmt = current_metadata.get("format")
+                pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
+                slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
+                _persist_missing_slide_ids(qmd, qmd_body, slide_level, persist=False)
+            except (FreeformError, ValueError) as exc:
+                return _failed_render_response(
+                    {"deck_id": deck_id, "status": "failed", "error": str(exc)}, new_mode)
         # Identity preflight above is read-only. Check unsaved PPTX edits only after it passes.
         if pptx_path.is_file():
             current_hash = _sha256(pptx_path)

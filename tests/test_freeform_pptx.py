@@ -319,6 +319,26 @@ class FreeformGenerationTests(unittest.TestCase):
         # No title match: left for prepare-qmd to replace with a warning.
         self.assertIn('## New {slide-id="goals"}', preserved)
 
+    def test_unquoted_slide_id_is_rendered_and_only_actual_attribute_is_replaced(self):
+        slide_id = "slide-123e4567-e89b-42d3-a456-426614174000"
+        self._write(f'## Cover {{custom="example slide-id=cover" slide-id={slide_id}}}\n')
+        slides = freeform_pptx._split_slides(self.qmd.read_text(encoding="utf-8"))
+        self.assertEqual(slides[0]["slide_id"], slide_id)
+        freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(Presentation(str(self.output)).slides[0].name, slide_id)
+
+        self._write('## Cover {custom="example slide-id=cover" slide-id="cover"}\n')
+        warnings = []
+        freeform_pptx._persist_missing_slide_ids(
+            self.qmd, self.qmd.read_text(encoding="utf-8"), 2, warnings, replace_noncanonical=True)
+        saved = self.qmd.read_text(encoding="utf-8")
+        replaced = re.search(r'slide-id="(slide-[0-9a-f-]{36})"', saved).group(1)
+        self.assertIn('custom="example slide-id=cover"', saved)
+        self.assertEqual(saved.count(f'slide-id="{replaced}"'), 1)
+        self.assertEqual(warnings, [f'slide 1 (\'Cover\') slide-id "cover" -> "{replaced}"'])
+        freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(Presentation(str(self.output)).slides[0].name, replaced)
+
     def test_mcp_replaces_each_human_id_while_internal_generate_keeps_its_contract(self):
         self._write(
             '## Cover {slide-id="cover"}\n\n'

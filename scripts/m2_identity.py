@@ -33,16 +33,16 @@ def canonical_slide_id(value: str) -> bool:
     return validate_id(value, "slide")
 
 
-def heading_slide_id(raw_heading: str) -> tuple[str, str | None]:
-    """Return heading title and its single slide-id, rejecting malformed attributes."""
+def _heading_slide_id_parts(raw_heading: str) -> tuple[str, str | None, tuple[int, int] | None]:
+    """Return title, slide-id, and the exact value span inside the heading."""
     match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
     if match is None:
         if "{" in raw_heading or "}" in raw_heading:
             raise ValueError("malformed slide heading attributes; use one valid {...} attribute block")
-        return raw_heading.strip(), None
+        return raw_heading.strip(), None, None
     attrs = match.group(1)
     title = raw_heading[:match.start()].strip()
-    found: list[str] = []
+    found: list[tuple[str, tuple[int, int]]] = []
     pos = 0
     while pos < len(attrs):
         while pos < len(attrs) and attrs[pos].isspace():
@@ -68,7 +68,8 @@ def heading_slide_id(raw_heading: str) -> tuple[str, str | None]:
             end = attrs.find(quote, pos + 1)
             if end < 0:
                 raise ValueError("malformed slide heading attributes; close quoted attribute values")
-            value = attrs[pos + 1:end]
+            value_start = pos + 1
+            value = attrs[value_start:end]
             pos = end + 1
             if pos < len(attrs) and not attrs[pos].isspace():
                 raise ValueError("malformed slide heading attributes; separate attributes with spaces")
@@ -76,18 +77,34 @@ def heading_slide_id(raw_heading: str) -> tuple[str, str | None]:
             end = pos
             while end < len(attrs) and not attrs[end].isspace():
                 end += 1
-            value = attrs[pos:end]
+            value_start = pos
+            value = attrs[value_start:end]
             pos = end
         if key == "slide-id":
-            found.append(value)
+            found.append((value, (match.start(1) + value_start, match.start(1) + end)))
     if len(found) > 1:
         raise ValueError("slide heading has duplicate slide-id attributes")
     if not found:
-        return title, None
-    value = found[0]
+        return title, None, None
+    value, span = found[0]
     if not value:
         raise ValueError("malformed slide-id attribute; use slide-id=\"slide-<UUID>\"")
+    return title, value, span
+
+
+def heading_slide_id(raw_heading: str) -> tuple[str, str | None]:
+    """Return heading title and its single slide-id, rejecting malformed attributes."""
+    title, value, _span = _heading_slide_id_parts(raw_heading)
     return title, value
+
+
+def replace_heading_slide_id(raw_heading: str, value: str) -> str:
+    """Replace only the slide-id value token, preserving every other attribute byte."""
+    _title, current, span = _heading_slide_id_parts(raw_heading)
+    if current is None or span is None:
+        raise ValueError("slide heading has no slide-id attribute")
+    start, end = span
+    return raw_heading[:start] + value + raw_heading[end:]
 
 
 def atomic_write_text(path: Path, content: str) -> None:
