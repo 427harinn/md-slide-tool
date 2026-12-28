@@ -23,4 +23,37 @@ if (-not (Test-McpInitializeResponse $MatchingJson)) { throw "Matching JSON resp
 if (-not (Test-McpInitializeResponse $MatchingSse)) { throw "Matching SSE response was rejected." }
 if (Test-McpInitializeResponse $OtherServer) { throw "An unrelated MCP server was accepted." }
 if (Test-McpInitializeResponse "not json") { throw "Malformed MCP response was accepted." }
-Write-Output "Launcher parser and MCP identity checks: PASS (4 cases)"
+$StopPath = Join-Path $Root "launcher\stop-managed-mcp.ps1"
+$StopSource = Get-Content -LiteralPath $StopPath -Raw
+$StopTokens = $null
+$StopErrors = $null
+[System.Management.Automation.Language.Parser]::ParseFile($StopPath, [ref]$StopTokens, [ref]$StopErrors) | Out-Null
+if ($StopErrors.Count) { throw "Stop helper does not parse in Windows PowerShell 5.1." }
+if ($StopSource.Contains('.Contains($ExpectedServer, [StringComparison]')) { throw "Stop helper uses a non-PS5.1 String.Contains overload." }
+foreach ($Required in @("md-slide-tool-mcp-launcher", "Get-NetTCPConnection", "repository_root", "ConfirmedByUser", "StartTime", "Stop-Process -Id", "management information was preserved")) {
+    if (-not $StopSource.Contains($Required)) { throw "Stop helper is missing the required guard: $Required" }
+}
+$StartSource = Get-Content -LiteralPath $LauncherPath -Raw
+$StartTokens = $null
+$StartErrors = $null
+[System.Management.Automation.Language.Parser]::ParseFile($LauncherPath, [ref]$StartTokens, [ref]$StartErrors) | Out-Null
+if ($StartErrors.Count) { throw "Start helper does not parse in Windows PowerShell 5.1." }
+foreach ($Required in @("Test-ManagedMcpForRepository", '-or (Test-ManagedMcpForRepository)', "mcp_root_unverified")) {
+    if (-not $StartSource.Contains($Required)) { throw "Start helper does not enforce selected repository identity: $Required" }
+}
+$PreviousLocalAppData = $env:LOCALAPPDATA
+$TestLocalAppData = Join-Path $Root ".tmp-launcher-stop-test"
+try {
+    $env:LOCALAPPDATA = $TestLocalAppData
+    $TestState = Join-Path $TestLocalAppData "md-slide-tool\launcher"
+    New-Item -ItemType Directory -Force -Path $TestState | Out-Null
+    Set-Content -LiteralPath (Join-Path $TestState "mcp-server.pid") -Value "2147483647" -Encoding ascii
+    @{ pid = 2147483647; start_time_utc = [DateTime]::UtcNow.ToString("O"); executable = (Join-Path $Root ".venv-mcp\Scripts\python.exe"); server_script = (Join-Path $Root "mcp\server.py"); repository_root = $Root } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $TestState "mcp-server.identity.json") -Encoding utf8
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $StopPath -RepositoryRoot $Root -CheckOnly | Out-Null
+    if ($LASTEXITCODE -ne 3) { throw "A stale PID was not rejected safely (exit code $LASTEXITCODE)." }
+    if (-not (Test-Path (Join-Path $TestState "mcp-server.pid")) -or -not (Test-Path (Join-Path $TestState "mcp-server.identity.json"))) { throw "Stale management information was deleted." }
+} finally {
+    $env:LOCALAPPDATA = $PreviousLocalAppData
+    if (Test-Path $TestLocalAppData) { Remove-Item -LiteralPath $TestLocalAppData -Recurse -Force }
+}
+Write-Output "Launcher parser, MCP identity, start/stop safety checks: PASS (16 assertions)"

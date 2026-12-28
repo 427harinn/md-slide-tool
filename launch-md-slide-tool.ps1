@@ -158,10 +158,40 @@ function Ensure-McpDependencies {
     }
 }
 
+function Test-ManagedMcpForRepository {
+    $PidFile = Join-Path $StateRoot "mcp-server.pid"
+    $IdentityFile = Join-Path $StateRoot "mcp-server.identity.json"
+    if (-not (Test-Path -LiteralPath $PidFile -PathType Leaf) -or -not (Test-Path -LiteralPath $IdentityFile -PathType Leaf)) { return $false }
+    try {
+        $ManagedPid = [int](Get-Content -LiteralPath $PidFile -Raw).Trim()
+        $Identity = Get-Content -LiteralPath $IdentityFile -Raw | ConvertFrom-Json
+        if ([int]$Identity.pid -ne $ManagedPid -or [string]::IsNullOrWhiteSpace([string]$Identity.repository_root)) { return $false }
+        $ProcessInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ManagedPid" -ErrorAction SilentlyContinue
+        if (-not $ProcessInfo) { return $false }
+        $ExpectedRoot = [IO.Path]::GetFullPath($Root)
+        $ExpectedPython = [IO.Path]::GetFullPath($VenvPython)
+        $ExpectedServer = [IO.Path]::GetFullPath((Join-Path $Root "mcp\server.py"))
+        $ActualExecutable = [IO.Path]::GetFullPath([string]$ProcessInfo.ExecutablePath)
+        $ActualStartTime = [Diagnostics.Process]::GetProcessById($ManagedPid).StartTime.ToUniversalTime()
+        $RecordedStartTime = [DateTimeOffset]::Parse([string]$Identity.start_time_utc).UtcDateTime
+        $ServerToken = '(?:^|\s)-u\s+(?:"' + [Regex]::Escape($ExpectedServer) + '"|' + [Regex]::Escape($ExpectedServer) + ')(?=\s|$)'
+        $RootMatches = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$Identity.repository_root), $ExpectedRoot)
+        $ExecutableMatches = [StringComparer]::OrdinalIgnoreCase.Equals($ActualExecutable, $ExpectedPython) -and [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$Identity.executable), $ExpectedPython)
+        $ScriptMatches = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$Identity.server_script), $ExpectedServer) -and [Regex]::IsMatch([string]$ProcessInfo.CommandLine, $ServerToken, [Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+        $StartMatches = [Math]::Abs(($ActualStartTime - $RecordedStartTime).TotalSeconds) -lt 2
+        if (-not ($RootMatches -and $ExecutableMatches -and $ScriptMatches -and $StartMatches)) { return $false }
+        return (@(Get-NetTCPConnection -State Listen -LocalPort $McpPort -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $ManagedPid }).Count -gt 0)
+    } catch { return $false }
+}
+
 function Start-McpServer {
     if (Test-McpEndpoint) {
-        Write-Status "MCP server is already listening at $McpUrl. Reusing it."
-        return
+        if (-not $MachineProgress -or (Test-ManagedMcpForRepository)) {
+            Write-Status "MCP server is already listening at $McpUrl. Reusing it."
+            return
+        }
+        Set-FailureId "mcp_root_unverified"
+        throw "A service is responding at $McpUrl, but its launcher metadata and process identity do not match this repository. Nothing was stopped. Select the service's repository or stop it from its original launcher, then retry."
     }
     if (Test-TcpPort $McpPort) {
         Set-FailureId "port_in_use_unresponsive"
@@ -191,6 +221,7 @@ function Start-McpServer {
         start_time_utc = $Server.StartTime.ToUniversalTime().ToString("O")
         executable = [IO.Path]::GetFullPath($VenvPython)
         server_script = [IO.Path]::GetFullPath((Join-Path $Root "mcp\server.py"))
+        repository_root = [IO.Path]::GetFullPath($Root)
     }
     $Identity | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.identity.json") -Encoding utf8
 

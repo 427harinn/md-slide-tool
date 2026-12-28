@@ -6,6 +6,9 @@
 - Parse/build all launcher source; inspect `git diff --check`.
 - Verify project discovery against `projects/*/deck.json` fixtures or existing deck metadata; confirm QMD/PPTX presence states and path handling.
 - Verify PID/process identity matching and rejection of stale/reused PID metadata without killing a process.
+- Verify exact server-script argument matching, selected repository root, listener ownership, shared start/stop mutex, confirmation gate, and management metadata retention when stop cannot be confirmed.
+- Verify an unverified MCP response is shown separately from the selected repository's ready state and does not trigger automatic stop.
+- Verify file-open exceptions are shown at the UI boundary; template creation remains successful when the subsequent open request fails.
 - Verify editor/template/process launches use executable + argument arrays, not a shell-concatenated command.
 - Run the existing focused launcher/template tests and the existing suite where environment permits; record pre-existing failures and skips separately.
 
