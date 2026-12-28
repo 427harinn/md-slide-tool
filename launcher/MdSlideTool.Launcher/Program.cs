@@ -237,21 +237,26 @@ internal sealed class LauncherForm : Form
     private async Task<(IdentityState Identity, int? ExitCode)> CheckManagedIdentityAsync(string root, CancellationToken cancellationToken)
     {
         var watch = Stopwatch.StartNew();
-        try { if (!await checkOnlyGate.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken)) return (IdentityState.Timeout, null); }
+        TimeSpan deadline = TimeSpan.FromSeconds(10);
+        try { if (!await checkOnlyGate.WaitAsync(deadline, cancellationToken)) return (IdentityState.Timeout, null); }
         catch (OperationCanceledException) { return (IdentityState.Timeout, null); }
-        Task<(IdentityState Identity, int? ExitCode)> checkTask = RunCheckOnlyAsync(root, cancellationToken);
-        TimeSpan remaining = TimeSpan.FromSeconds(10) - watch.Elapsed;
-        if (remaining <= TimeSpan.Zero) return (IdentityState.Timeout, null);
-        try { return await checkTask.WaitAsync(remaining, cancellationToken); }
-        catch (TimeoutException) { return (IdentityState.Timeout, null); }
+        try
+        {
+            TimeSpan remaining = deadline - watch.Elapsed;
+            if (remaining <= TimeSpan.Zero) return (IdentityState.Timeout, null);
+            using var deadlineCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadlineCancellation.CancelAfter(remaining);
+            return await RunCheckOnlyAsync(root, deadlineCancellation.Token);
+        }
         catch (OperationCanceledException) { return (IdentityState.Timeout, null); }
+        finally { checkOnlyGate.Release(); }
     }
 
     private async Task<(IdentityState Identity, int? ExitCode)> RunCheckOnlyAsync(string root, CancellationToken cancellationToken)
     {
         string script = Path.Combine(AppContext.BaseDirectory, "stop-managed-mcp.ps1");
         if (!File.Exists(script)) script = Path.Combine(root, "launcher", "stop-managed-mcp.ps1");
-        if (!File.Exists(script)) { checkOnlyGate.Release(); return (IdentityState.Error, null); }
+        if (!File.Exists(script)) return (IdentityState.Error, null);
         try
         {
             var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root };
@@ -261,17 +266,11 @@ internal sealed class LauncherForm : Form
             using var cancellation = cancellationToken.Register(() => { try { if (!process.HasExited) process.Kill(entireProcessTree: false); } catch { } });
             Task exited = process.WaitForExitAsync();
             if (cancellationToken.IsCancellationRequested) { try { process.Kill(entireProcessTree: false); } catch { } }
-            if (await Task.WhenAny(exited, Task.Delay(TimeSpan.FromSeconds(10))) != exited)
-            {
-                try { process.Kill(entireProcessTree: false); } catch { }
-                await exited;
-                return (IdentityState.Timeout, null);
-            }
             await exited;
+            if (cancellationToken.IsCancellationRequested) return (IdentityState.Timeout, null);
             return process.ExitCode switch { 0 => (IdentityState.Matching, 0), 3 => (IdentityState.Mismatch, 3), 5 => (IdentityState.MutexBusy, 5), _ => (IdentityState.Error, process.ExitCode) };
         }
         catch { return (IdentityState.Error, null); }
-        finally { checkOnlyGate.Release(); }
     }
 
     private enum InitializeState { Matching, Mismatch, Unresponsive, Error }
