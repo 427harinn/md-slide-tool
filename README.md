@@ -42,13 +42,15 @@ The launcher only runs when clicked. It starts Docker Desktop when needed and do
 
 ### Create a starter MCP template
 
-After `npm install`, create a safe lowercase template ID from the four-slide Waves Blue example:
+After `npm install`, create a safe lowercase template ID from the editable starter sample:
 
 ```bash
 npm run start -- template new product_blue
 ```
 
-This creates `mcp/templates/product_blue/template.pptx` and `mcp/templates/product_blue/style.css`. Edit the sample slides and their colors as the starting point for a new design. Complete folders appear automatically in the MCP `templates_list` tool; refresh the AI client's MCP connection and ask it to list templates again.
+This creates `mcp/templates/product_blue/template.pptx` and `mcp/templates/product_blue/style.css`. The PPTX contains six editable sample slides for the workflow, title and body appearance, shape and color materials, two page ideas, and shared rules. Use the yellow notes to edit the materials and page ideas you want to keep. Set title positions and colors in the slide master when you want them consistent; using the master is optional. Delete the explanatory notes and the first slide's instructions before saving. Delete the second slide if you do not need it; if you do not use the master, keep a page whose appearance you want the AI to reference.
+
+Complete folders appear automatically in the MCP `templates_list` tool; refresh the AI client's MCP connection and ask it to list templates again.
 
 In VS Code, open the repository locally and run **Tasks: Run Task → Slidegen Template New** to create a template and open its `template.pptx` in Windows PowerPoint. The direct `slidegen template new <id>` CLI command keeps its existing create-only behavior.
 
