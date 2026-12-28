@@ -172,7 +172,7 @@ internal sealed class LauncherForm : Form
         explanation.Text = ready ? "選択した保存先のサービスが利用可能です。外部AIへの接続は未確認です。" : unknownService ? "MCP応答はありますが、選択した保存先の管理対象とは確認できていません。停止操作は無効です。" : state.Initialize == InitializeState.Unresponsive ? "MCP initialize応答を確認できません。プロセス停止とは限りません。" : missing.Count > 0 ? $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}。入手してから［利用開始］を押してください。" : "サービス状態を確認できません。しばらくしてから再表示してください。";
         stopButton.Enabled = !busy && ready;
         startButton.Enabled = !busy;
-        copyButton.Enabled = ready;
+        copyButton.Enabled = !busy && ready;
         if (!ready && !unknownService) stage.Text = state.Note;
         return state;
     }
@@ -180,6 +180,9 @@ internal sealed class LauncherForm : Form
     private void InvalidateObservation()
     {
         cachedObservation = LauncherObservation.Unknown("状態を確認中です。");
+        status.Text = "● 状態を確認中／未確認";
+        status.ForeColor = Color.DimGray;
+        explanation.Text = "サービス状態を確認しています。照合が完了するまで操作できません。";
         stopButton.Enabled = false;
         copyButton.Enabled = false;
     }

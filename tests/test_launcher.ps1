@@ -78,7 +78,7 @@ if (-not $LauncherUiSource.Contains('event=initialize; result=') -or -not $Launc
 if (-not $LauncherUiSource.Contains('event=identity; result=(?:matching|mismatch|mutexbusy|timeout|error)')) { throw "Safe diagnostic tail does not allow the identity result event." }
 if (-not [regex]::IsMatch($LauncherUiSource, 'stopButton\s*=\s*new\(\)\s*\{[^}]*Enabled\s*=\s*false') -or -not [regex]::IsMatch($LauncherUiSource, 'copyButton\s*=\s*new\(\)\s*\{[^}]*Enabled\s*=\s*false')) { throw "Stop and copy must start disabled before the first observation." }
 if (-not [regex]::IsMatch($LauncherUiSource, 'refreshButton\.Click\s*\+=\s*\(_?,\s*_?\)\s*=>\s*\{\s*if \(!busy\)\s*_\s*=\s*RefreshStateAsync\(\);\s*\}')) { throw "The idle refresh action must refresh service state as well as decks." }
-foreach ($Required in @('LauncherObservation.Unknown(', 'stopButton.Enabled = false;', 'copyButton.Enabled = false;')) {
+foreach ($Required in @('LauncherObservation.Unknown(', 'status.Text = "● 状態を確認中／未確認";', 'status.ForeColor = Color.DimGray;', 'explanation.Text = "サービス状態を確認しています。照合が完了するまで操作できません。";', 'stopButton.Enabled = false;', 'copyButton.Enabled = false;')) {
     if (-not $InvalidateObservationBody.Contains($Required)) { throw "Observation invalidation is missing: $Required" }
 }
 if (-not $RefreshStateBody.Contains('InvalidateObservation();') -or -not $RefreshStateBody.Contains('var state = await ObserveStateAsync(root, generation);')) { throw "Idle state refresh must invalidate the cached match and await one current observation." }
