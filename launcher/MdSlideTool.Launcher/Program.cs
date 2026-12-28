@@ -1,0 +1,444 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace MdSlideTool.Launcher;
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main()
+    {
+        ApplicationConfiguration.Initialize();
+        Application.Run(new LauncherForm());
+    }
+}
+
+internal sealed class LauncherForm : Form
+{
+    private const string Endpoint = "http://127.0.0.1:8765/mcp";
+    private static readonly string StateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "md-slide-tool", "launcher");
+    private readonly string settingsPath = Path.Combine(StateDir, "settings.json");
+    private readonly Label status = new() { AutoSize = true, Font = new Font(SystemFonts.MessageBoxFont!, FontStyle.Bold) };
+    private readonly Label explanation = new() { AutoSize = true, MaximumSize = new Size(760, 0) };
+    private readonly Label stage = new() { AutoSize = true, MaximumSize = new Size(760, 0) };
+    private readonly Button startButton = new() { Text = "利用開始", AutoSize = true };
+    private readonly Button stopButton = new() { Text = "停止", AutoSize = true };
+    private readonly Button copyButton = new() { Text = "接続先をコピー", AutoSize = true };
+    private readonly Button refreshButton = new() { Text = "再表示", AutoSize = true };
+    private readonly Button pptxButton = new() { Text = "PowerPointで開く", AutoSize = true };
+    private readonly Button qmdButton = new() { Text = "Markdown（.qmd）を編集", AutoSize = true };
+    private readonly Button folderButton = new() { Text = "保存先を開く", AutoSize = true };
+    private readonly Button templateButton = new() { Text = "新しいテンプレートを作る", AutoSize = true };
+    private readonly Button templateFolderButton = new() { Text = "テンプレートの保存先を開く", AutoSize = true };
+    private readonly Button detailsButton = new() { Text = "接続・エラーの詳細", AutoSize = true };
+    private readonly ListView decks = new() { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, Dock = DockStyle.Fill };
+    private readonly System.Windows.Forms.Timer progressTimer = new() { Interval = 1000 };
+    private LauncherSettings settings;
+    private bool busy;
+    private string activeStage = "dependency-check";
+    private string lastErrorId = "none";
+    private Stopwatch? activeWatch;
+
+    public LauncherForm()
+    {
+        Text = "md-slide-tool";
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size(820, 700);
+        Size = new Size(900, 780);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Font = SystemFonts.MessageBoxFont!;
+        settings = LoadSettings();
+        progressTimer.Tick += (_, _) => { if (busy && activeWatch is not null) stage.Text = FriendlyStage(activeStage, activeWatch.Elapsed); };
+        BuildUi();
+        RefreshState();
+    }
+
+    private void BuildUi()
+    {
+        var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(18), AutoSize = false };
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Controls.Add(outer);
+
+        var header = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, AutoSize = true };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.Controls.Add(new Label { Text = "md-slide-tool", AutoSize = true, Font = new Font(Font.FontFamily, 18, FontStyle.Bold), Anchor = AnchorStyles.Left });
+        var settingsButton = new Button { Text = "設定", AutoSize = true, Anchor = AnchorStyles.Right };
+        settingsButton.Click += (_, _) => ShowSettings();
+        header.Controls.Add(settingsButton, 1, 0);
+        outer.Controls.Add(header, 0, 0);
+
+        var statusBox = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Top, Padding = new Padding(0, 8, 0, 8) };
+        statusBox.Controls.Add(status);
+        statusBox.Controls.Add(explanation);
+        statusBox.Controls.Add(stage);
+        outer.Controls.Add(statusBox, 0, 1);
+
+        var mainActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true, Padding = new Padding(0, 2, 0, 8) };
+        startButton.BackColor = Color.FromArgb(0, 120, 212); startButton.ForeColor = Color.White; startButton.FlatStyle = FlatStyle.System;
+        startButton.Click += async (_, _) => await StartServices();
+        stopButton.Click += async (_, _) => await StopService();
+        copyButton.Click += (_, _) => { Clipboard.SetText(Endpoint); stage.Text = "接続先をコピーしました。AIクライアントの設定は別途必要です。"; };
+        mainActions.Controls.AddRange([startButton, stopButton, copyButton]);
+        outer.Controls.Add(mainActions, 0, 2);
+
+        var slideSection = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = new Padding(0, 8, 0, 8) };
+        slideSection.RowStyles.Add(new RowStyle(SizeType.AutoSize)); slideSection.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); slideSection.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var slideHeader = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        slideHeader.Controls.Add(new Label { Text = "作成済みスライド", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 6, 8, 0) });
+        refreshButton.Click += (_, _) => RefreshDecks(); slideHeader.Controls.Add(refreshButton);
+        slideSection.Controls.Add(slideHeader, 0, 0);
+        decks.Columns.Add("名称", 280); decks.Columns.Add("更新日時", 160); decks.Columns.Add("Markdown（.qmd）", 130); decks.Columns.Add("PowerPoint（.pptx）", 140);
+        decks.SelectedIndexChanged += (_, _) => UpdateDeckButtons();
+        slideSection.Controls.Add(decks, 0, 1);
+        var deckButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Padding = new Padding(0, 5, 0, 0) };
+        pptxButton.Click += (_, _) => OpenSelected("pptx"); qmdButton.Click += (_, _) => OpenSelected("qmd"); folderButton.Click += (_, _) => OpenSelected("folder");
+        deckButtons.Controls.AddRange([pptxButton, qmdButton, folderButton]); slideSection.Controls.Add(deckButtons, 0, 2);
+        outer.Controls.Add(slideSection, 0, 3);
+
+        var templateBox = new GroupBox { Text = "テンプレート", Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10) };
+        var templateActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        templateButton.Click += (_, _) => CreateTemplate(); templateFolderButton.Click += (_, _) => OpenPath(Path.Combine(settings.RepositoryPath, "mcp", "templates"));
+        templateActions.Controls.AddRange([templateButton, templateFolderButton]); templateBox.Controls.Add(templateActions);
+        outer.Controls.Add(templateBox, 0, 4);
+
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Padding = new Padding(0, 8, 0, 0) };
+        detailsButton.Click += (_, _) => ShowDetails();
+        bottom.Controls.Add(detailsButton); bottom.Controls.Add(new Label { Text = "バージョン 1.0.0", AutoSize = true, Padding = new Padding(10, 7, 0, 0) });
+        outer.Controls.Add(bottom, 0, 5);
+        outer.Controls.Add(new Label { Text = "利用開始を押すとAIによるスライド作成を使えます。初回は数分かかることがあります。", AutoSize = true, MaximumSize = new Size(760, 0), Padding = new Padding(0, 6, 0, 0) }, 0, 6);
+        UpdateDeckButtons();
+    }
+
+    private LauncherSettings LoadSettings()
+    {
+        try { if (File.Exists(settingsPath)) return JsonSerializer.Deserialize<LauncherSettings>(File.ReadAllText(settingsPath)) ?? DefaultSettings(); } catch { }
+        return DefaultSettings();
+    }
+
+    private LauncherSettings DefaultSettings()
+    {
+        var root = FindRepository(AppContext.BaseDirectory) ?? AppContext.BaseDirectory;
+        return new LauncherSettings { RepositoryPath = root };
+    }
+
+    private static string? FindRepository(string start)
+    {
+        var dir = new DirectoryInfo(start);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "mcp", "server.py")) && File.Exists(Path.Combine(dir.FullName, "launch-md-slide-tool.ps1"))) return dir.FullName;
+            dir = dir.Parent;
+        }
+        return null;
+    }
+
+    private void RefreshState()
+    {
+        RefreshDecks();
+        bool ready = IsMcpReady();
+        bool managed = IsManagedPid();
+        status.Text = ready ? "● 利用可能です" : "● 停止中";
+        status.ForeColor = ready ? Color.DarkGreen : Color.DimGray;
+        var missing = MissingLaunchDependencies();
+        explanation.Text = ready ? "このPCのAI接続サービスは利用可能です。外部AIへの接続は未確認です。" : missing.Count > 0 ? $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}。入手してから［利用開始］を押してください。" : "利用開始を押すとAIによるスライド作成を使えます。";
+        stopButton.Enabled = !busy && managed;
+        startButton.Enabled = !busy;
+        copyButton.Enabled = ready;
+        if (ready && !managed) stage.Text = "別の起動方法で開始されたサービスです。この画面から停止できません。";
+    }
+
+    private void RefreshDecks()
+    {
+        decks.BeginUpdate(); decks.Items.Clear();
+        string root = Path.Combine(settings.RepositoryPath, "projects");
+        if (Directory.Exists(root))
+        {
+            foreach (string folder in Directory.EnumerateDirectories(root).OrderByDescending(Directory.GetLastWriteTimeUtc))
+            {
+                string metadataPath = Path.Combine(folder, "deck.json");
+                if (!File.Exists(metadataPath)) continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(metadataPath));
+                    var data = doc.RootElement;
+                    if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("deck_id", out var id) || id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()) || !data.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String) continue;
+                    string qmd = Path.Combine(folder, "deck.qmd"), pptx = Path.Combine(folder, "deck.pptx");
+                    string updated = data.TryGetProperty("updated_at", out var timestamp) && timestamp.ValueKind == JsonValueKind.String ? timestamp.GetString() ?? "" : "不明";
+                    var item = new ListViewItem(name.GetString() ?? "（名称なし）") { Tag = folder };
+                    item.SubItems.Add(updated); item.SubItems.Add(File.Exists(qmd) ? "あり" : "なし"); item.SubItems.Add(File.Exists(pptx) ? "あり" : "なし");
+                    decks.Items.Add(item);
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) { }
+            }
+        }
+        decks.EndUpdate(); UpdateDeckButtons();
+    }
+
+    private void UpdateDeckButtons()
+    {
+        string? folder = decks.SelectedItems.Count > 0 ? decks.SelectedItems[0].Tag as string : null;
+        pptxButton.Enabled = folder is not null && File.Exists(Path.Combine(folder, "deck.pptx"));
+        qmdButton.Enabled = folder is not null && File.Exists(Path.Combine(folder, "deck.qmd"));
+        folderButton.Enabled = folder is not null && Directory.Exists(folder);
+    }
+
+    private async Task StartServices()
+    {
+        if (busy) return;
+        if (!Directory.Exists(settings.RepositoryPath) || !File.Exists(Path.Combine(settings.RepositoryPath, "launch-md-slide-tool.ps1")))
+        { MessageBox.Show(this, "利用するリポジトリが見つかりません。設定でリポジトリ場所を選び直してください。", "md-slide-tool", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+        var missing = MissingLaunchDependencies();
+        if (missing.Count > 0) { MessageBox.Show(this, $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}\n\nDocker Desktop: https://www.docker.com/products/docker-desktop/\nPython 3: https://www.python.org/downloads/windows/\n\nインストール後、もう一度［利用開始］を押してください。", "必要なソフト", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+        busy = true; RefreshState(); stage.Text = "Docker準備中… 初回は数分かかることがあります。";
+        var watch = Stopwatch.StartNew(); activeWatch = watch; activeStage = "dependency-check"; lastErrorId = "none"; progressTimer.Start();
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = settings.RepositoryPath };
+            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(Path.Combine(settings.RepositoryPath, "launch-md-slide-tool.ps1")); psi.ArgumentList.Add("-MachineProgress");
+            using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            process.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data?.StartsWith("@@MDSTAGE:", StringComparison.Ordinal) == true)
+                {
+                    string key = e.Data[10..]; BeginInvoke(() => { activeStage = key; stage.Text = FriendlyStage(key, watch.Elapsed); AppendDiagnostic("start", $"stage={key}; elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); });
+                }
+                else if (e.Data?.StartsWith("@@MDERROR:", StringComparison.Ordinal) == true)
+                {
+                    string key = e.Data[10..]; BeginInvoke(() => { lastErrorId = key; stage.Text = FriendlyError(key); AppendDiagnostic("start-failed", $"error_id={key}"); });
+                }
+            };
+            process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) BeginInvoke(() => { stage.Text = "起動処理でエラーが発生しました。接続・エラーの詳細を確認してください。"; AppendDiagnostic("start-error", "PowerShell error output received"); }); };
+            process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine();
+            await process.WaitForExitAsync();
+            if (process.ExitCode == 0 && IsMcpReady()) { stage.Text = $"このPCのサービスは利用可能です（{watch.Elapsed.ToString(@"mm\:ss")}）。AIクライアントの接続は別途設定してください。"; AppendDiagnostic("ready", $"elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); }
+            else { if (lastErrorId == "none") lastErrorId = "unexpected"; stage.Text = FriendlyError(lastErrorId); AppendDiagnostic("start-failed", $"error_id={lastErrorId}; exit_code={process.ExitCode}; elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); }
+        }
+        catch (Exception ex) { stage.Text = "起動処理を実行できませんでした。設定と詳細ログを確認してください。"; AppendDiagnostic("start-failed", ex.GetType().Name); }
+        finally { progressTimer.Stop(); activeWatch = null; busy = false; RefreshState(); }
+    }
+
+    private static string FriendlyStage(string key, TimeSpan elapsed)
+    {
+        string label = key switch { "dependency-check" => "必要なソフトを確認中…", "docker-start" => "Docker Desktopを起動中…", "docker-wait" => "Docker準備中…", "mcp-dependencies" => "MCPサービスを準備中…", "mcp-start" => "AI接続サービスを開始中…", "mcp-ready" => "利用可能です", _ => "準備中…" };
+        return $"{label} 経過 {elapsed.ToString(@"mm\:ss")}。初回は数分かかることがあります。";
+    }
+
+    private static string FriendlyError(string key) => key switch
+    {
+        "dependency_docker_missing" => "できなかったこと：Docker Desktopを確認できませんでした。\n次にすること：Docker Desktopをインストールしてから、もう一度［利用開始］を押してください。",
+        "dependency_python_missing" => "できなかったこと：Python 3を確認できませんでした。\n次にすること：Python 3とPython Launcherをインストールしてから、もう一度［利用開始］を押してください。",
+        "dependency_python_setup_failed" => "できなかったこと：Pythonの実行環境を準備できませんでした。\n次にすること：Python 3のインストール状態を確認し、もう一度［利用開始］を押してください。",
+        "docker_timeout" => "できなかったこと：スライド生成環境の準備が時間内に完了しませんでした。\n次にすること：Docker Desktopを開いて起動完了を確認し、［利用開始］をもう一度押してください。",
+        "port_in_use_unresponsive" => "できなかったこと：AI接続用のポート8765は使用中ですが、md-slide-toolの応答を確認できませんでした。\n次にすること：詳細を確認し、ポートを使っているサービスを特定してから再確認してください。",
+        "mcp_dependencies_failed" => "できなかったこと：AI接続サービスの依存ソフトを準備できませんでした。\n次にすること：ネットワーク接続を確認し、詳細ログを見てから［利用開始］を押してください。",
+        "mcp_start_failed" => "できなかったこと：このPCのAI接続サービスを開始できませんでした。\n次にすること：接続・エラーの詳細で診断ログを開き、内容を確認してください。",
+        "mcp_timeout" => "できなかったこと：AI接続サービスの応答を確認できませんでした。\n次にすること：接続・エラーの詳細で診断ログを開き、内容を確認してください。",
+        _ => "できなかったこと：AI接続サービスを開始できませんでした。\n次にすること：Docker Desktopの状態と接続・エラーの詳細を確認してください。"
+    };
+
+    private async Task StopService()
+    {
+        if (busy) return;
+        busy = true; RefreshState(); stage.Text = "管理対象のAI接続サービスを確認しています…";
+        try
+        {
+            string script = Path.Combine(AppContext.BaseDirectory, "stop-managed-mcp.ps1");
+            if (!File.Exists(script)) script = Path.Combine(settings.RepositoryPath, "launcher", "stop-managed-mcp.ps1");
+            if (!File.Exists(script)) throw new FileNotFoundException("停止用スクリプトがありません。");
+            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = settings.RepositoryPath };
+            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script); psi.ArgumentList.Add("-RepositoryRoot"); psi.ArgumentList.Add(settings.RepositoryPath);
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("停止処理を開始できません。");
+            await proc.WaitForExitAsync();
+            stage.Text = proc.ExitCode switch { 0 => "AI接続サービスを停止しました。Dockerはそのままです。", 4 => "AI接続サービスはすでに停止しています。管理情報を整理しました。Dockerはそのままです。", _ => "管理対象サービスを確認できず、停止しませんでした。詳細を確認してください。" };
+            string stopCode = proc.ExitCode switch { 0 => "stop_success", 4 => "stop_already_stopped", _ => "stop_not_managed" };
+            AppendDiagnostic(proc.ExitCode is 0 or 4 ? "stop" : "stop-failed", $"error_id={stopCode}; exit_code={proc.ExitCode}");
+        }
+        catch (Exception ex) { stage.Text = "サービスを停止できませんでした。詳細を確認してください。"; AppendDiagnostic("stop-failed", $"error_id=stop_failed; exception_type={SafeExceptionType(ex)}"); }
+        finally { busy = false; RefreshState(); }
+    }
+
+    private bool IsManagedPid()
+    {
+        try
+        {
+            string script = Path.Combine(AppContext.BaseDirectory, "stop-managed-mcp.ps1");
+            if (!File.Exists(script)) script = Path.Combine(settings.RepositoryPath, "launcher", "stop-managed-mcp.ps1");
+            if (!File.Exists(script)) return false;
+            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script); psi.ArgumentList.Add("-RepositoryRoot"); psi.ArgumentList.Add(settings.RepositoryPath); psi.ArgumentList.Add("-CheckOnly");
+            using var proc = Process.Start(psi); if (proc is null) return false; proc.WaitForExit(1500); return proc.HasExited && proc.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+
+    private bool IsMcpReady()
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(1) };
+            var req = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"md-slide-tool-launcher\",\"version\":\"1.0\"}}}", Encoding.UTF8, "application/json") };
+            req.Headers.Accept.ParseAdd("application/json"); req.Headers.Accept.ParseAdd("text/event-stream");
+            using var response = client.Send(req); string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            string? sessionId = response.Headers.TryGetValues("Mcp-Session-Id", out var values) ? values.FirstOrDefault() : null;
+            try
+            {
+                string jsonLine = body.Split('\n').FirstOrDefault(line => line.StartsWith("data:", StringComparison.Ordinal)) is { } data ? data[5..].Trim() : body.Trim();
+                using var json = JsonDocument.Parse(jsonLine);
+                return response.IsSuccessStatusCode && json.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString() == "md-slide-tool";
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(sessionId))
+                {
+                    try { using var close = new HttpRequestMessage(HttpMethod.Delete, Endpoint); close.Headers.TryAddWithoutValidation("MCP-Session-Id", sessionId); client.Send(close).Dispose(); } catch { }
+                }
+            }
+        }
+        catch { return false; }
+    }
+
+    private void OpenSelected(string kind)
+    {
+        if (decks.SelectedItems.Count == 0) return;
+        string folder = (string)decks.SelectedItems[0].Tag!;
+        string path = kind switch { "qmd" => Path.Combine(folder, "deck.qmd"), "pptx" => Path.Combine(folder, "deck.pptx"), _ => folder };
+        if (!File.Exists(path) && !Directory.Exists(path)) return;
+        if (kind == "qmd" && !string.IsNullOrWhiteSpace(settings.EditorPath) && File.Exists(settings.EditorPath))
+        {
+            var psi = new ProcessStartInfo(settings.EditorPath) { UseShellExecute = false }; psi.ArgumentList.Add(path); Process.Start(psi);
+        }
+        else if (kind == "qmd" && string.IsNullOrWhiteSpace(settings.EditorPath) && !settings.EditorPromptShown)
+        {
+            settings.EditorPromptShown = true; SaveSettings();
+            var result = MessageBox.Show(this, "Markdown（.qmd）を開くアプリが未設定です。Windowsの関連付けで開きますか？\n［いいえ］を選ぶと設定画面を開きます。", "Markdown編集", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (result == DialogResult.No) { ShowSettings(); return; }
+            OpenPath(path);
+        }
+        else OpenPath(path);
+    }
+
+    private static void OpenPath(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) { MessageBox.Show("指定した場所が見つかりません。", "md-slide-tool"); return; }
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
+    private void CreateTemplate()
+    {
+        using var dialog = new TemplateDialog();
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        string id = dialog.TemplateId;
+        if (!Regex.IsMatch(id, "^[a-z][a-z0-9_-]{0,62}$") || Regex.IsMatch(id, "^(con|prn|aux|nul|com[1-9]|lpt[1-9])$", RegexOptions.IgnoreCase)) { MessageBox.Show("名前（内部ID）は英小文字で始め、英小文字・数字・_・- を使ってください。", "テンプレート"); return; }
+        string node = FindCommand("node.exe") ?? FindCommand("node") ?? "";
+        string cli = Path.Combine(settings.RepositoryPath, "cli", "slidegen.js");
+        if (node.Length == 0) { MessageBox.Show("できなかったこと：Node.jsを確認できませんでした。\n次にすること：Node.jsをインストールしてから、テンプレート作成をもう一度お試しください。", "テンプレート"); return; }
+        if (!File.Exists(cli) || !File.Exists(Path.Combine(settings.RepositoryPath, "node_modules", "commander", "package.json"))) { MessageBox.Show("できなかったこと：CLI依存ソフトが見つかりませんでした。\n次にすること：リポジトリのフォルダで npm install を実行してから、テンプレート作成をもう一度お試しください。", "テンプレート"); return; }
+        string destination = Path.Combine(settings.RepositoryPath, "mcp", "templates", id);
+        if (Directory.Exists(destination)) { MessageBox.Show("この内部IDはすでに使われています。別のIDを入力してください。", "テンプレート"); return; }
+        try
+        {
+            var psi = new ProcessStartInfo(node) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = settings.RepositoryPath, RedirectStandardOutput = true, RedirectStandardError = true };
+            psi.ArgumentList.Add(cli); psi.ArgumentList.Add("template"); psi.ArgumentList.Add("new"); psi.ArgumentList.Add(id);
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException(); string output = proc.StandardOutput.ReadToEnd(); string error = proc.StandardError.ReadToEnd(); proc.WaitForExit();
+            if (proc.ExitCode != 0 || !File.Exists(Path.Combine(destination, "template.pptx"))) { MessageBox.Show("テンプレートを作成できませんでした。\n" + (string.IsNullOrWhiteSpace(error) ? output : error), "テンプレート", MessageBoxButtons.OK, MessageBoxIcon.Error); AppendDiagnostic("template-failed", $"exit_code={proc.ExitCode}"); return; }
+            try { OpenPath(Path.Combine(destination, "template.pptx")); MessageBox.Show("テンプレートを作成し、PowerPointで開きました。", "テンプレート"); }
+            catch (Exception ex) { MessageBox.Show($"テンプレートは作成済みですが、PowerPointで開けませんでした。\n保存先: {destination}\n{ex.Message}", "テンプレート"); }
+            AppendDiagnostic("template-created", "success");
+        }
+        catch (Exception ex) { MessageBox.Show("テンプレート作成を実行できませんでした。\n" + ex.Message, "テンプレート"); AppendDiagnostic("template-failed", ex.GetType().Name); }
+    }
+
+    private void ShowSettings()
+    {
+        using var form = new Form { Text = "設定", StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(16), Width = 680 };
+        var panel = new TableLayoutPanel { AutoSize = true, ColumnCount = 3, Dock = DockStyle.Fill };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var repo = new TextBox { Text = settings.RepositoryPath, Width = 440, Dock = DockStyle.Fill }; var editor = new TextBox { Text = settings.EditorPath ?? "", Width = 440, Dock = DockStyle.Fill };
+        panel.Controls.Add(new Label { Text = "利用中のリポジトリ場所", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0); panel.Controls.Add(repo, 1, 0);
+        var browseRepo = new Button { Text = "選択…", AutoSize = true }; browseRepo.Click += (_, _) => { using var dlg = new FolderBrowserDialog(); if (Directory.Exists(repo.Text)) dlg.SelectedPath = repo.Text; if (dlg.ShowDialog(form) == DialogResult.OK) repo.Text = dlg.SelectedPath; }; panel.Controls.Add(browseRepo, 2, 0);
+        panel.Controls.Add(new Label { Text = "QMDエディタ（実行ファイル）", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1); panel.Controls.Add(editor, 1, 1);
+        var browseEditor = new Button { Text = "選択…", AutoSize = true }; browseEditor.Click += (_, _) => { using var dlg = new OpenFileDialog { Filter = "実行ファイル (*.exe)|*.exe|すべてのファイル (*.*)|*.*" }; if (dlg.ShowDialog(form) == DialogResult.OK) editor.Text = dlg.FileName; }; panel.Controls.Add(browseEditor, 2, 1);
+        var save = new Button { Text = "保存", AutoSize = true }; save.Click += (_, _) => { if (!File.Exists(Path.Combine(repo.Text, "launch-md-slide-tool.ps1"))) { MessageBox.Show(form, "起動スクリプトが見つかりません。リポジトリ場所を確認してください。"); return; } settings.RepositoryPath = repo.Text; settings.EditorPath = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text; SaveSettings(); form.DialogResult = DialogResult.OK; };
+        panel.Controls.Add(save, 2, 2); form.Controls.Add(panel); form.ShowDialog(this); RefreshState();
+    }
+
+    private void ShowDetails()
+    {
+        Directory.CreateDirectory(StateDir);
+        var form = new Form { Text = "接続・エラーの詳細", StartPosition = FormStartPosition.CenterParent, Size = new Size(720, 500), MinimizeBox = false };
+        var text = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Text = $"ローカルURL: {Endpoint}\r\n状態: {(IsMcpReady() ? "MCP initialize応答あり" : "応答を確認できません")}\r\nAIクライアントへの接続: 未確認（クライアント側の初回設定・再接続が必要）\r\n停止対象: {(IsManagedPid() ? "管理PIDと実行ファイルを照合して確認" : "本ツール管理のPIDを確認できません。停止操作は無効です。")}\r\nDocker Desktop: 起動した場合も終了しません\r\n\r\n接続設定の手順:\r\n1. ［接続先をコピー］でURLをコピーします。\r\n2. 利用するAIクライアントのMCP設定にStreamable HTTPのURLとして登録します。\r\n3. AIクライアントのMCPを再接続し、ツール一覧を更新します。\r\n4. 429などの応答はAIクライアント側を含む接続経路の診断が必要です。この画面は原因を特定していません。\r\n\r\n診断ログ: {StateDir}\r\nログには操作名と所要時間のみを保存します。" };
+        string jsonConfig = "{\"mcpServers\":{\"md-slide-tool\":{\"url\":\"" + Endpoint + "\"}}}";
+        string errorGuidance = lastErrorId == "none" ? "直近の起動エラーはありません。" : FriendlyError(lastErrorId);
+        text.Text += $"\r\n直近の起動エラーコード: {lastErrorId}\r\n{errorGuidance}\r\nCodex CLI: codex mcp add md-slide-tool --url {Endpoint}\r\nCodex TOML:\r\n[mcp_servers.md_slide_tool]\r\nurl = \"{Endpoint}\"\r\nJSON形式:\r\n{jsonConfig}\r\n接続後はAIクライアントでMCPを再接続し、ツール一覧を更新してください。\r\n\r\nランチャー診断ログ（直近20件）:\r\n{ReadSafeDiagnosticTail()}";
+        var open = new Button { Text = "診断ログの保存先を開く", AutoSize = true, Dock = DockStyle.Bottom }; open.Click += (_, _) => OpenPath(StateDir); form.Controls.Add(text); form.Controls.Add(open); form.ShowDialog(this);
+    }
+
+    private void SaveSettings()
+    {
+        Directory.CreateDirectory(StateDir); File.WriteAllText(settingsPath, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static string? FindCommand(string name) => Environment.GetEnvironmentVariable("PATH")?.Split(Path.PathSeparator).Select(p => Path.Combine(p.Trim('"'), name)).FirstOrDefault(File.Exists);
+
+    private static List<string> MissingLaunchDependencies()
+    {
+        var missing = new List<string>();
+        if (FindCommand("docker.exe") is null && !File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Docker", "Docker", "resources", "bin", "docker.exe"))) missing.Add("Docker Desktop");
+        if (FindCommand("py.exe") is null && FindCommand("python.exe") is null) missing.Add("Python 3");
+        return missing;
+    }
+
+    private static void AppendDiagnostic(string action, string detail)
+    {
+        try { Directory.CreateDirectory(StateDir); File.AppendAllText(Path.Combine(StateDir, "launcher.log"), $"{DateTimeOffset.Now:O}\taction={action}\t{detail}\r\n"); } catch { }
+    }
+
+    private static string SafeExceptionType(Exception exception) => Regex.Replace(exception.GetType().Name, "[^A-Za-z0-9_]", "");
+
+    private static string ReadSafeDiagnosticTail()
+    {
+        try
+        {
+            string path = Path.Combine(StateDir, "launcher.log");
+            if (!File.Exists(path)) return "診断ログはまだありません。";
+            var safeLines = File.ReadLines(path)
+                .Where(line => Regex.IsMatch(line, "^\\d{4}-\\d{2}-\\d{2}T[^\\t]+\\taction=[a-z-]+\\t(?:stage=[a-z-]+; elapsed_seconds=\\d+|error_id=[a-z_]+(?:; exit_code=\\d+; elapsed_seconds=\\d+|; exit_code=\\d+)?|elapsed_seconds=\\d+|exit_code=\\d+|exception_type=[A-Za-z0-9_]+|success)$"))
+                .TakeLast(20)
+                .ToArray();
+            return safeLines.Length == 0 ? "利用可能な診断項目はありません。" : string.Join(Environment.NewLine, safeLines);
+        }
+        catch { return "診断ログを読み取れませんでした。保存先を開いて確認してください。"; }
+    }
+}
+
+internal sealed class TemplateDialog : Form
+{
+    private readonly TextBox id = new() { Width = 300 };
+    public string TemplateId => id.Text.Trim();
+    public TemplateDialog()
+    {
+        Text = "新しいテンプレート"; StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Padding = new Padding(16);
+        var panel = new TableLayoutPanel { AutoSize = true, ColumnCount = 2 };
+        panel.Controls.Add(new Label { Text = "名前（内部ID）", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0); panel.Controls.Add(id, 1, 0);
+        panel.Controls.Add(new Label { Text = "英小文字で始め、英小文字・数字・_・- を使用（例: product_blue）。同じIDは上書きしません。", AutoSize = true, MaximumSize = new Size(480, 0) }, 0, 1); panel.SetColumnSpan(panel.GetControlFromPosition(0, 1)!, 2);
+        var create = new Button { Text = "作成", AutoSize = true }; create.Click += (_, _) => { if (string.IsNullOrWhiteSpace(id.Text)) { MessageBox.Show(this, "内部IDを入力してください。"); return; } DialogResult = DialogResult.OK; };
+        var cancel = new Button { Text = "キャンセル", AutoSize = true, DialogResult = DialogResult.Cancel }; panel.Controls.Add(create, 0, 2); panel.Controls.Add(cancel, 1, 2); Controls.Add(panel); AcceptButton = create; CancelButton = cancel;
+    }
+}
+
+internal sealed class LauncherSettings
+{
+    public string RepositoryPath { get; set; } = "";
+    public string? EditorPath { get; set; }
+    public bool EditorPromptShown { get; set; }
+}

@@ -40,6 +40,18 @@ Common first-run issues:
 
 The launcher only runs when clicked. It starts Docker Desktop when needed and does not register a startup task or expose the MCP endpoint to the internet. Remote access through a tunnel is not configured by this repository. The first Docker image build can take several minutes.
 
+#### Windows desktop launcher (.exe)
+
+`launcher/MdSlideTool.Launcher` is a .NET 10 WinForms launcher for Windows x64. It starts nothing when opened; click **利用開始** to run the existing `launch-md-slide-tool.ps1` flow. The repository, Docker Desktop, Python 3, Node.js for template creation, and the desired AI client remain separate dependencies. The launcher does not install software or configure an AI client. Closing the window leaves the MCP service running; **停止** is enabled only when the saved PID, process start time, executable, and server script all match this repository. Docker Desktop is left running.
+
+Build the self-contained single-file executable with the .NET 10 SDK:
+
+```powershell
+.\launcher\build.ps1
+```
+
+The executable is written to `launcher/MdSlideTool.Launcher/bin/Release/net10.0-windows/win-x64/publish/`. Do not commit the published executable. For use, keep the executable with this repository (the launcher discovers the repository above its own folder), or choose the repository in **設定**. The local service URL is `http://127.0.0.1:8765/mcp`; copy it in the app and configure/reconnect it in the AI client separately.
+
 ### Create a starter MCP template
 
 After `npm install`, create a safe lowercase template ID from the four-slide Waves Blue example:

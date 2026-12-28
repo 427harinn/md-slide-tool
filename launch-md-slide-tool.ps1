@@ -1,3 +1,5 @@
+param([switch]$MachineProgress)
+
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DockerTimeoutSeconds = 300
@@ -6,10 +8,17 @@ $McpPort = 8765
 $McpUrl = "http://127.0.0.1:$McpPort/mcp"
 $StateRoot = Join-Path $env:LOCALAPPDATA "md-slide-tool\launcher"
 $VenvPython = Join-Path $Root ".venv-mcp\Scripts\python.exe"
+$script:FailureId = "unexpected"
 
 function Write-Status([string]$Message) {
     Write-Host "[$(Get-Date -Format 'HH:mm:ss')] $Message"
 }
+
+function Write-Stage([ValidateSet("dependency-check", "docker-start", "docker-wait", "mcp-dependencies", "mcp-start", "mcp-ready")][string]$Stage) {
+    if ($MachineProgress) { Write-Output "@@MDSTAGE:$Stage" }
+}
+
+function Set-FailureId([string]$Id) { $script:FailureId = $Id }
 
 function Test-TcpPort([int]$Port) {
     $Client = [System.Net.Sockets.TcpClient]::new()
@@ -65,6 +74,7 @@ function Get-DockerCli {
     if ($Command) { return $Command.Source }
     $DefaultPath = Join-Path $env:ProgramFiles "Docker\Docker\resources\bin\docker.exe"
     if (Test-Path -LiteralPath $DefaultPath) { return $DefaultPath }
+    Set-FailureId "dependency_docker_missing"
     throw "Docker CLI was not found. Install Docker Desktop, then click this launcher again."
 }
 
@@ -90,8 +100,10 @@ function Start-DockerDesktop {
     )
     $DesktopPath = $Candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $DesktopPath) {
+        Set-FailureId "dependency_docker_missing"
         throw "Docker Desktop was not found. Install Docker Desktop, then click this launcher again."
     }
+    Write-Stage "docker-start"
     Write-Status "Starting Docker Desktop..."
     Start-Process -FilePath $DesktopPath | Out-Null
 }
@@ -103,6 +115,7 @@ function Ensure-DockerEngine([string]$DockerCli) {
     }
 
     Start-DockerDesktop
+    Write-Stage "docker-wait"
     Write-Status "Waiting for Docker Engine (up to $DockerTimeoutSeconds seconds)..."
     $Deadline = (Get-Date).AddSeconds($DockerTimeoutSeconds)
     while ((Get-Date) -lt $Deadline) {
@@ -112,6 +125,7 @@ function Ensure-DockerEngine([string]$DockerCli) {
         }
         Start-Sleep -Seconds 3
     }
+    Set-FailureId "docker_timeout"
     throw "Docker Engine did not become ready within $DockerTimeoutSeconds seconds. Open Docker Desktop and check its status, then click this launcher again."
 }
 
@@ -120,15 +134,17 @@ function Get-PythonCommand {
     if ($Py) { return @{ File = $Py.Source; Args = @("-3") } }
     $Python = Get-Command python.exe -ErrorAction SilentlyContinue
     if ($Python) { return @{ File = $Python.Source; Args = @() } }
+    Set-FailureId "dependency_python_missing"
     throw "Python 3 was not found. Install Python 3, enable its command-line launcher, then click again."
 }
 
 function Ensure-McpDependencies {
+    Write-Stage "mcp-dependencies"
     if (-not (Test-Path -LiteralPath $VenvPython)) {
         Write-Status "Creating a local Python environment for the MCP server..."
         $Python = Get-PythonCommand
         & $Python.File @($Python.Args) -m venv (Join-Path $Root ".venv-mcp")
-        if ($LASTEXITCODE -ne 0) { throw "Could not create .venv-mcp. Check that Python 3 is installed correctly." }
+        if ($LASTEXITCODE -ne 0) { Set-FailureId "dependency_python_setup_failed"; throw "Could not create .venv-mcp. Check that Python 3 is installed correctly." }
     }
 
     & $VenvPython -c "import mcp.server.fastmcp, pptx, PIL"
@@ -137,6 +153,7 @@ function Ensure-McpDependencies {
     Write-Status "Installing the MCP server's Python dependencies (first run only)..."
     & $VenvPython -m pip install -r (Join-Path $Root "mcp\requirements.txt")
     if ($LASTEXITCODE -ne 0) {
+        Set-FailureId "mcp_dependencies_failed"
         throw "Could not install MCP dependencies. Check your network connection and retry. Details: $StateRoot\mcp-stderr.log"
     }
 }
@@ -147,6 +164,7 @@ function Start-McpServer {
         return
     }
     if (Test-TcpPort $McpPort) {
+        Set-FailureId "port_in_use_unresponsive"
         throw "Port $McpPort is occupied by a service that did not answer the MCP health check. Stop that service and retry."
     }
 
@@ -154,6 +172,7 @@ function Start-McpServer {
     New-Item -ItemType Directory -Force -Path $StateRoot | Out-Null
     $StdoutLog = Join-Path $StateRoot "mcp-stdout.log"
     $StderrLog = Join-Path $StateRoot "mcp-stderr.log"
+    Write-Stage "mcp-start"
     Write-Status "Starting the MCP server on loopback..."
     $ServerScript = '"{0}"' -f (Join-Path $Root "mcp\server.py")
     $PreviousDecksRoot = $env:MD_SLIDE_TOOL_DECKS
@@ -166,6 +185,14 @@ function Start-McpServer {
         $env:MD_SLIDE_TOOL_DECKS = $PreviousDecksRoot
     }
     Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.pid") -Value $Server.Id -Encoding ascii
+    $Server.Refresh()
+    $Identity = @{
+        pid = $Server.Id
+        start_time_utc = $Server.StartTime.ToUniversalTime().ToString("O")
+        executable = [IO.Path]::GetFullPath($VenvPython)
+        server_script = [IO.Path]::GetFullPath((Join-Path $Root "mcp\server.py"))
+    }
+    $Identity | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.identity.json") -Encoding utf8
 
     $Deadline = (Get-Date).AddSeconds($McpTimeoutSeconds)
     while ((Get-Date) -lt $Deadline) {
@@ -176,14 +203,17 @@ function Start-McpServer {
         $Server.Refresh()
         if ($Server.HasExited) {
             $Tail = if (Test-Path -LiteralPath $StderrLog) { (Get-Content -LiteralPath $StderrLog -Tail 20) -join "`n" } else { "No server log is available." }
+            Set-FailureId "mcp_start_failed"
             throw "MCP server exited during startup. See $StderrLog`n$Tail"
         }
         Start-Sleep -Milliseconds 500
     }
+    Set-FailureId "mcp_timeout"
     throw "MCP server did not listen on port $McpPort within $McpTimeoutSeconds seconds. See $StderrLog."
 }
 
 try {
+    Write-Stage "dependency-check"
     Write-Status "md-slide-tool launcher started."
     $DockerCli = Get-DockerCli
     Ensure-DockerEngine $DockerCli
@@ -201,9 +231,11 @@ try {
         if ($MutexAcquired) { $McpMutex.ReleaseMutex() }
         $McpMutex.Dispose()
     }
+    Write-Stage "mcp-ready"
     Write-Status "All local services are ready. MCP endpoint: $McpUrl"
     Write-Host "This window can stay open. Close it to dismiss the status; the MCP server continues until stopped."
 } catch {
+    if ($MachineProgress) { Write-Output "@@MDERROR:$script:FailureId" }
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "Check this message and the MCP logs under: $StateRoot" -ForegroundColor Yellow
     exit 1
