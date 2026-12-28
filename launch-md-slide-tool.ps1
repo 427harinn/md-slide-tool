@@ -8,6 +8,7 @@ $McpPort = 8765
 $McpUrl = "http://127.0.0.1:$McpPort/mcp"
 $StateRoot = Join-Path $env:LOCALAPPDATA "md-slide-tool\launcher"
 $VenvPython = Join-Path $Root ".venv-mcp\Scripts\python.exe"
+. (Join-Path $Root "launcher\managed-mcp-identity.ps1")
 $script:FailureId = "unexpected"
 
 function Write-Status([string]$Message) {
@@ -165,22 +166,7 @@ function Test-ManagedMcpForRepository {
     try {
         $ManagedPid = [int](Get-Content -LiteralPath $PidFile -Raw).Trim()
         $Identity = Get-Content -LiteralPath $IdentityFile -Raw | ConvertFrom-Json
-        if ([int]$Identity.pid -ne $ManagedPid -or [string]::IsNullOrWhiteSpace([string]$Identity.repository_root)) { return $false }
-        $ProcessInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ManagedPid" -ErrorAction SilentlyContinue
-        if (-not $ProcessInfo) { return $false }
-        $ExpectedRoot = [IO.Path]::GetFullPath($Root)
-        $ExpectedPython = [IO.Path]::GetFullPath($VenvPython)
-        $ExpectedServer = [IO.Path]::GetFullPath((Join-Path $Root "mcp\server.py"))
-        $ActualExecutable = [IO.Path]::GetFullPath([string]$ProcessInfo.ExecutablePath)
-        $ActualStartTime = [Diagnostics.Process]::GetProcessById($ManagedPid).StartTime.ToUniversalTime()
-        $RecordedStartTime = [DateTimeOffset]::Parse([string]$Identity.start_time_utc).UtcDateTime
-        $ServerToken = '(?:^|\s)-u\s+(?:"' + [Regex]::Escape($ExpectedServer) + '"|' + [Regex]::Escape($ExpectedServer) + ')(?=\s|$)'
-        $RootMatches = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$Identity.repository_root), $ExpectedRoot)
-        $ExecutableMatches = [StringComparer]::OrdinalIgnoreCase.Equals($ActualExecutable, $ExpectedPython) -and [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$Identity.executable), $ExpectedPython)
-        $ScriptMatches = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$Identity.server_script), $ExpectedServer) -and [Regex]::IsMatch([string]$ProcessInfo.CommandLine, $ServerToken, [Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [Text.RegularExpressions.RegexOptions]::CultureInvariant)
-        $StartMatches = [Math]::Abs(($ActualStartTime - $RecordedStartTime).TotalSeconds) -lt 2
-        if (-not ($RootMatches -and $ExecutableMatches -and $ScriptMatches -and $StartMatches)) { return $false }
-        return (@(Get-NetTCPConnection -State Listen -LocalPort $McpPort -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $ManagedPid }).Count -gt 0)
+        return ($null -ne (Test-ManagedMcpIdentity $Root $McpPort $Identity $ManagedPid))
     } catch { return $false }
 }
 
@@ -214,23 +200,33 @@ function Start-McpServer {
     } finally {
         $env:MD_SLIDE_TOOL_DECKS = $PreviousDecksRoot
     }
-    Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.pid") -Value $Server.Id -Encoding ascii
-    $Server.Refresh()
-    $Identity = @{
-        pid = $Server.Id
-        start_time_utc = $Server.StartTime.ToUniversalTime().ToString("O")
-        executable = [IO.Path]::GetFullPath($VenvPython)
-        server_script = [IO.Path]::GetFullPath((Join-Path $Root "mcp\server.py"))
-        repository_root = [IO.Path]::GetFullPath($Root)
-    }
-    $Identity | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.identity.json") -Encoding utf8
-
+    $LauncherProcess = Get-ManagedMcpProcess $Server.Id
+    if (-not $LauncherProcess) { Set-FailureId "mcp_start_failed"; throw "Could not confirm the launched Python process identity." }
     $Deadline = (Get-Date).AddSeconds($McpTimeoutSeconds)
     $InitializeResponded = $false
+    $IdentityWritten = $false
     while ((Get-Date) -lt $Deadline) {
+        if (-not $IdentityWritten) {
+            $ManagedProcesses = Find-ManagedMcpListenerProcess $Server.Id $Root $McpPort
+            if ($ManagedProcesses) {
+                $Identity = @{
+                    launcher_pid = $ManagedProcesses.Launcher.Pid
+                    launcher_start_time_utc = $ManagedProcesses.Launcher.StartTime.ToString("O")
+                    launcher_executable = $ManagedProcesses.Launcher.Executable
+                    server_pid = $ManagedProcesses.Server.Pid
+                    server_start_time_utc = $ManagedProcesses.Server.StartTime.ToString("O")
+                    server_executable = $ManagedProcesses.Server.Executable
+                    server_script = $ManagedProcesses.ServerScript
+                    repository_root = [IO.Path]::GetFullPath($Root)
+                }
+                Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.pid") -Value $ManagedProcesses.Launcher.Pid -Encoding ascii
+                $Identity | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.identity.json") -Encoding utf8
+                $IdentityWritten = $true
+            }
+        }
         if (Test-McpEndpoint) {
             $InitializeResponded = $true
-            if (Test-ManagedMcpForRepository) {
+            if ($IdentityWritten -and (Test-ManagedMcpForRepository)) {
                 Write-Status "MCP server is ready at $McpUrl and matches this repository."
                 return
             }

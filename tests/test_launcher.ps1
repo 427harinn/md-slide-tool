@@ -25,23 +25,31 @@ if (Test-McpInitializeResponse $OtherServer) { throw "An unrelated MCP server wa
 if (Test-McpInitializeResponse "not json") { throw "Malformed MCP response was accepted." }
 $StopPath = Join-Path $Root "launcher\stop-managed-mcp.ps1"
 $StopSource = Get-Content -LiteralPath $StopPath -Raw
+$IdentityPath = Join-Path $Root "launcher\managed-mcp-identity.ps1"
+$IdentitySource = Get-Content -LiteralPath $IdentityPath -Raw
 $StopTokens = $null
 $StopErrors = $null
 [System.Management.Automation.Language.Parser]::ParseFile($StopPath, [ref]$StopTokens, [ref]$StopErrors) | Out-Null
 if ($StopErrors.Count) { throw "Stop helper does not parse in Windows PowerShell 5.1." }
 if ($StopSource.Contains('.Contains($ExpectedServer, [StringComparison]')) { throw "Stop helper uses a non-PS5.1 String.Contains overload." }
-foreach ($Required in @("md-slide-tool-mcp-launcher", "Get-NetTCPConnection", "repository_root", "ConfirmedByUser", "StartTime", "Stop-Process -Id", "management information was preserved")) {
+foreach ($Required in @("md-slide-tool-mcp-launcher", "ConfirmedByUser", "StartTime", "Stop-Process -Id", "management information was preserved")) {
     if (-not $StopSource.Contains($Required)) { throw "Stop helper is missing the required guard: $Required" }
 }
+foreach ($Required in @("launcher_pid", "server_pid", "server_start_time_utc", "server_executable", "launcher_start_time_utc", "launcher_executable", "server_script", 'ParentPid -ne $Launcher.Pid', 'Test-ManagedMcpListener $Server.Pid $Port')) {
+    if (-not $IdentitySource.Contains($Required)) { throw "Shared identity verification is missing the parent/listener guard: $Required" }
+}
+if (-not $StopSource.Contains('Stop-Process -Id $Current.Server.Pid') -or -not $StopSource.Contains('Stop-Process -Id $Current.Launcher.Pid')) { throw "Stop helper does not stop both verified process identities." }
+if ($StopSource.IndexOf('Stop-Process -Id $Current.Server.Pid') -gt $StopSource.IndexOf('Stop-Process -Id $Current.Launcher.Pid')) { throw "Stop helper must stop the listener child before its launcher parent." }
+if ($StopSource.IndexOf('Stop-Process -Id $Current.Launcher.Pid') -gt $StopSource.IndexOf('$EndpointStillListening =')) { throw "Stop helper must verify/stop the launcher before checking the final endpoint state." }
 $StartSource = Get-Content -LiteralPath $LauncherPath -Raw
 $StartTokens = $null
 $StartErrors = $null
 [System.Management.Automation.Language.Parser]::ParseFile($LauncherPath, [ref]$StartTokens, [ref]$StartErrors) | Out-Null
 if ($StartErrors.Count) { throw "Start helper does not parse in Windows PowerShell 5.1." }
-foreach ($Required in @("Test-ManagedMcpForRepository", '-or (Test-ManagedMcpForRepository)', "mcp_root_unverified")) {
+foreach ($Required in @("Test-ManagedMcpForRepository", '-or (Test-ManagedMcpForRepository)', "mcp_root_unverified", "Find-ManagedMcpListenerProcess", "launcher_pid =", "server_pid =", "server_start_time_utc", "server_executable")) {
     if (-not $StartSource.Contains($Required)) { throw "Start helper does not enforce selected repository identity: $Required" }
 }
-foreach ($Required in @('$InitializeResponded = $true', 'if (Test-ManagedMcpForRepository)', 'MCP server is ready at $McpUrl and matches this repository.', 'The MCP service responded, but its process identity, listener, or repository root could not be confirmed.')) {
+foreach ($Required in @('$InitializeResponded = $true', 'Test-ManagedMcpForRepository', 'MCP server is ready at $McpUrl and matches this repository.', 'The MCP service responded, but its process identity, listener, or repository root could not be confirmed.')) {
     if (-not $StartSource.Contains($Required)) { throw "New MCP readiness does not require repository identity verification: $Required" }
 }
 $LauncherUiPath = Join-Path $Root "launcher\MdSlideTool.Launcher\Program.cs"
@@ -64,4 +72,4 @@ try {
     $env:LOCALAPPDATA = $PreviousLocalAppData
     if (Test-Path $TestLocalAppData) { Remove-Item -LiteralPath $TestLocalAppData -Recurse -Force }
 }
-Write-Output "Launcher parser, MCP identity, start/stop, busy settings, and startup root checks: PASS (23 assertions)"
+Write-Output "Launcher parser, two-process MCP identity, parent/listener checks, safe stop ordering, busy settings, and startup root checks: PASS"

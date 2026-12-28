@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 $StateRoot = Join-Path $env:LOCALAPPDATA "md-slide-tool\launcher"
 $PidFile = Join-Path $StateRoot "mcp-server.pid"
 $IdentityFile = Join-Path $StateRoot "mcp-server.identity.json"
+. (Join-Path $PSScriptRoot "managed-mcp-identity.ps1")
 $Mutex = $null
 $MutexAcquired = $false
 
@@ -11,31 +12,7 @@ function Get-VerifiedManagedProcess {
     try { $ManagedPid = [int](Get-Content -LiteralPath $PidFile -Raw).Trim() } catch { return $null }
     if (-not (Test-Path -LiteralPath $IdentityFile -PathType Leaf)) { return $null }
     try { $Identity = Get-Content -LiteralPath $IdentityFile -Raw | ConvertFrom-Json } catch { return $null }
-    if ([int]$Identity.pid -ne $ManagedPid) { return $null }
-
-    $ProcessInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ManagedPid" -ErrorAction SilentlyContinue
-    if (-not $ProcessInfo) { return $null }
-    $ExpectedPython = [IO.Path]::GetFullPath((Join-Path $RepositoryRoot ".venv-mcp\Scripts\python.exe"))
-    $ExpectedServer = [IO.Path]::GetFullPath((Join-Path $RepositoryRoot "mcp\server.py"))
-    try {
-        $ActualExecutable = [IO.Path]::GetFullPath([string]$ProcessInfo.ExecutablePath)
-        $ActualStartTime = [Diagnostics.Process]::GetProcessById($ManagedPid).StartTime.ToUniversalTime()
-        $RecordedStartTime = [DateTimeOffset]::Parse([string]$Identity.start_time_utc).UtcDateTime
-        $RecordedExecutable = [IO.Path]::GetFullPath([string]$Identity.executable)
-        $RecordedServer = [IO.Path]::GetFullPath([string]$Identity.server_script)
-    } catch { return $null }
-    if ([string]::IsNullOrWhiteSpace([string]$Identity.repository_root)) { return $null }
-    $CommandLine = [string]$ProcessInfo.CommandLine
-    $ServerToken = '(?:^|\s)-u\s+(?:"' + [Regex]::Escape($ExpectedServer) + '"|' + [Regex]::Escape($ExpectedServer) + ')(?=\s|$)'
-    $MatchesRoot = [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$Identity.repository_root), [IO.Path]::GetFullPath($RepositoryRoot))
-    $MatchesExecutable = [StringComparer]::OrdinalIgnoreCase.Equals($ActualExecutable, $ExpectedPython) -and [StringComparer]::OrdinalIgnoreCase.Equals($RecordedExecutable, $ExpectedPython)
-    $MatchesServer = [StringComparer]::OrdinalIgnoreCase.Equals($RecordedServer, $ExpectedServer) -and [Regex]::IsMatch($CommandLine, $ServerToken, [Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [Text.RegularExpressions.RegexOptions]::CultureInvariant)
-    $MatchesStart = [Math]::Abs(($ActualStartTime - $RecordedStartTime).TotalSeconds) -lt 2
-    if (-not ($MatchesRoot -and $MatchesExecutable -and $MatchesServer -and $MatchesStart)) { return $null }
-
-    $Listener = @(Get-NetTCPConnection -State Listen -LocalPort 8765 -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $ManagedPid })
-    if ($Listener.Count -eq 0) { return $null }
-    return [pscustomobject]@{ Pid = $ManagedPid; StartTime = $ActualStartTime; Executable = $ActualExecutable; Server = $ExpectedServer; ParentPid = [int]$ProcessInfo.ParentProcessId }
+    return (Test-ManagedMcpIdentity $RepositoryRoot 8765 $Identity $ManagedPid)
 }
 
 try {
@@ -53,19 +30,42 @@ try {
 
     # Re-read PID, start time, executable, arguments, repository, and listener immediately before stopping.
     $Current = Get-VerifiedManagedProcess
-    if (-not $Current -or $Current.Pid -ne $Managed.Pid -or $Current.StartTime -ne $Managed.StartTime) {
+    if (-not $Current -or $Current.Launcher.StartTime -ne $Managed.Launcher.StartTime -or $Current.Server.StartTime -ne $Managed.Server.StartTime) {
         Write-Output "The managed process changed before stop; nothing was stopped and management information was preserved."
         exit 3
     }
-    Stop-Process -Id $Current.Pid -ErrorAction Stop
+    Stop-Process -Id $Current.Server.Pid -ErrorAction Stop
     $Deadline = (Get-Date).AddSeconds(10)
     do {
         Start-Sleep -Milliseconds 250
-        $StillRunning = Get-Process -Id $Current.Pid -ErrorAction SilentlyContinue
-        $StillListening = @(Get-NetTCPConnection -State Listen -LocalPort 8765 -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $Current.Pid }).Count -gt 0
+        $StillRunning = Get-Process -Id $Current.Server.Pid -ErrorAction SilentlyContinue
+        $StillListening = Test-ManagedMcpListener $Current.Server.Pid 8765
     } while (($StillRunning -or $StillListening) -and (Get-Date) -lt $Deadline)
     if ($StillRunning -or $StillListening) {
         Write-Output "The process or its listener is still present; management information was preserved."
+        exit 6
+    }
+    $LauncherStillRunning = Get-Process -Id $Current.Launcher.Pid -ErrorAction SilentlyContinue
+    if ($LauncherStillRunning) {
+        $LauncherNow = Get-ManagedMcpProcess $Current.Launcher.Pid
+        if (-not $LauncherNow -or $LauncherNow.StartTime -ne $Current.Launcher.StartTime -or -not [StringComparer]::OrdinalIgnoreCase.Equals($LauncherNow.Executable, $Current.Launcher.Executable)) {
+            Write-Output "The launcher process changed before cleanup; management information was preserved."
+            exit 3
+        }
+        Stop-Process -Id $Current.Launcher.Pid -ErrorAction Stop
+        $LauncherDeadline = (Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $LauncherStillRunning = Get-Process -Id $Current.Launcher.Pid -ErrorAction SilentlyContinue
+        } while ($LauncherStillRunning -and (Get-Date) -lt $LauncherDeadline)
+        if ($LauncherStillRunning) {
+            Write-Output "The launcher process is still present; management information was preserved."
+            exit 6
+        }
+    }
+    $EndpointStillListening = @(Get-NetTCPConnection -State Listen -LocalPort 8765 -ErrorAction SilentlyContinue).Count -gt 0
+    if ($EndpointStillListening) {
+        Write-Output "Port 8765 still has a listener; management information was preserved."
         exit 6
     }
     Remove-Item -LiteralPath $PidFile -Force

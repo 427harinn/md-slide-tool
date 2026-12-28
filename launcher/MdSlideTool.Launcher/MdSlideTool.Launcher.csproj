@@ -17,5 +17,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Include="..\stop-managed-mcp.ps1" Link="stop-managed-mcp.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\managed-mcp-identity.ps1" Link="managed-mcp-identity.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
