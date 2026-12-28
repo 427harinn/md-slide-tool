@@ -2,7 +2,7 @@
 
 ## 初回利用（一般利用者向け）
 
-1. md-slide-tool の同じ版の Release ZIP を展開します。ZIP 内の EXE と `stop-managed-mcp.ps1` は同じ版の組み合わせで使用してください。別の版の隣接スクリプトに差し替えないでください。
+1. md-slide-tool の同じ版の Release ZIP を展開します。EXE、`stop-managed-mcp.ps1`、`managed-mcp-identity.ps1` の3ファイルを同じ版の組として保持して使用してください。別の版の隣接スクリプトに差し替えたり、3ファイルの一部だけを取り出したりしないでください。
 2. 必要な依存ソフトを用意します。Docker Desktop、Python 3、AI クライアントが必要です。テンプレート作成には Node.js 20 も必要です。
 3. 展開先の `MdSlideTool.Launcher.exe` を起動し、［利用開始］を押します。初回は MCP 用 Python 環境と依存パッケージを準備するため数分かかることがあります。
 4. 「選択した保存先で利用可能です」と表示されたら利用できます。［接続先をコピー］の URL を AI クライアントの MCP 設定へ登録し、接続を再読み込みしてください。外部 AI クライアントへの接続設定は別途必要です。
@@ -55,7 +55,7 @@ The launcher only runs when clicked. It starts Docker Desktop when needed and do
 
 #### Windows desktop launcher (.exe)
 
-`launcher/MdSlideTool.Launcher` is a .NET 10 WinForms launcher for Windows x64. It starts nothing when opened; click **利用開始** to run the existing `launch-md-slide-tool.ps1` flow. A release ZIP must include `stop-managed-mcp.ps1` from the same source version as the EXE. The repository, Docker Desktop, Python 3, Node.js for template creation, and the desired AI client remain separate dependencies. The launcher does not install software or configure an AI client. Closing the window leaves the MCP service running; **停止** is enabled only when saved process identity, repository root, executable, server script, and listener all match this repository. Docker Desktop is left running.
+`launcher/MdSlideTool.Launcher` is a .NET 10 WinForms launcher for Windows x64. It starts nothing when opened; click **利用開始** to run the existing `launch-md-slide-tool.ps1` flow. A release ZIP must keep the EXE, `stop-managed-mcp.ps1`, and `managed-mcp-identity.ps1` together from the same source version. The stop script loads the identity helper beside itself, so all three files are required even for its check-only operation. The repository, Docker Desktop, Python 3, Node.js for template creation, and the desired AI client remain separate dependencies. The launcher does not install software or configure an AI client. Closing the window leaves the MCP service running; **停止** is enabled only when saved process identity, repository root, executable, server script, and listener all match this repository. Docker Desktop is left running.
 
 Build the self-contained single-file executable with the .NET 10 SDK:
 
