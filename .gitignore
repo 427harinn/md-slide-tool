@@ -157,3 +157,9 @@ __pycache__/
 /.venv-mcp/
 
 !docs/AI_DECK_WORKFLOW.md
+
+# .NET launcher build output
+/.dotnet-home/
+/launcher/MdSlideTool.Launcher/bin/
+/launcher/MdSlideTool.Launcher/obj/
+*.csproj.user
