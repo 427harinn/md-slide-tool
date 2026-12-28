@@ -529,6 +529,33 @@ print(json.dumps(results))
         for phrase in ("element the audience should look at first", "Identify what the audience must distinguish, associate, compare, follow, or notice first", "The audience's ability to interpret the relationship determines the treatment, independently of frame count", "Use arrows or numbering for an actual sequence or direction", "make it the primary element", "Do not add decorative accent lines or bars", "would look polished", "Decorative accent lines", "does not remove decoration already in the template master or sample", "functional lines that communicate separation"):
             self.assertIn(phrase, result["content"])
 
+    def test_slide_id_guidance_and_no_workaround_in_instructions_guides_and_errors(self):
+        for text in (server.MCP_INSTRUCTIONS, server.deck_render.__doc__, server.deck_update.__doc__):
+            self.assertIn("slide-id", text)
+            self.assertIn("python-pptx", text)
+            self.assertIn("incomplete", text)
+        self.assertIn("slide-idは省略してください（自動付与されます）", server.MCP_INSTRUCTIONS)
+        guide = server.get_creation_guide()
+        self.assertIn("## 表紙", guide["workflow"])
+        self.assertIn("slide-id は書かない", guide["workflow"])
+        self.assertIn('{slide-id="intro"}', guide["workflow"])
+        self.assertNotIn('{slide-id="slide-id"}', guide["workflow"])
+        self.assertIn("GUI・スクリプトを問わず別経路でPPTXを作らない", guide["workflow"])
+        self.assertIn("## Cover", guide["content"])
+        self.assertIn("Human-readable IDs such as `cover`", guide["content"])
+        self.assertNotIn("?????", guide["workflow"])
+        self.assertNotIn("?????", guide["content"])
+        payload = json.loads(server._failed_render_response(
+            {"status": "failed", "error": "render failed",
+             "stderr_tail": "ValueError: duplicate slide-id: slide-x"}, "freeform")[0].text)
+        self.assertIn("slide-idは省略してください（自動付与されます）", payload["next_action_detail"])
+        self.assertIn("deck_update", payload["design_check"]["next_action_detail"])
+        self.assertIn("python-pptx", payload["next_action_detail"])
+        generic = json.loads(server._failed_render_response(
+            {"status": "failed", "error": "boom"}, "freeform")[0].text)
+        self.assertIn("get_creation_guide", generic["next_action_detail"])
+        self.assertIn("未完了", generic["next_action_detail"])
+
     def test_deck_tool_descriptions_require_qmd_completion_and_verification(self):
         self.assertIn("Design each page's information relationships before positions and formatting", server.MCP_INSTRUCTIONS)
         self.assertIn("choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear", server.MCP_INSTRUCTIONS)

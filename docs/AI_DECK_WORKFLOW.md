@@ -3,7 +3,7 @@
 本書はMCP制作工程・完了条件の正本です。デザイン判断と視覚監査の基準は [SLIDE_DESIGN_GUIDE.md](SLIDE_DESIGN_GUIDE.md) を参照します。
 
 ## 1. 制作開始
-- MCP APIで制作する。PowerPoint GUI / computer-useで別のPPTXを組み立てない。
+- MCP APIで制作する。GUI・スクリプトを問わず別経路でPPTXを作らない（PowerPoint GUI、computer-use、python-pptx等のスクリプト・ライブラリで代替PPTXを組み立てない）。生成に失敗したらQMDを直して再生成し、直せなければ未完了としてエラーとともに報告する。代替ファイルを作って完了扱いにしない。
 - QMDを書く前に get_creation_guide → templates_list → template_info の順に取得する。既存デッキでは対象テンプレートと保存QMDも確認する。
 - template_info の facts には実測したスライド寸法、マスター、各マスター内のレイアウト index、placeholder 種別とタイトル位置、テーマ色、フォント、マスター図形要約が含まれる。roles は既知3テンプレートの設計素材を返し、未知テンプレートでは null と理由を返す。未知テンプレートの facts を既知テンプレートの値で補わない。未知テンプレートで generic_style_defaults が使われる場合、その値はテンプレートの測定値や役割ではなく汎用レンダラー既定値として明示される。
 - 特定のマスター／レイアウトを使うときは `deck_render` の `template_selection` に `master_index` と、そのマスター内の `layout_index` を指定する。`cover_layout_index` は最初のスライド専用で省略時は layout_index を全スライドに使う。任意の `master_name` と `layout_name` は index の検証に使われ、不一致や placeholder 不足はエラーになる。
@@ -21,13 +21,28 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 
 ## 3. QMDと生成
 - 新規制作の既定は freeform と有効な slide-elements。簡易経路を意図して使う場合だけ、利用者が指定した legacy を明示する。本文と配置を分けて管理する場合は、既定を変えず `generation_mode="separated"` を明示し、`deck_render` に本文QMDと `design_yaml` を渡す。
-- separated の本文QMDは通常Markdownで記述する。ページは `## タイトル {slide-id="slide-id"}`、配置ブロックは `::: {#block-id}` から `:::` までで囲み、ブロック内では `### 見出し`、段落、`- 箇条書き`、`**強調**` を使う。ブロックの座標・寸法・図形・色・文字スタイルは `design_yaml` の同じ slide_id / block_id に割り当てる。本文外の可視テキスト、ID不一致、割り当て漏れは incomplete になる。
+- freeform（既定）と legacy の見出しに slide-id は書かない。見出しはタイトルだけにする（例: `## 表紙`、`## 目標`）。slide-idはサーバーが `slide-<UUID>` 形式で自動付与し、保存QMDに書き戻されるため、次回以降はその値をそのまま維持する。`cover`、`goals`、`slide-01` のような人間可読IDを書いた場合は自動で `slide-<UUID>` へ付け替えられ、warnings で知らされる。自分で書く場合は `slide-<UUID>` 形式（例: `## 目標 {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}`）でなければならない。
+
+````markdown
+## 表紙
+
+```slide-elements
+- {id: subtitle, type: text, text: サブタイトル, x: 2, y: 8, w: 20, h: 2}
+```
+
+## 目標
+
+- 目標1
+- 目標2
+````
+
+- separated の本文QMDは通常Markdownで記述する。separated に限り、見出しの slide-id は `design_yaml` の `slide_id` と一致させる照合キーとして人間可読な名前を書く（例: 本文 `## 導入 {slide-id="intro"}` に対して design_yaml は `slide_id: intro`）。この照合キーは separated 専用で、freeform / legacy の見出しには書かない。配置ブロックは `::: {#block-id}` から `:::` までで囲み、ブロック内では `### 見出し`、段落、`- 箇条書き`、`**強調**` を使う。ブロックの座標・寸法・図形・色・文字スタイルは `design_yaml` の同じ slide_id / block_id に割り当てる。本文外の可視テキスト、ID不一致、割り当て漏れは incomplete になる。
 - separated の `design_yaml` ブロックは `shape` を省略でき、その場合は枠なしで文字を描画する。本文行はフォントサイズに応じた高さで上寄せし、残りの高さは下に残る。自然な行高がブロックに収まらない場合は生成を incomplete にして寸法や内容の見直しを促す。意味のある関係線や矢印、画像などページ全体に置く要素は `slides[].elements` に記述できる。図形がない見出し・本文、線でつなぐ順序、画像と説明文などを内容に合わせて組み合わせる。枠の有無やページ用途を固定の型にしない。テンプレート材料を確認し、必要な値を `styles.heading`, `styles.body`, `styles.strong` など個別の styles に指定する。実装の `DEFAULT_STYLES` はテンプレート固有値を自動適用するものではない。
 
 ```yaml
 # 枠なしの見出しと本文。見出し・説明文は本文QMDに書く
 slides:
-  - slide_id: slide-intro
+  - slide_id: intro
     blocks:
       point: {x: 2, y: 3, width: 8, height: 3, styles: {heading: {font_size: 28}, body: {font_size: 18}}}
 ```
@@ -36,7 +51,7 @@ slides:
 ```yaml
 # 位置で順序を示し、意味のある矢印を追加
 slides:
-  - slide_id: slide-flow
+  - slide_id: flow
     elements:
       - {id: next, type: arrow, x: 11, y: 4, w: 3, h: 0, color: accent}
 ```
@@ -44,7 +59,7 @@ slides:
 ```yaml
 # 画像配置と説明文ブロックを同じページに置く
 slides:
-  - slide_id: slide-image
+  - slide_id: image
     blocks:
       explanation: {x: 15, y: 3, width: 8, height: 4}
     elements:
@@ -104,10 +119,10 @@ completion: pending_review
 利用側でMCP接続を更新または再接続し、ツール一覧を取り直す。
 
 
-## ?????????freeform?
+## 手動修正の保全（freeform）
 
-- `deck_import_freeform_edits` ?QMD??????????????????????????????????????????? `deck_get_qmd` / `deck_render` / `deck_update` / `deck_preview` ? `preserved_elements` ??????????
-- `locked: true` ?????????????PPTX???????????AI???????????????????????????????????????
-- ?????????? `deck_update` ? `unlock_preserved=["<slide_id>:<element_id>"]` ????????????????????????????
-- `deck_update` ?????PPTX????????????? `deck_import_freeform_edits` ???????????????????????? `discard_manual_edits=true` ???????
-- Separated / legacy ??????PPTX??????import?????????????
+- `deck_import_freeform_edits` でPPTXの手動修正をQMDへ取り込む。取り込めない詳細は保全され、`deck_get_qmd` / `deck_render` / `deck_update` / `deck_preview` の `preserved_elements` で確認できる。
+- `locked: true` は保全中であることを示す表示で、正本はデッキ内の保全マニフェスト（`deck.preserved.yaml`）である。AIによる更新で保全中のデザインを変更・削除しない。
+- 保全を外す場合は `deck_update` の `unlock_preserved=["<slide_id>:<element_id>"]` で対象を明示する。通常の更新では保全は解除されない。
+- `deck_update` の前にPPTXが手動編集されている場合は、先に `deck_import_freeform_edits` で取り込む。取り込まずに上書きする場合は `discard_manual_edits=true` を明示する。
+- separated / legacy の手動修正は取り込み・保全の対象外である。

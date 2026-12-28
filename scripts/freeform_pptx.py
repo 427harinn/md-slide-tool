@@ -42,6 +42,9 @@ EMU_PER_CM = 360000
 NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 ELEMENT_PREFIX = "mdst-freeform-"
+CANONICAL_SLIDE_ID_RE = re.compile(
+    r"^slide-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+)
 
 SEMANTIC_STYLES = {
     "waves_blue": {
@@ -324,7 +327,7 @@ def _persist_missing_slide_ids(qmd_path: Path, text: str, slide_level: int) -> s
 
 
 def preserve_matching_slide_ids(body: str, previous_body: str, slide_level: int = 2) -> str:
-    """Carry existing IDs to ID-less headings with the same title during MCP updates."""
+    """Carry existing IDs to ID-less or human-readable-ID headings with the same title during MCP updates."""
     previous = _split_slides(previous_body, slide_level)
     ids_by_title: dict[str, list[str]] = {}
     new_slides = _split_slides(body, slide_level)
@@ -333,7 +336,7 @@ def preserve_matching_slide_ids(body: str, previous_body: str, slide_level: int 
         new_title_counts[slide.get("title", "")] = new_title_counts.get(slide.get("title", ""), 0) + 1
     for slide in previous:
         title, slide_id = slide.get("title", ""), slide.get("slide_id")
-        if isinstance(slide_id, str) and slide_id:
+        if isinstance(slide_id, str) and CANONICAL_SLIDE_ID_RE.fullmatch(slide_id):
             ids_by_title.setdefault(title, []).append(slide_id)
     lines = body.splitlines(keepends=True)
     output: list[str] = []
@@ -365,17 +368,31 @@ def preserve_matching_slide_ids(body: str, previous_body: str, slide_level: int 
             values = re.findall(r'(?:^|\s)slide-id\s*=\s*["\']([^"\']+)["\'](?:\s|$)', attrs)
             title = raw_title[:attrs_match.start()].strip() if attrs_match else raw_title.strip()
             slide_id = values[0] if len(values) == 1 else None
-            if slide_id:
+            if slide_id and CANONICAL_SLIDE_ID_RE.fullmatch(slide_id):
                 if slide_id in seen:
-                    raise FreeformError(f"duplicate slide-id {slide_id!r}")
+                    raise FreeformError(
+                        f"duplicate slide-id {slide_id!r}. slide-idは省略してください"
+                        "（自動付与されます）。書く場合はslide-<UUID>形式にしてください。"
+                    )
                 seen.add(slide_id)
             elif len(ids_by_title.get(title, [])) == 1 and new_title_counts.get(title) == 1:
+                # ID-less headings and human-readable IDs (cover, slide-01)
+                # resubmitted for an existing slide keep that slide's saved
+                # canonical ID, so preserved-element matching stays stable
+                # instead of prepare-qmd minting a fresh UUID each update.
+                # A human-readable ID with no title match is left as-is here;
+                # prepare-qmd-for-pptx replaces it and emits a warning.
                 slide_id = ids_by_title[title].pop(0)
                 if slide_id in seen:
                     raise FreeformError(f"duplicate slide-id {slide_id!r}")
                 seen.add(slide_id)
                 content = raw_title[:attrs_match.start()].rstrip() if attrs_match else raw_title.rstrip()
-                attrs = f'{attrs} slide-id="{slide_id}"'.strip()
+                if values:
+                    attrs = re.sub(
+                        r"(?<![\w-])slide-id\s*=\s*(?:\"[^\"]*\"|'[^']*')",
+                        f'slide-id="{slide_id}"', attrs, count=1)
+                else:
+                    attrs = f'{attrs} slide-id="{slide_id}"'.strip()
                 bare = f"{heading.group(1)} {content} {{{attrs}}}"
                 line = bare + (line[len(line.rstrip("\r\n")):] or newline)
         output.append(line)

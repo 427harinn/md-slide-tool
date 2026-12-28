@@ -305,6 +305,14 @@ class FreeformGenerationTests(unittest.TestCase):
             "slide-223e4567-e89b-42d3-a456-426614174000",
         ])
 
+    def test_update_resubmitted_human_readable_id_keeps_saved_canonical_id(self):
+        old = '## Cover {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n'
+        new = '## Cover {slide-id="cover"}\n\nUpdated\n\n## New {slide-id="goals"}\n'
+        preserved = freeform_pptx.preserve_matching_slide_ids(new, old)
+        self.assertIn('## Cover {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}', preserved)
+        # No title match: left for prepare-qmd to replace with a warning.
+        self.assertIn('## New {slide-id="goals"}', preserved)
+
     def test_m7_dispatches_explicit_freeform_marker_to_direct_generator(self):
         import m7_generate
 

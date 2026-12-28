@@ -12,6 +12,13 @@ from typing import Any
 
 ID_PATTERN = re.compile(r"^(slide|element)-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$")
 
+SLIDE_ID_GUIDANCE = (
+    "slide-idは省略してください（自動付与されます）。"
+    "書く場合はslide-<UUID>形式にしてください"
+    "（例: slide-id=\"slide-123e4567-e89b-42d3-a456-426614174000\"）。"
+    "cover や slide-01 のような人間可読IDは使えません。"
+)
+
 
 def new_id(kind: str) -> str:
     return f"{kind}-{uuid.uuid4()}"

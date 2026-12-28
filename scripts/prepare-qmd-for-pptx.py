@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m2_identity import atomic_write_text, new_id, validate_id
+from m2_identity import SLIDE_ID_GUIDANCE, atomic_write_text, new_id, validate_id
 from m6_style import parse_style, part_is_usable
 
 
@@ -48,7 +48,12 @@ def set_attr(line: str, key: str, value: str) -> str:
         separator = re.match(r"\s*", match.group(0)).group(0)
         attrs = match.group(1).strip()
         body = prefix.rstrip()
-        attrs = f'{attrs} {key}="{value}"'.strip()
+        if re.search(rf'(?:^|\s){re.escape(key)}\s*=', attrs):
+            attrs = re.sub(
+                rf"(?<![\w-]){re.escape(key)}\s*=\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
+                f'{key}="{value}"', attrs, count=1)
+        else:
+            attrs = f'{attrs} {key}="{value}"'.strip()
     else:
         separator = " "
         attrs = f'{key}="{value}"'
@@ -111,12 +116,16 @@ def main() -> int:
             attrs_match = re.search(r"\{([^{}]*)\}\s*$", heading_match.group(1))
             attrs = parse_attrs(attrs_match.group(1) if attrs_match else None)
             sid = attrs.get("slide-id")
-            if sid:
-                if not validate_id(sid, "slide"):
-                    raise ValueError(f"invalid slide-id: {sid}")
+            if sid and validate_id(sid, "slide"):
                 if sid in slide_ids:
-                    raise ValueError(f"duplicate slide-id: {sid}")
+                    raise ValueError(
+                        f"duplicate slide-id: {sid}. {SLIDE_ID_GUIDANCE} "
+                        "重複したslide-idは一方を削除（省略）して再生成してください。"
+                    )
                 slide_ids.add(sid)
+            # Non-canonical (human-readable) IDs such as "cover" or
+            # "slide-01" are replaced with slide-<UUID> in the second pass
+            # below, with a warning, instead of failing the render.
 
 
     in_front_matter = False
@@ -188,9 +197,24 @@ def main() -> int:
             raw_heading = heading_match.group(1).strip()
             attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
             attrs = parse_attrs(attrs_match.group(1) if attrs_match else None)
-            slide_id = attrs.get("slide-id") or new_id("slide")
-            if not attrs.get("slide-id"):
+            existing_id = attrs.get("slide-id")
+            if existing_id and validate_id(existing_id, "slide"):
+                slide_id = existing_id
+            else:
+                slide_id = new_id("slide")
+                while slide_id in slide_ids:
+                    slide_id = new_id("slide")
+                slide_ids.add(slide_id)
                 line = set_attr(line, "slide-id", slide_id)
+                if existing_id:
+                    # M7-WARNING lines are collected by the MCP server into
+                    # the response "warnings" list. The replacement is
+                    # written back to the source QMD below, so later renders
+                    # keep this canonical ID instead of changing it again.
+                    print(
+                        f'M7-WARNING: slide-id "{existing_id}" はslide-<UUID>形式ではないため '
+                        f'"{slide_id}" へ付け替えました。{SLIDE_ID_GUIDANCE}'
+                    )
             output_lines.append(line)
             source_lines.append(line)
             continue

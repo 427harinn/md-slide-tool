@@ -183,7 +183,21 @@ WINDOWS_RESERVED_NAME_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?
 _render_lock = threading.RLock()
 _com_lock = threading.Lock()
 _render_context = threading.local()
-MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role. Use template_info facts to select master_index and its layout_index; optional master_name/layout_name verify those indexes, and cover_layout_index can select the first slide layout. Unknown template roles are reported as null with a reason. For freeform decks, locked elements follow the saved manual PowerPoint design and must not be changed or removed; inspect preserved_elements and use the explicit unlock_preserved selectors only when intentional."
+SLIDE_ID_GUIDANCE = (
+    "Omit slide-id in freeform/legacy QMD headings (for example just \"## Title\"); "
+    "the server assigns slide-<UUID> automatically. If you write slide-id at all, "
+    "it must be slide-<UUID> format. Human-readable IDs such as cover, goals or "
+    "slide-01 are replaced with slide-<UUID> and reported in warnings. "
+    "slide-idは省略してください（自動付与されます）。書く場合はslide-<UUID>形式にしてください。"
+)
+NO_WORKAROUND_GUIDANCE = (
+    "Never build the PPTX by another route, whether GUI or script: do not use "
+    "PowerPoint GUI, computer-use, python-pptx or any other script/library to "
+    "assemble a substitute PPTX. If generation fails, fix the QMD and retry with "
+    "deck_render/deck_update; if it still cannot be generated, report the deck "
+    "as incomplete (未完了) with the error instead of delivering a substitute file."
+)
+MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role. Use template_info facts to select master_index and its layout_index; optional master_name/layout_name verify those indexes, and cover_layout_index can select the first slide layout. Unknown template roles are reported as null with a reason. For freeform decks, locked elements follow the saved manual PowerPoint design and must not be changed or removed; inspect preserved_elements and use the explicit unlock_preserved selectors only when intentional. " + SLIDE_ID_GUIDANCE + " " + NO_WORKAROUND_GUIDANCE
 mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
 
 
@@ -1856,15 +1870,39 @@ def _mark_render_failed(deck_dir: Path, metadata: dict[str, Any]) -> None:
         pass
 
 
+def _next_action_detail(error_text: str = "") -> str:
+    """Concrete next step for a failed render, beyond the next_action enum."""
+    if re.search(r"(invalid|duplicate) slide-id|slide-id\s*=|slide_id mismatch|needs slide-id",
+                 error_text):
+        return (
+            SLIDE_ID_GUIDANCE
+            + " For separated mode only, the heading slide-id is a matching key and must "
+            "equal the design_yaml slide_id for that page. Fix the QMD and resubmit the "
+            "complete QMD with deck_update for the same deck_id (deck_render for a new deck). "
+            + NO_WORKAROUND_GUIDANCE
+        )
+    return (
+        "Read error/stderr_tail, fix the QMD (or design_yaml/images) accordingly, and "
+        "resubmit the complete QMD with deck_update for the same deck_id "
+        "(deck_render for a new deck). Do not guess repeatedly at the same validation "
+        "error: check get_creation_guide for the required format. "
+        + SLIDE_ID_GUIDANCE + " " + NO_WORKAROUND_GUIDANCE
+    )
+
+
 def _failed_render_response(details: dict[str, Any], generation_mode: str) -> list[TextContent]:
+    detail = _next_action_detail(
+        f"{details.get('error', '')}\n{details.get('stderr_tail', '')}")
     details.update({
         "warnings": [],
         "design_warning": "Design check could not be completed.",
+        "next_action_detail": detail,
         "design_check": {
             "state": "not_checked",
             "generation_mode": generation_mode,
-            "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True}],
+            "issues": [{"code": "design_check_unavailable", "slide_number": 1, "slide_id": None, "title": "", "blocking": True, "message": detail}],
             "next_action": "retry",
+            "next_action_detail": detail,
         },
     })
     return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
@@ -1879,7 +1917,9 @@ def _separation_incomplete_response(deck_id: str, qmd: Path, error: str) -> list
         "design_check": {"state": "blocked", "generation_mode": "separated",
                          "issues": [{"code": "separated_contract_violation", "slide_number": 1,
                                      "slide_id": None, "title": "", "blocking": True, "message": error}],
-                         "next_action": "revise_with_deck_update"},
+                         "next_action": "revise_with_deck_update",
+                         "next_action_detail": _next_action_detail(error)},
+        "next_action_detail": _next_action_detail(error),
     }
     return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
 
@@ -2031,7 +2071,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None, design_yaml: str | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
-    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. template_selection chooses master_index and layout_index, with optional cover_layout_index and validation-only master_name/layout_name, in every generation mode. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
+    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. template_selection chooses master_index and layout_index, with optional cover_layout_index and validation-only master_name/layout_name, in every generation mode. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete. Omit slide-id in headings (## Title only); the server assigns slide-<UUID> automatically, and human-readable IDs such as cover or slide-01 are replaced with slide-<UUID> and reported in warnings. Never build the PPTX by another route, whether GUI or script (PowerPoint GUI, computer-use, python-pptx or any other script); if generation fails, fix the QMD and retry, or report the deck as incomplete instead of delivering a substitute PPTX."""
     if generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -2079,7 +2119,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None, discard_manual_edits: bool = False, unlock_preserved: list[str] | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. template_selection omitted reuses the saved selection; an object replaces it; {\"clear\": true} clears it. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete."""
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. template_selection omitted reuses the saved selection; an object replaces it; {\"clear\": true} clears it. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete. Omit slide-id in headings (## Title only) or keep the saved slide-<UUID> values; human-readable IDs such as cover or slide-01 are replaced (existing slides keep their saved ID) and reported in warnings. Never build the PPTX by another route, whether GUI or script (PowerPoint GUI, computer-use, python-pptx or any other script); if generation fails, fix the QMD and retry, or report the deck as incomplete instead of delivering a substitute PPTX."""
     if generation_mode is not None and generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -2158,6 +2198,15 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             fmt = current_metadata.get("format")
             pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
             slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
+            submitted_ids = re.findall(r'slide-id\s*=\s*["\']([^"\']+)["\']', qmd_body)
+            human_ids = [value for value in submitted_ids
+                         if not re.fullmatch(
+                             r"slide-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}",
+                             value)]
+            if human_ids:
+                update_warnings.append(
+                    "人間可読slide-id (" + ", ".join(human_ids) + ") はslide-<UUID>へ付け替えました"
+                    "（既存スライドは保存済みIDを維持）。" + SLIDE_ID_GUIDANCE)
             qmd_body = preserve_matching_slide_ids(qmd_body, old_body, slide_level)
             qmd_body = _remove_unlocked_markers(qmd_body, requested_unlocks, slide_level)
             manifest_path = deck_dir / "deck.preserved.yaml"
@@ -2334,7 +2383,8 @@ def deck_preview(deck_id: str) -> list[TextContent | ImageContent]:
         check = {"state": "not_checked", "generation_mode": mode,
                  "issues": [{"code": "preview_timeout", "slide_number": 1,
                              "slide_id": None, "title": "", "blocking": True}],
-                 "next_action": "retry"}
+                 "next_action": "retry",
+                 "next_action_detail": "Wait for the running render/preview to finish, then call deck_preview again for the same deck_id. " + NO_WORKAROUND_GUIDANCE}
         summary = {
             "deck_id": deck_id, "qmd_path": qmd_path, "pptx_path": saved_pptx_path,
             "slide_count": 0,
