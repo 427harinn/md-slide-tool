@@ -180,9 +180,11 @@ class TemplateNewCommandTests(unittest.TestCase):
         info = server._template_info(self.template_id)
         self.assertEqual(info["facts"]["slide_size_cm"], {"width": 33.87, "height": 19.05})
         self.assertTrue(info["facts"]["masters"])
-        self.assertTrue(info["facts"]["layouts"])
-        self.assertIsNone(info["roles"])
-        self.assertIsNotNone(info["roles_reason"])
+        self.assertTrue(all(master["layouts"] for master in info["facts"]["masters"]))
+        self.assertIsNone(info["roles"]["semantic_styles"])
+        self.assertIsNone(info["roles"]["standard_card_outline"])
+        self.assertIsNone(info["roles"]["materials"])
+        self.assertIsNotNone(info["roles"]["reason"])
         for template_id in ("company_blue", "garden_green", "waves_blue"):
             self.assertIsNotNone(server._template_info(template_id)["roles"])
 
