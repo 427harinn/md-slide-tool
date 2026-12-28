@@ -74,7 +74,7 @@ internal sealed class LauncherForm : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.Controls.Add(new Label { Text = "md-slide-tool", AutoSize = true, Font = new Font(Font.FontFamily, 18, FontStyle.Bold), Anchor = AnchorStyles.Left });
         var settingsButton = new Button { Text = "設定", AutoSize = true, Anchor = AnchorStyles.Right };
-        settingsButton.Click += (_, _) => { if (!busy) ShowSettings(); };
+        settingsButton.Click += (_, _) => ShowSettings();
         header.Controls.Add(settingsButton, 1, 0);
         outer.Controls.Add(header, 0, 0);
 
@@ -385,6 +385,11 @@ internal sealed class LauncherForm : Form
 
     private void ShowSettings()
     {
+        if (busy)
+        {
+            ShowBusySettingsMessage();
+            return;
+        }
         using var form = new Form { Text = "設定", StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(16), Width = 680 };
         var panel = new TableLayoutPanel { AutoSize = true, ColumnCount = 3, Dock = DockStyle.Fill };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -393,9 +398,11 @@ internal sealed class LauncherForm : Form
         var browseRepo = new Button { Text = "選択…", AutoSize = true }; browseRepo.Click += (_, _) => { using var dlg = new FolderBrowserDialog(); if (Directory.Exists(repo.Text)) dlg.SelectedPath = repo.Text; if (dlg.ShowDialog(form) == DialogResult.OK) repo.Text = dlg.SelectedPath; }; panel.Controls.Add(browseRepo, 2, 0);
         panel.Controls.Add(new Label { Text = "QMDエディタ（実行ファイル）", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1); panel.Controls.Add(editor, 1, 1);
         var browseEditor = new Button { Text = "選択…", AutoSize = true }; browseEditor.Click += (_, _) => { using var dlg = new OpenFileDialog { Filter = "実行ファイル (*.exe)|*.exe|すべてのファイル (*.*)|*.*" }; if (dlg.ShowDialog(form) == DialogResult.OK) editor.Text = dlg.FileName; }; panel.Controls.Add(browseEditor, 2, 1);
-        var save = new Button { Text = "保存", AutoSize = true }; save.Click += (_, _) => { if (!File.Exists(Path.Combine(repo.Text, "launch-md-slide-tool.ps1"))) { MessageBox.Show(form, "起動スクリプトが見つかりません。リポジトリ場所を確認してください。"); return; } settings.RepositoryPath = repo.Text; settings.EditorPath = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text; SaveSettings(); form.DialogResult = DialogResult.OK; };
+        var save = new Button { Text = "保存", AutoSize = true }; save.Click += (_, _) => { if (busy) { ShowBusySettingsMessage(form); return; } if (!File.Exists(Path.Combine(repo.Text, "launch-md-slide-tool.ps1"))) { MessageBox.Show(form, "起動スクリプトが見つかりません。リポジトリ場所を確認してください。"); return; } settings.RepositoryPath = repo.Text; settings.EditorPath = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text; SaveSettings(); form.DialogResult = DialogResult.OK; };
         panel.Controls.Add(save, 2, 2); form.Controls.Add(panel); form.ShowDialog(this); _ = RefreshStateAsync();
     }
+
+    private void ShowBusySettingsMessage(IWin32Window? owner = null) => MessageBox.Show(owner ?? this, "できなかったこと：起動中のため設定を開いたり保存したりできませんでした。\n次にすること：起動処理が終わってから、もう一度設定してください。", "起動中の設定変更", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
     private async Task ShowDetailsAsync()
     {

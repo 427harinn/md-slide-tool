@@ -226,10 +226,14 @@ function Start-McpServer {
     $Identity | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.identity.json") -Encoding utf8
 
     $Deadline = (Get-Date).AddSeconds($McpTimeoutSeconds)
+    $InitializeResponded = $false
     while ((Get-Date) -lt $Deadline) {
         if (Test-McpEndpoint) {
-            Write-Status "MCP server is ready at $McpUrl."
-            return
+            $InitializeResponded = $true
+            if (Test-ManagedMcpForRepository) {
+                Write-Status "MCP server is ready at $McpUrl and matches this repository."
+                return
+            }
         }
         $Server.Refresh()
         if ($Server.HasExited) {
@@ -238,6 +242,10 @@ function Start-McpServer {
             throw "MCP server exited during startup. See $StderrLog`n$Tail"
         }
         Start-Sleep -Milliseconds 500
+    }
+    if ($InitializeResponded) {
+        Set-FailureId "mcp_root_unverified"
+        throw "The MCP service responded, but its process identity, listener, or repository root could not be confirmed. Nothing was stopped. Check the selected repository and retry."
     }
     Set-FailureId "mcp_timeout"
     throw "MCP server did not listen on port $McpPort within $McpTimeoutSeconds seconds. See $StderrLog."

@@ -41,6 +41,14 @@ if ($StartErrors.Count) { throw "Start helper does not parse in Windows PowerShe
 foreach ($Required in @("Test-ManagedMcpForRepository", '-or (Test-ManagedMcpForRepository)', "mcp_root_unverified")) {
     if (-not $StartSource.Contains($Required)) { throw "Start helper does not enforce selected repository identity: $Required" }
 }
+foreach ($Required in @('$InitializeResponded = $true', 'if (Test-ManagedMcpForRepository)', 'MCP server is ready at $McpUrl and matches this repository.', 'The MCP service responded, but its process identity, listener, or repository root could not be confirmed.')) {
+    if (-not $StartSource.Contains($Required)) { throw "New MCP readiness does not require repository identity verification: $Required" }
+}
+$LauncherUiPath = Join-Path $Root "launcher\MdSlideTool.Launcher\Program.cs"
+$LauncherUiSource = Get-Content -LiteralPath $LauncherUiPath -Raw
+if (-not [regex]::IsMatch($LauncherUiSource, 'private void ShowSettings\(\)\s*\{\s*if \(busy\)\s*\{\s*ShowBusySettingsMessage\(\);\s*return;')) { throw "Settings can be opened while launcher work is busy." }
+if (-not [regex]::IsMatch($LauncherUiSource, 'save\.Click\s*\+=\s*\(_,\s*_\)\s*=>\s*\{\s*if \(busy\)\s*\{\s*ShowBusySettingsMessage\(form\);\s*return;')) { throw "Settings can be saved while launcher work is busy." }
+if (-not [regex]::IsMatch($LauncherUiSource, 'ShowBusySettingsMessage\(IWin32Window\? owner = null\).*MessageBox\.Show\(owner \?\? this,')) { throw "Busy settings feedback helper is missing." }
 $PreviousLocalAppData = $env:LOCALAPPDATA
 $TestLocalAppData = Join-Path $Root ".tmp-launcher-stop-test"
 try {
@@ -56,4 +64,4 @@ try {
     $env:LOCALAPPDATA = $PreviousLocalAppData
     if (Test-Path $TestLocalAppData) { Remove-Item -LiteralPath $TestLocalAppData -Recurse -Force }
 }
-Write-Output "Launcher parser, MCP identity, start/stop safety checks: PASS (16 assertions)"
+Write-Output "Launcher parser, MCP identity, start/stop, busy settings, and startup root checks: PASS (23 assertions)"
