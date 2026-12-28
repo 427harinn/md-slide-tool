@@ -243,7 +243,7 @@ templateCommand
 
 templateCommand
     .command("new")
-    .description("見本専用の4枚スライドから MCP テンプレートを作成する")
+    .description("編集用の見本スライドから MCP テンプレートを作成する")
     .argument("<id>", "英小文字で始まるテンプレート ID (例: product_blue)")
     .action((templateId) => {
         if (!/^[a-z][a-z0-9_-]{0,62}$/.test(templateId) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(templateId)) {
@@ -279,7 +279,7 @@ templateCommand
         }
 
         console.log(`Created MCP template: ${destinationDir}`);
-        console.log("Edit template.pptx (the 4-slide sample) and style.css to customize it.");
+        console.log("Edit the sample slides in template.pptx and style.css to customize the template.");
         console.log("The MCP template catalog discovers this folder automatically.");
     });
 
