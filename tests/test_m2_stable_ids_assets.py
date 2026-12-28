@@ -75,6 +75,29 @@ class StableIdsAssetsTests(unittest.TestCase):
             self.assertNotIn("M7-WARNING", second.stdout)
             self.assertEqual(qmd.read_text(encoding="utf-8"), updated)
 
+    def test_legacy_replaces_only_real_slide_id_and_adds_missing_id_after_custom_value(self):
+        source = (
+            '## Cover {custom="example slide-id=cover" slide-id="cover"}\n\n'
+            '## Goals {custom="example slide-id=cover"}\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            qmd = work / "deck.qmd"
+            qmd.write_text(source, encoding="utf-8")
+            first = run_prepare(qmd, work)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn('slide 1 (\'Cover\') slide-id "cover" -> "slide-', first.stdout)
+            updated = qmd.read_text(encoding="utf-8")
+            self.assertIn('custom="example slide-id=cover"', updated)
+            self.assertNotIn('slide-id="cover"', updated)
+            ids = re.findall(r'slide-id="(slide-[0-9a-f-]{36})"', updated)
+            self.assertEqual(len(ids), 2)
+            self.assertEqual(len(set(ids)), 2)
+            second = run_prepare(qmd, work)
+            self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+            self.assertNotIn("M7-WARNING", second.stdout)
+            self.assertEqual(qmd.read_text(encoding="utf-8"), updated)
+
     def test_invalid_heading_attribute_and_duplicate_slide_id_fail_without_rewrite(self):
         cases = (
             '## A {slide-id="cover" slide-id="goals"}\n',

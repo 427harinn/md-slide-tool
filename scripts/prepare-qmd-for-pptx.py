@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m2_identity import SLIDE_ID_GUIDANCE, atomic_write_text, canonical_slide_id, heading_slide_id, new_id
+from m2_identity import (
+    SLIDE_ID_GUIDANCE, atomic_write_text, canonical_slide_id,
+    heading_slide_id, new_id, replace_heading_slide_id,
+)
 from m6_style import parse_style, part_is_usable
 
 
@@ -210,7 +213,19 @@ def main() -> int:
                 while slide_id in slide_ids:
                     slide_id = new_id("slide")
                 slide_ids[slide_id] = (slide_number, heading_title)
-                line = set_attr(line, "slide-id", slide_id)
+                if existing_id:
+                    updated_heading = replace_heading_slide_id(raw_heading, slide_id)
+                    start, end = heading_match.span(1)
+                    line = line[:start] + updated_heading + line[end:]
+                else:
+                    attr_block = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
+                    if attr_block:
+                        insert_at = heading_match.start(1) + attr_block.end() - 1
+                        line = line[:insert_at] + f' slide-id="{slide_id}"' + line[insert_at:]
+                    else:
+                        start, end = heading_match.span(1)
+                        updated_heading = f'{raw_heading} {{slide-id="{slide_id}"}}'
+                        line = line[:start] + updated_heading + line[end:]
                 if existing_id:
                     # M7-WARNING lines are collected by the MCP server into
                     # the response "warnings" list. The replacement is

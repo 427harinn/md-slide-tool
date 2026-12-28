@@ -600,7 +600,14 @@ print(json.dumps(results))
             original = ('---\nmd-slide-tool-format: freeform-v1\n---\n\n'
                         f'## First {{slide-id="{first_id}"}}\n\n## Second {{slide-id="{second_id}"}}\n')
             qmd.write_text(original, encoding="utf-8")
-            before = server._sha256(qmd)
+            pptx = deck / "deck.pptx"
+            pptx.write_bytes(b"existing pptx bytes")
+            manifest = deck / "deck.preserved.yaml"
+            manifest.write_text("entries: []\n", encoding="utf-8")
+            metadata_path = deck / "deck.json"
+            metadata_path.write_text(json.dumps({"generation_mode": "freeform"}), encoding="utf-8")
+            paths = [qmd, pptx, manifest, metadata_path]
+            before = {path: server._sha256(path) for path in paths}
             body = f'## First {{slide-id="{first_id}"}}\n\n## Second {{slide-id="{first_id}"}}\n'
             with patch.object(server, "_read_deck", return_value=(deck, {}, qmd)), \
                  patch.object(server, "_run_render") as render:
@@ -609,7 +616,7 @@ print(json.dumps(results))
             self.assertEqual(payload["status"], "failed")
             self.assertIn("slide 1 (First)", payload["error"])
             self.assertIn("slide 2 (Second)", payload["error"])
-            self.assertEqual(server._sha256(qmd), before)
+            self.assertEqual({path: server._sha256(path) for path in paths}, before)
             render.assert_not_called()
 
     def test_legacy_duplicate_canonical_ids_fail_before_any_deck_file_changes(self):
@@ -636,6 +643,54 @@ print(json.dumps(results))
             self.assertIn("slide 2 (Submitted B)", payload["error"])
             self.assertEqual({path: server._sha256(path) for path in paths}, before)
             render.assert_not_called()
+
+    def test_deck_update_allows_duplicate_human_readable_ids_in_freeform_and_legacy(self):
+        scripts_path = str(Path(__file__).parents[1] / "scripts")
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        import freeform_pptx
+
+        for mode in ("freeform", "legacy"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                deck = Path(directory)
+                qmd = deck / "deck.qmd"
+                qmd.write_text("---\ntitle: Existing\n---\n\n## Existing\n", encoding="utf-8")
+                pptx = deck / "deck.pptx"
+                body = ('## New A {slide-id="cover"}\n\n'
+                        '## New B {slide-id="cover"}\n')
+
+                def render(_deck_id):
+                    warnings = []
+                    if mode == "legacy":
+                        persisted = freeform_pptx._persist_missing_slide_ids(
+                            qmd, qmd.read_text(encoding="utf-8"), 2,
+                            warnings, replace_noncanonical=True)
+                        qmd.write_text(persisted, encoding="utf-8")
+                    else:
+                        persisted = qmd.read_text(encoding="utf-8")
+                    prs = Presentation()
+                    for slide in freeform_pptx._split_slides(persisted):
+                        rendered_slide = prs.slides.add_slide(prs.slide_layouts[1])
+                        rendered_slide.shapes.title.text = slide["title"]
+                        rendered_slide.name = slide["slide_id"]
+                    prs.save(str(pptx))
+                    return [server.TextContent(type="text", text=json.dumps({
+                        "deck_id": "d" * 32, "status": "success", "warnings": warnings}))]
+
+                with patch.object(server, "_read_deck", return_value=(deck, {}, qmd)), \
+                     patch.object(server, "_run_render", side_effect=render) as render:
+                    response = server.deck_update("d" * 32, body, generation_mode=mode)
+                payload = json.loads(response[0].text)
+                self.assertEqual(payload["status"], "success")
+                saved = qmd.read_text(encoding="utf-8")
+                saved_ids = re.findall(r'slide-id="(slide-[0-9a-f-]{36})"', saved)
+                self.assertEqual(len(saved_ids), 2)
+                self.assertEqual(len(set(saved_ids)), 2)
+                self.assertEqual([slide.name for slide in Presentation(str(pptx)).slides], saved_ids)
+                self.assertEqual(len(payload["warnings"]), 2)
+                self.assertTrue(all('slide-id "cover" -> "' in warning for warning in payload["warnings"]))
+                self.assertTrue(all(saved_id in warning for saved_id, warning in zip(saved_ids, payload["warnings"])))
+                render.assert_called_once_with("d" * 32)
 
     def test_preserved_duplicate_uuid_diagnostic_names_saved_and_both_submitted_pages(self):
         import yaml

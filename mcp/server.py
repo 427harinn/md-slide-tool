@@ -2316,7 +2316,8 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
                 fmt = current_metadata.get("format")
                 pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
                 slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
-                _persist_missing_slide_ids(qmd, qmd_body, slide_level, persist=False)
+                _persist_missing_slide_ids(
+                    qmd, qmd_body, slide_level, replace_noncanonical=True, persist=False)
             except (FreeformError, ValueError) as exc:
                 return _failed_render_response(
                     {"deck_id": deck_id, "status": "failed", "error": str(exc)}, new_mode)
