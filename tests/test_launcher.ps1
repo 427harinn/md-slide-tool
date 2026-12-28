@@ -57,6 +57,14 @@ $LauncherUiSource = Get-Content -LiteralPath $LauncherUiPath -Raw
 if (-not [regex]::IsMatch($LauncherUiSource, 'private void ShowSettings\(\)\s*\{\s*if \(busy\)\s*\{\s*ShowBusySettingsMessage\(\);\s*return;')) { throw "Settings can be opened while launcher work is busy." }
 if (-not [regex]::IsMatch($LauncherUiSource, 'save\.Click\s*\+=\s*\(_,\s*_\)\s*=>\s*\{\s*if \(busy\)\s*\{\s*ShowBusySettingsMessage\(form\);\s*return;')) { throw "Settings can be saved while launcher work is busy." }
 if (-not [regex]::IsMatch($LauncherUiSource, 'ShowBusySettingsMessage\(IWin32Window\? owner = null\).*MessageBox\.Show\(owner \?\? this,')) { throw "Busy settings feedback helper is missing." }
+foreach ($Required in @('process.Exited +=', 'process.OutputDataReceived -= stdoutHandler', 'process.ErrorDataReceived -= stderrHandler', 'if (process.HasExited) exited.TrySetResult()', 'checkOnlyGate.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken)', 'checkTask.WaitAsync(remaining, cancellationToken)', 'process.Kill(entireProcessTree: false)', 'observationCancellation?.Cancel()', 'Task.Delay(TimeSpan.FromSeconds(10))', 'Task.Delay(TimeSpan.FromSeconds(2))', 'process.WaitForExitAsync(); processExited = true', 'event=T0', 'event=T1; source=launcher_progress', 'event=T2; exit_code=', 'event=stream-eof-timeout', 'event=T3')) {
+    if (-not $LauncherUiSource.Contains($Required)) { throw "Launcher is missing bounded lifecycle behavior or diagnostic event: $Required" }
+}
+if (-not $LauncherUiSource.Contains('exitCode == 0 ? await ObserveStateAsync')) { throw "A failed launch can be replaced by a later MCP observation." }
+if (-not $LauncherUiSource.Contains('private Task<LauncherObservation> ObserveStateAsync')) { throw "State recognition does not use the shared asynchronous observation path." }
+if (-not $LauncherUiSource.Contains('event=initialize; result=') -or -not $LauncherUiSource.Contains('event=identity; result=') -or -not $LauncherUiSource.Contains('catch (JsonException) { return InitializeState.Error; }')) { throw "Initialize and identity diagnostics are not separated." }
+if (-not $LauncherUiSource.Contains('event=identity; result=(?:matching|mismatch|mutexbusy|timeout|error)')) { throw "Safe diagnostic tail does not allow the identity result event." }
+if (-not $StopSource.Contains('$MutexWaitSeconds = if ($CheckOnly) { 2 } else { 30 }')) { throw "CheckOnly must use a short mutex wait while real stop retains 30 seconds." }
 $PreviousLocalAppData = $env:LOCALAPPDATA
 $TestLocalAppData = Join-Path $Root ".tmp-launcher-stop-test"
 try {
@@ -68,6 +76,15 @@ try {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $StopPath -RepositoryRoot $Root -CheckOnly | Out-Null
     if ($LASTEXITCODE -ne 3) { throw "A stale PID was not rejected safely (exit code $LASTEXITCODE)." }
     if (-not (Test-Path (Join-Path $TestState "mcp-server.pid")) -or -not (Test-Path (Join-Path $TestState "mcp-server.identity.json"))) { throw "Stale management information was deleted." }
+    $Mutex = [System.Threading.Mutex]::new($false, 'Local\md-slide-tool-mcp-launcher')
+    if (-not $Mutex.WaitOne(0)) { throw "Could not acquire the isolated test mutex." }
+    try {
+        $Timer = [Diagnostics.Stopwatch]::StartNew()
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $StopPath -RepositoryRoot $Root -CheckOnly | Out-Null
+        $Timer.Stop()
+        if ($LASTEXITCODE -ne 5) { throw "CheckOnly mutex contention returned exit $LASTEXITCODE instead of 5." }
+        if ($Timer.Elapsed.TotalSeconds -lt 1.5 -or $Timer.Elapsed.TotalSeconds -gt 4) { throw "CheckOnly mutex wait was outside the expected 2-second bound: $($Timer.Elapsed.TotalSeconds)." }
+    } finally { $Mutex.ReleaseMutex(); $Mutex.Dispose() }
 } finally {
     $env:LOCALAPPDATA = $PreviousLocalAppData
     if (Test-Path $TestLocalAppData) { Remove-Item -LiteralPath $TestLocalAppData -Recurse -Force }

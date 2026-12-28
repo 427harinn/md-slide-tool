@@ -17,7 +17,8 @@ function Get-VerifiedManagedProcess {
 
 try {
     $Mutex = [System.Threading.Mutex]::new($false, 'Local\md-slide-tool-mcp-launcher')
-    try { $MutexAcquired = $Mutex.WaitOne([TimeSpan]::FromSeconds(30)) } catch [System.Threading.AbandonedMutexException] { $MutexAcquired = $true }
+    $MutexWaitSeconds = if ($CheckOnly) { 2 } else { 30 }
+    try { $MutexAcquired = $Mutex.WaitOne([TimeSpan]::FromSeconds($MutexWaitSeconds)) } catch [System.Threading.AbandonedMutexException] { $MutexAcquired = $true }
     if (-not $MutexAcquired) { Write-Output "MCP start or stop is in progress; nothing was stopped."; exit 5 }
 
     $Managed = Get-VerifiedManagedProcess

@@ -39,6 +39,13 @@ internal sealed class LauncherForm : Form
     private readonly System.Windows.Forms.Timer progressTimer = new() { Interval = 1000 };
     private LauncherSettings settings;
     private bool busy;
+    private bool formClosing;
+    private long operationGeneration;
+    private string? observedRoot;
+    private Task<LauncherObservation>? observationTask;
+    private CancellationTokenSource? observationCancellation;
+    private LauncherObservation cachedObservation = LauncherObservation.Unknown("状態を確認中です。");
+    private readonly SemaphoreSlim checkOnlyGate = new(1, 1);
     private string activeStage = "dependency-check";
     private string lastErrorId = "none";
     private Stopwatch? activeWatch;
@@ -52,7 +59,7 @@ internal sealed class LauncherForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = SystemFonts.MessageBoxFont!;
         settings = LoadSettings();
-        progressTimer.Tick += (_, _) => { if (busy && activeWatch is not null) stage.Text = FriendlyStage(activeStage, activeWatch.Elapsed); };
+        progressTimer.Tick += (_, _) => { if (busy && activeWatch is not null) stage.Text = activeStage == "mcp-ready" ? $"MCP ready通知を受信しました。最終確認中… 経過 {activeWatch.Elapsed.ToString(@"mm\:ss")}。" : activeWatch.Elapsed >= TimeSpan.FromSeconds(60) ? "起動PowerShellの終了を待っています。二重起動防止のため操作を保留中です。詳細で状態を確認してください。" : FriendlyStage(activeStage, activeWatch.Elapsed); };
         BuildUi();
         _ = RefreshStateAsync();
     }
@@ -60,6 +67,7 @@ internal sealed class LauncherForm : Form
     private void BuildUi()
     {
         var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(18), AutoSize = false };
+        FormClosing += (_, _) => { formClosing = true; ++operationGeneration; };
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -96,7 +104,7 @@ internal sealed class LauncherForm : Form
         slideSection.RowStyles.Add(new RowStyle(SizeType.AutoSize)); slideSection.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); slideSection.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var slideHeader = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         slideHeader.Controls.Add(new Label { Text = "作成済みスライド", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 6, 8, 0) });
-        refreshButton.Click += (_, _) => RefreshDecks(); slideHeader.Controls.Add(refreshButton);
+        refreshButton.Click += (_, _) => { if (!busy) RefreshDecks(); }; slideHeader.Controls.Add(refreshButton);
         slideSection.Controls.Add(slideHeader, 0, 0);
         decks.Columns.Add("名称", 280); decks.Columns.Add("更新日時", 160); decks.Columns.Add("Markdown（.qmd）", 130); decks.Columns.Add("PPTX（ファイル存在のみ）", 170);
         decks.SelectedIndexChanged += (_, _) => UpdateDeckButtons();
@@ -146,18 +154,117 @@ internal sealed class LauncherForm : Form
 
     private async Task RefreshStateAsync()
     {
+        if (IsDisposed || formClosing) return;
         RefreshDecks();
-        var state = await Task.Run(() => (Ready: IsMcpReady(), Managed: IsManagedPid()));
-        bool ready = state.Ready && state.Managed;
-        bool unknownService = state.Ready && !ready;
-        status.Text = ready ? "● 選択した保存先で利用可能です" : unknownService ? "● 別のサービスが応答中（一致未確認）" : "● 停止中";
+        string root = settings.RepositoryPath;
+        long generation = operationGeneration;
+        if (busy) { ApplyBusyControls(); return; }
+        var state = await ObserveStateAsync(root, generation);
+        if (IsDisposed || formClosing || busy || root != settings.RepositoryPath || generation != operationGeneration) return;
+        cachedObservation = state;
+        bool ready = state.Initialize == InitializeState.Matching && state.Identity == IdentityState.Matching;
+        bool unknownService = state.Initialize == InitializeState.Matching && state.Identity != IdentityState.Matching;
+        status.Text = ready ? "● 選択した保存先で利用可能です" : unknownService ? "● MCP応答あり（管理対象の一致は未確認）" : state.Initialize == InitializeState.Unresponsive ? "● MCP応答を確認できません" : "● 状態を確認中／未確認";
         status.ForeColor = ready ? Color.DarkGreen : unknownService ? Color.DarkGoldenrod : Color.DimGray;
         var missing = MissingLaunchDependencies();
-        explanation.Text = ready ? "選択した保存先のサービスが利用可能です。外部AIへの接続は未確認です。" : unknownService ? "別のサービスが応答しています。選択した保存先との一致は未確認です。設定で起動元の保存先を選ぶか、起動元側で停止してから利用開始してください。この画面からは停止しません。" : missing.Count > 0 ? $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}。入手してから［利用開始］を押してください。" : "利用開始を押すとAIによるスライド作成を使えます。";
+        explanation.Text = ready ? "選択した保存先のサービスが利用可能です。外部AIへの接続は未確認です。" : unknownService ? "MCP応答はありますが、選択した保存先の管理対象とは確認できていません。停止操作は無効です。" : state.Initialize == InitializeState.Unresponsive ? "MCP initialize応答を確認できません。プロセス停止とは限りません。" : missing.Count > 0 ? $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}。入手してから［利用開始］を押してください。" : "サービス状態を確認できません。しばらくしてから再表示してください。";
         stopButton.Enabled = !busy && ready;
         startButton.Enabled = !busy;
         copyButton.Enabled = ready;
-        if (unknownService) stage.Text = "別の保存先または起動方法のサービスが応答中です。保存先との一致は未確認です。";
+        if (!ready && !unknownService) stage.Text = state.Note;
+    }
+
+    private void ApplyBusyControls()
+    {
+        startButton.Enabled = !busy;
+        stopButton.Enabled = !busy && cachedObservation.Initialize == InitializeState.Matching && cachedObservation.Identity == IdentityState.Matching;
+        copyButton.Enabled = !busy && cachedObservation.Initialize == InitializeState.Matching && cachedObservation.Identity == IdentityState.Matching;
+        templateButton.Enabled = !busy;
+        refreshButton.Enabled = !busy;
+    }
+
+    private Task<LauncherObservation> ObserveStateAsync(string root, long generation, bool fresh = false)
+    {
+        if (fresh || observationTask is null || observedRoot != root || generation != operationGeneration)
+        {
+            observedRoot = root;
+            observationCancellation?.Cancel();
+            observationCancellation = new CancellationTokenSource();
+            observationTask = ProbeStateAsync(root, observationCancellation.Token);
+        }
+        return observationTask;
+    }
+
+    private async Task<LauncherObservation> ProbeStateAsync(string root, CancellationToken cancellationToken)
+    {
+        var initializeWatch = Stopwatch.StartNew();
+        var initializeTask = Task.Run(ProbeInitialize);
+        var identityWatch = Stopwatch.StartNew();
+        var identityTask = CheckManagedIdentityAsync(root, cancellationToken);
+        await Task.WhenAll(initializeTask, identityTask);
+        AppendDiagnostic("state", $"event=T1; source=launcher_initialize; elapsed_seconds={initializeWatch.Elapsed.TotalSeconds:F1}");
+        AppendDiagnostic("state", $"event=initialize; result={initializeTask.Result.ToString().ToLowerInvariant()}; elapsed_seconds={initializeWatch.Elapsed.TotalSeconds:F1}");
+        AppendDiagnostic("state", $"event=identity; result={identityTask.Result.Identity.ToString().ToLowerInvariant()}; exit_code={identityTask.Result.ExitCode?.ToString() ?? "-1"}; elapsed_seconds={identityWatch.Elapsed.TotalSeconds:F1}");
+        string note = identityTask.Result.Identity switch
+        {
+            IdentityState.Matching when initializeTask.Result == InitializeState.Matching => "選択した保存先のサービスが利用可能です。",
+            IdentityState.MutexBusy => "起動または停止処理中です。照合を保留しています。しばらくして再表示してください。",
+            IdentityState.Timeout => "管理対象の照合が10秒で完了しませんでした。しばらくしてから再表示してください。",
+            IdentityState.Error => "管理対象の照合でエラーが発生しました。詳細を確認してください。",
+            IdentityState.Mismatch when initializeTask.Result == InitializeState.Matching => "MCP応答はありますが、選択した保存先の管理対象とは確認できていません。",
+            IdentityState.Mismatch when initializeTask.Result == InitializeState.Mismatch => "別のMCP応答を確認しました。選択した保存先の管理対象とは確認できていません。",
+            _ when initializeTask.Result == InitializeState.Error => "MCP応答を読み取りましたが、initialize結果を検証できませんでした。",
+            _ when initializeTask.Result == InitializeState.Unresponsive => "MCP initialize応答を確認できません。プロセス停止とは限りません。",
+            _ => "サービス状態を確認できません。しばらくしてから再表示してください。"
+        };
+        return new LauncherObservation(initializeTask.Result, identityTask.Result.Identity, note);
+    }
+
+    private async Task<(IdentityState Identity, int? ExitCode)> CheckManagedIdentityAsync(string root, CancellationToken cancellationToken)
+    {
+        var watch = Stopwatch.StartNew();
+        try { if (!await checkOnlyGate.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken)) return (IdentityState.Timeout, null); }
+        catch (OperationCanceledException) { return (IdentityState.Timeout, null); }
+        Task<(IdentityState Identity, int? ExitCode)> checkTask = RunCheckOnlyAsync(root, cancellationToken);
+        TimeSpan remaining = TimeSpan.FromSeconds(10) - watch.Elapsed;
+        if (remaining <= TimeSpan.Zero) return (IdentityState.Timeout, null);
+        try { return await checkTask.WaitAsync(remaining, cancellationToken); }
+        catch (TimeoutException) { return (IdentityState.Timeout, null); }
+        catch (OperationCanceledException) { return (IdentityState.Timeout, null); }
+    }
+
+    private async Task<(IdentityState Identity, int? ExitCode)> RunCheckOnlyAsync(string root, CancellationToken cancellationToken)
+    {
+        string script = Path.Combine(AppContext.BaseDirectory, "stop-managed-mcp.ps1");
+        if (!File.Exists(script)) script = Path.Combine(root, "launcher", "stop-managed-mcp.ps1");
+        if (!File.Exists(script)) { checkOnlyGate.Release(); return (IdentityState.Error, null); }
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root };
+            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script); psi.ArgumentList.Add("-RepositoryRoot"); psi.ArgumentList.Add(root); psi.ArgumentList.Add("-CheckOnly");
+            using var process = Process.Start(psi);
+            if (process is null) return (IdentityState.Error, null);
+            using var cancellation = cancellationToken.Register(() => { try { if (!process.HasExited) process.Kill(entireProcessTree: false); } catch { } });
+            Task exited = process.WaitForExitAsync();
+            if (cancellationToken.IsCancellationRequested) { try { process.Kill(entireProcessTree: false); } catch { } }
+            if (await Task.WhenAny(exited, Task.Delay(TimeSpan.FromSeconds(10))) != exited)
+            {
+                try { process.Kill(entireProcessTree: false); } catch { }
+                await exited;
+                return (IdentityState.Timeout, null);
+            }
+            await exited;
+            return process.ExitCode switch { 0 => (IdentityState.Matching, 0), 3 => (IdentityState.Mismatch, 3), 5 => (IdentityState.MutexBusy, 5), _ => (IdentityState.Error, process.ExitCode) };
+        }
+        catch { return (IdentityState.Error, null); }
+        finally { checkOnlyGate.Release(); }
+    }
+
+    private enum InitializeState { Matching, Mismatch, Unresponsive, Error }
+    private enum IdentityState { Matching, Mismatch, MutexBusy, Timeout, Error }
+    private sealed record LauncherObservation(InitializeState Initialize, IdentityState Identity, string Note)
+    {
+        public static LauncherObservation Unknown(string note) => new(InitializeState.Unresponsive, IdentityState.Error, note);
     }
 
     private void RefreshDecks()
@@ -198,38 +305,86 @@ internal sealed class LauncherForm : Form
     private async Task StartServices()
     {
         if (busy) return;
-        if (!Directory.Exists(settings.RepositoryPath) || !File.Exists(Path.Combine(settings.RepositoryPath, "launch-md-slide-tool.ps1")))
+        string root = settings.RepositoryPath;
+        long generation = ++operationGeneration;
+        if (!Directory.Exists(root) || !File.Exists(Path.Combine(root, "launch-md-slide-tool.ps1")))
         { MessageBox.Show(this, "利用するリポジトリが見つかりません。設定でリポジトリ場所を選び直してください。", "md-slide-tool", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
         var missing = MissingLaunchDependencies();
         if (missing.Count > 0) { MessageBox.Show(this, $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}\n\nDocker Desktop: https://www.docker.com/products/docker-desktop/\nPython 3: https://www.python.org/downloads/windows/\n\nインストール後、もう一度［利用開始］を押してください。", "必要なソフト", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-        busy = true; await RefreshStateAsync(); stage.Text = "Docker準備中… 初回は数分かかることがあります。";
+        busy = true; ApplyBusyControls(); observationCancellation?.Cancel(); observationTask = null; observedRoot = root; cachedObservation = LauncherObservation.Unknown("起動処理中です。最終確認が終わるまで操作は保留されます。"); stage.Text = "起動処理を開始しています…";
         var watch = Stopwatch.StartNew(); activeWatch = watch; activeStage = "dependency-check"; lastErrorId = "none"; progressTimer.Start();
+        AppendDiagnostic("start", $"event=T0; elapsed_seconds=0");
+        bool processExited = false;
+        bool processStarted = false;
         try
         {
-            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = settings.RepositoryPath };
-            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(Path.Combine(settings.RepositoryPath, "launch-md-slide-tool.ps1")); psi.ArgumentList.Add("-MachineProgress");
+            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = root };
+            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(Path.Combine(root, "launch-md-slide-tool.ps1")); psi.ArgumentList.Add("-MachineProgress");
             using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            process.OutputDataReceived += (_, e) =>
+            var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stdoutEof = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stderrEof = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int finalizing = 0;
+            string observedErrorId = "none";
+            EventHandler exitedHandler = (_, _) => exited.TrySetResult();
+            DataReceivedEventHandler stdoutHandler = (_, e) =>
             {
+                if (e.Data is null) { stdoutEof.TrySetResult(); return; }
                 if (e.Data?.StartsWith("@@MDSTAGE:", StringComparison.Ordinal) == true)
                 {
-                    string key = e.Data[10..]; if (!IsAllowedStage(key)) return; BeginInvoke(() => { activeStage = key; stage.Text = FriendlyStage(key, watch.Elapsed); AppendDiagnostic("start", $"stage={key}; elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); });
+                    string key = e.Data[10..]; if (!IsAllowedStage(key)) return;
+                    if (key == "mcp-ready") AppendDiagnostic("start", $"event=T1; source=launcher_progress; elapsed_seconds={watch.Elapsed.TotalSeconds:F1}");
+                    PostUi(() => { if (generation != operationGeneration || Volatile.Read(ref finalizing) != 0) return; activeStage = key; stage.Text = key == "mcp-ready" ? "MCP ready通知を受信しました。最終確認中…" : FriendlyStage(key, watch.Elapsed); AppendDiagnostic("start", $"stage={key}; elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); });
                 }
                 else if (e.Data?.StartsWith("@@MDERROR:", StringComparison.Ordinal) == true)
                 {
-                    string key = e.Data[10..]; if (!IsAllowedErrorId(key)) return; BeginInvoke(() => { lastErrorId = key; stage.Text = FriendlyError(key); AppendDiagnostic("start-failed", $"error_id={key}"); });
+                    string key = e.Data[10..]; if (!IsAllowedErrorId(key)) return; Volatile.Write(ref observedErrorId, key); PostUi(() => { if (generation != operationGeneration || Volatile.Read(ref finalizing) != 0) return; lastErrorId = key; stage.Text = FriendlyError(key); AppendDiagnostic("start-failed", $"error_id={key}"); });
                 }
             };
-            process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) BeginInvoke(() => { stage.Text = "起動処理でエラーが発生しました。接続・エラーの詳細を確認してください。"; AppendDiagnostic("start-error", "PowerShell error output received"); }); };
-            process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine();
-            await process.WaitForExitAsync();
-            var readiness = await Task.Run(() => (Ready: IsMcpReady(), Managed: IsManagedPid()));
-            if (process.ExitCode == 0 && readiness.Ready && readiness.Managed) { stage.Text = $"選択した保存先のサービスは利用可能です（{watch.Elapsed.ToString(@"mm\:ss")}）。AIクライアントの接続は別途設定してください。"; AppendDiagnostic("ready", $"elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); }
-            else if (process.ExitCode == 0 && readiness.Ready) { stage.Text = "別のサービスが応答中です。選択した保存先との一致は未確認です。起動元の保存先を設定で選び直してください。自動停止はしていません。"; AppendDiagnostic("start-unverified", $"elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); }
-            else { if (lastErrorId == "none") lastErrorId = "unexpected"; stage.Text = FriendlyError(lastErrorId); AppendDiagnostic("start-failed", $"error_id={lastErrorId}; exit_code={process.ExitCode}; elapsed_seconds={watch.Elapsed.TotalSeconds:F0}"); }
+            DataReceivedEventHandler stderrHandler = (_, e) => { if (e.Data is null) { stderrEof.TrySetResult(); return; } PostUi(() => { if (generation != operationGeneration || Volatile.Read(ref finalizing) != 0) return; stage.Text = "起動処理でエラーが発生しました。接続・エラーの詳細を確認してください。"; AppendDiagnostic("start-error", "PowerShell error output received"); }); };
+            process.Exited += exitedHandler;
+            process.OutputDataReceived += stdoutHandler;
+            process.ErrorDataReceived += stderrHandler;
+            if (!process.Start()) throw new InvalidOperationException("起動PowerShellを開始できません。");
+            processStarted = true;
+            try { process.BeginOutputReadLine(); process.BeginErrorReadLine(); }
+            catch
+            {
+                try { await process.WaitForExitAsync(); processExited = true; AppendDiagnostic("start", $"event=T2; exit_code={process.ExitCode}; elapsed_seconds={watch.Elapsed.TotalSeconds:F1}"); }
+                catch { }
+                try { process.CancelOutputRead(); } catch { }
+                try { process.CancelErrorRead(); } catch { }
+                throw;
+            }
+            if (process.HasExited) exited.TrySetResult();
+            await exited.Task;
+            processExited = true;
+            int exitCode = process.ExitCode;
+            AppendDiagnostic("start", $"event=T2; exit_code={exitCode}; elapsed_seconds={watch.Elapsed.TotalSeconds:F1}");
+            Task eofWait = Task.WhenAll(stdoutEof.Task, stderrEof.Task);
+            Task eofDeadline = Task.Delay(TimeSpan.FromSeconds(2));
+            await Task.WhenAny(eofWait, eofDeadline);
+            if (stdoutEof.Task.IsCompleted) AppendDiagnostic("start", $"event=stdout-eof; elapsed_seconds={watch.Elapsed.TotalSeconds:F1}");
+            if (stderrEof.Task.IsCompleted) AppendDiagnostic("start", $"event=stderr-eof; elapsed_seconds={watch.Elapsed.TotalSeconds:F1}");
+            if (!stdoutEof.Task.IsCompleted || !stderrEof.Task.IsCompleted) { AppendDiagnostic("start", "event=stream-eof-timeout; timeout_seconds=2"); try { process.CancelOutputRead(); } catch { } try { process.CancelErrorRead(); } catch { } }
+            process.Exited -= exitedHandler;
+            process.OutputDataReceived -= stdoutHandler;
+            process.ErrorDataReceived -= stderrHandler;
+            Interlocked.Exchange(ref finalizing, 1);
+            string finalErrorId = Volatile.Read(ref observedErrorId);
+            if (finalErrorId != "none") lastErrorId = finalErrorId;
+            LauncherObservation readiness = exitCode == 0 ? await ObserveStateAsync(root, generation, fresh: true) : LauncherObservation.Unknown("起動PowerShellが失敗しました。接続・エラーの詳細を確認してください。");
+            string outcome = exitCode != 0 ? "start-failed" : readiness.Initialize == InitializeState.Matching && readiness.Identity == IdentityState.Matching ? "ready" : "start-unverified";
+            if (exitCode != 0) { if (lastErrorId == "none") lastErrorId = "unexpected"; stage.Text = FriendlyError(lastErrorId); }
+            else if (readiness.Initialize == InitializeState.Matching && readiness.Identity == IdentityState.Matching) stage.Text = $"選択した保存先のサービスは利用可能です（{watch.Elapsed.ToString(@"mm\:ss")}）。AIクライアントの接続は別途設定してください。";
+            else stage.Text = readiness.Note;
+            AppendDiagnostic(outcome, $"exit_code={exitCode}; elapsed_seconds={watch.Elapsed.TotalSeconds:F1}");
+            cachedObservation = readiness;
+            status.Text = exitCode == 0 && readiness.Initialize == InitializeState.Matching && readiness.Identity == IdentityState.Matching ? "● 選択した保存先で利用可能です" : exitCode == 0 && readiness.Initialize == InitializeState.Matching ? "● MCP応答あり（管理対象の一致は未確認）" : "● 状態を確認中／未確認";
+            explanation.Text = exitCode == 0 ? readiness.Note + " 外部AIへの接続は未確認です。" : "起動処理は失敗しました。サービス状態と開始結果を分けて表示しています。";
         }
-        catch (Exception ex) { stage.Text = "起動処理を実行できませんでした。設定と詳細ログを確認してください。"; AppendDiagnostic("start-failed", ex.GetType().Name); }
-        finally { progressTimer.Stop(); activeWatch = null; busy = false; await RefreshStateAsync(); }
+        catch (Exception ex) { if (!processStarted) processExited = true; stage.Text = processExited ? "起動処理を実行できませんでした。接続・エラーの詳細を確認してください。" : "起動PowerShellがまだ終了していません。二重起動を防ぐため操作を保留しています。しばらく待ってから状態を再表示してください。"; AppendDiagnostic(processExited ? "start-failed" : "start-waiting", $"exception_type={SafeExceptionType(ex)}"); if (!processExited) return; }
+        finally { if (processExited) { progressTimer.Stop(); activeWatch = null; busy = false; if (!IsDisposed && !formClosing) { ApplyBusyControls(); AppendDiagnostic("state", $"event=T3; elapsed_seconds={watch.Elapsed.TotalSeconds:F1}"); } } }
     }
 
     private static bool IsAllowedStage(string key) => key is "dependency-check" or "docker-start" or "docker-wait" or "mcp-dependencies" or "mcp-start" or "mcp-ready";
@@ -260,14 +415,16 @@ internal sealed class LauncherForm : Form
         if (busy) return;
         var confirm = MessageBox.Show(this, "生成・更新中のスライドがある場合は停止しないでください。処理が終わっていることを確認してから停止します。\n\n選択した保存先の管理対象サービスだけを停止します。続けますか？", "AI接続サービスの停止", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
         if (confirm != DialogResult.Yes) return;
-        busy = true; await RefreshStateAsync(); stage.Text = "管理対象のAI接続サービスを確認しています…";
+        string root = settings.RepositoryPath;
+        ++operationGeneration;
+        busy = true; ApplyBusyControls(); stage.Text = "管理対象のAI接続サービスを確認しています…";
         try
         {
             string script = Path.Combine(AppContext.BaseDirectory, "stop-managed-mcp.ps1");
-            if (!File.Exists(script)) script = Path.Combine(settings.RepositoryPath, "launcher", "stop-managed-mcp.ps1");
+            if (!File.Exists(script)) script = Path.Combine(root, "launcher", "stop-managed-mcp.ps1");
             if (!File.Exists(script)) throw new FileNotFoundException("停止用スクリプトがありません。");
-            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = settings.RepositoryPath };
-            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script); psi.ArgumentList.Add("-RepositoryRoot"); psi.ArgumentList.Add(settings.RepositoryPath); psi.ArgumentList.Add("-ConfirmedByUser");
+            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root };
+            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script); psi.ArgumentList.Add("-RepositoryRoot"); psi.ArgumentList.Add(root); psi.ArgumentList.Add("-ConfirmedByUser");
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException("停止処理を開始できません。");
             await proc.WaitForExitAsync();
             stage.Text = proc.ExitCode == 0 ? "AI接続サービスを停止しました。Dockerはそのままです。" : "管理対象サービスを確認または停止できませんでした。プロセス情報は保持しています。詳細を確認してください。";
@@ -275,24 +432,10 @@ internal sealed class LauncherForm : Form
             AppendDiagnostic(proc.ExitCode == 0 ? "stop" : "stop-failed", $"error_id={stopCode}; exit_code={proc.ExitCode}");
         }
         catch (Exception ex) { stage.Text = "サービスを停止できませんでした。詳細を確認してください。"; AppendDiagnostic("stop-failed", $"error_id=stop_failed; exception_type={SafeExceptionType(ex)}"); }
-        finally { busy = false; await RefreshStateAsync(); }
+        finally { busy = false; observationTask = null; if (!IsDisposed && !formClosing) { ApplyBusyControls(); await RefreshStateAsync(); } }
     }
 
-    private bool IsManagedPid()
-    {
-        try
-        {
-            string script = Path.Combine(AppContext.BaseDirectory, "stop-managed-mcp.ps1");
-            if (!File.Exists(script)) script = Path.Combine(settings.RepositoryPath, "launcher", "stop-managed-mcp.ps1");
-            if (!File.Exists(script)) return false;
-            var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
-            psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-ExecutionPolicy"); psi.ArgumentList.Add("Bypass"); psi.ArgumentList.Add("-File"); psi.ArgumentList.Add(script); psi.ArgumentList.Add("-RepositoryRoot"); psi.ArgumentList.Add(settings.RepositoryPath); psi.ArgumentList.Add("-CheckOnly");
-            using var proc = Process.Start(psi); if (proc is null) return false; proc.WaitForExit(1500); return proc.HasExited && proc.ExitCode == 0;
-        }
-        catch { return false; }
-    }
-
-    private bool IsMcpReady()
+    private InitializeState ProbeInitialize()
     {
         try
         {
@@ -305,8 +448,12 @@ internal sealed class LauncherForm : Form
             {
                 string jsonLine = body.Split('\n').FirstOrDefault(line => line.StartsWith("data:", StringComparison.Ordinal)) is { } data ? data[5..].Trim() : body.Trim();
                 using var json = JsonDocument.Parse(jsonLine);
-                return response.IsSuccessStatusCode && json.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString() == "md-slide-tool";
+                if (!response.IsSuccessStatusCode) return InitializeState.Unresponsive;
+                bool matches = json.RootElement.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object && result.TryGetProperty("serverInfo", out var serverInfo) && serverInfo.ValueKind == JsonValueKind.Object && serverInfo.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() == "md-slide-tool";
+                return matches ? InitializeState.Matching : InitializeState.Mismatch;
             }
+            catch (JsonException) { return InitializeState.Error; }
+            catch (InvalidOperationException) { return InitializeState.Error; }
             finally
             {
                 if (!string.IsNullOrWhiteSpace(sessionId))
@@ -315,7 +462,7 @@ internal sealed class LauncherForm : Form
                 }
             }
         }
-        catch { return false; }
+        catch { return InitializeState.Unresponsive; }
     }
 
     private void OpenSelected(string kind)
@@ -369,7 +516,7 @@ internal sealed class LauncherForm : Form
         {
             var psi = new ProcessStartInfo(node) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = settings.RepositoryPath, RedirectStandardOutput = true, RedirectStandardError = true };
             psi.ArgumentList.Add(cli); psi.ArgumentList.Add("template"); psi.ArgumentList.Add("new"); psi.ArgumentList.Add(id);
-            busy = true; await RefreshStateAsync();
+            busy = true; ++operationGeneration; ApplyBusyControls();
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException();
             Task<string> outputTask = proc.StandardOutput.ReadToEndAsync(); Task<string> errorTask = proc.StandardError.ReadToEndAsync();
             await proc.WaitForExitAsync(); string output = await outputTask; string error = await errorTask;
@@ -380,7 +527,7 @@ internal sealed class LauncherForm : Form
             AppendDiagnostic("template-created", "success");
         }
         catch (Exception ex) { MessageBox.Show("テンプレート作成を実行できませんでした。\n" + ex.Message, "テンプレート"); AppendDiagnostic("template-failed", SafeExceptionType(ex)); }
-        finally { busy = false; await RefreshStateAsync(); }
+        finally { busy = false; observationTask = null; if (!IsDisposed && !formClosing) { ApplyBusyControls(); await RefreshStateAsync(); } }
     }
 
     private void ShowSettings()
@@ -398,7 +545,7 @@ internal sealed class LauncherForm : Form
         var browseRepo = new Button { Text = "選択…", AutoSize = true }; browseRepo.Click += (_, _) => { using var dlg = new FolderBrowserDialog(); if (Directory.Exists(repo.Text)) dlg.SelectedPath = repo.Text; if (dlg.ShowDialog(form) == DialogResult.OK) repo.Text = dlg.SelectedPath; }; panel.Controls.Add(browseRepo, 2, 0);
         panel.Controls.Add(new Label { Text = "QMDエディタ（実行ファイル）", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1); panel.Controls.Add(editor, 1, 1);
         var browseEditor = new Button { Text = "選択…", AutoSize = true }; browseEditor.Click += (_, _) => { using var dlg = new OpenFileDialog { Filter = "実行ファイル (*.exe)|*.exe|すべてのファイル (*.*)|*.*" }; if (dlg.ShowDialog(form) == DialogResult.OK) editor.Text = dlg.FileName; }; panel.Controls.Add(browseEditor, 2, 1);
-        var save = new Button { Text = "保存", AutoSize = true }; save.Click += (_, _) => { if (busy) { ShowBusySettingsMessage(form); return; } if (!File.Exists(Path.Combine(repo.Text, "launch-md-slide-tool.ps1"))) { MessageBox.Show(form, "起動スクリプトが見つかりません。リポジトリ場所を確認してください。"); return; } settings.RepositoryPath = repo.Text; settings.EditorPath = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text; SaveSettings(); form.DialogResult = DialogResult.OK; };
+        var save = new Button { Text = "保存", AutoSize = true }; save.Click += (_, _) => { if (busy) { ShowBusySettingsMessage(form); return; } if (!File.Exists(Path.Combine(repo.Text, "launch-md-slide-tool.ps1"))) { MessageBox.Show(form, "起動スクリプトが見つかりません。リポジトリ場所を確認してください。"); return; } settings.RepositoryPath = repo.Text; settings.EditorPath = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text; ++operationGeneration; observationTask = null; SaveSettings(); form.DialogResult = DialogResult.OK; };
         panel.Controls.Add(save, 2, 2); form.Controls.Add(panel); form.ShowDialog(this); _ = RefreshStateAsync();
     }
 
@@ -407,10 +554,12 @@ internal sealed class LauncherForm : Form
     private async Task ShowDetailsAsync()
     {
         Directory.CreateDirectory(StateDir);
-        var detailState = await Task.Run(() => (Ready: IsMcpReady(), Managed: IsManagedPid()));
-        string serviceState = detailState.Ready && detailState.Managed ? "選択した保存先のMCP initialize応答あり" : detailState.Ready ? "別サービスが応答中／選択した保存先との一致は未確認" : "応答を確認できません";
+        string root = settings.RepositoryPath; long generation = operationGeneration;
+        var detailState = busy ? cachedObservation : await ObserveStateAsync(root, generation);
+        if (IsDisposed || formClosing || root != settings.RepositoryPath || generation != operationGeneration) return;
+        string serviceState = detailState.Initialize == InitializeState.Matching && detailState.Identity == IdentityState.Matching ? "選択した保存先のMCP initializeと管理identityが一致" : detailState.Note;
         var form = new Form { Text = "接続・エラーの詳細", StartPosition = FormStartPosition.CenterParent, Size = new Size(720, 500), MinimizeBox = false };
-        var text = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Text = $"ローカルURL: {Endpoint}\r\n状態: {serviceState}\r\nAIクライアントへの接続: 未確認（クライアント側の初回設定・再接続が必要）\r\n停止対象: {(detailState.Managed ? "管理PIDと実行ファイルを照合して確認" : "本ツール管理のPIDを確認できません。停止操作は無効です。")}\r\nDocker Desktop: 起動した場合も終了しません\r\n\r\n接続設定の手順:\r\n1. ［接続先をコピー］でURLをコピーします。\r\n2. 利用するAIクライアントのMCP設定にStreamable HTTPのURLとして登録します。\r\n3. AIクライアントのMCPを再接続し、ツール一覧を更新します。\r\n4. 429などの応答はAIクライアント側を含む接続経路の診断が必要です。この画面は原因を特定していません。\r\n\r\n診断ログ: {StateDir}\r\nログには操作名、所要時間、許可リスト済みのエラーコードを保存します。認証情報やデッキ内容は保存しません。" };
+        var text = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Text = $"ローカルURL: {Endpoint}\r\n状態: {serviceState}\r\nAIクライアントへの接続: 未確認（クライアント側の初回設定・再接続が必要）\r\n停止対象: {(detailState.Identity == IdentityState.Matching ? "管理PIDと実行ファイルを照合して確認" : "本ツール管理のPIDを確認できません。停止操作は無効です。")}\r\nDocker Desktop: 起動した場合も終了しません\r\n\r\n接続設定の手順:\r\n1. ［接続先をコピー］でURLをコピーします。\r\n2. 利用するAIクライアントのMCP設定にStreamable HTTPのURLとして登録します。\r\n3. AIクライアントのMCPを再接続し、ツール一覧を更新します。\r\n4. 429などの応答はAIクライアント側を含む接続経路の診断が必要です。この画面は原因を特定していません。\r\n\r\n診断ログ: {StateDir}\r\nログには操作名、所要時間、許可リスト済みのエラーコードを保存します。認証情報やデッキ内容は保存しません。" };
         string jsonConfig = "{\"mcpServers\":{\"md-slide-tool\":{\"url\":\"" + Endpoint + "\"}}}";
         string errorGuidance = lastErrorId == "none" ? "直近の起動エラーはありません。" : FriendlyError(lastErrorId);
         text.Text += $"\r\n直近の起動エラーコード: {lastErrorId}\r\n{errorGuidance}\r\nCodex CLI: codex mcp add md-slide-tool --url {Endpoint}\r\nCodex TOML:\r\n[mcp_servers.md_slide_tool]\r\nurl = \"{Endpoint}\"\r\nJSON形式:\r\n{jsonConfig}\r\n接続後はAIクライアントでMCPを再接続し、ツール一覧を更新してください。\r\n\r\nランチャー診断ログ（直近20件）:\r\n{ReadSafeDiagnosticTail()}";
@@ -439,6 +588,12 @@ internal sealed class LauncherForm : Form
 
     private static string SafeExceptionType(Exception exception) => Regex.Replace(exception.GetType().Name, "[^A-Za-z0-9_]", "");
 
+    private void PostUi(Action action)
+    {
+        if (IsDisposed || Disposing || formClosing || !IsHandleCreated) return;
+        try { BeginInvoke(() => { if (!IsDisposed && !Disposing && !formClosing) action(); }); } catch (InvalidOperationException) { }
+    }
+
     private static string ReadSafeDiagnosticTail()
     {
         try
@@ -446,7 +601,7 @@ internal sealed class LauncherForm : Form
             string path = Path.Combine(StateDir, "launcher.log");
             if (!File.Exists(path)) return "診断ログはまだありません。";
             var safeLines = File.ReadLines(path)
-                .Where(line => Regex.IsMatch(line, "^\\d{4}-\\d{2}-\\d{2}T[^\\t]+\\taction=[a-z-]+\\t(?:stage=[a-z-]+; elapsed_seconds=\\d+|error_id=[a-z_]+(?:; exit_code=\\d+; elapsed_seconds=\\d+|; exit_code=\\d+)?|elapsed_seconds=\\d+|exit_code=\\d+|exception_type=[A-Za-z0-9_]+|success)$"))
+                .Where(line => Regex.IsMatch(line, "^\\d{4}-\\d{2}-\\d{2}T[^\\t]+\\taction=[a-z-]+\\t(?:stage=[a-z-]+; elapsed_seconds=\\d+|error_id=[a-z_]+(?:; exit_code=\\d+; elapsed_seconds=\\d+|; exit_code=\\d+)?|elapsed_seconds=\\d+(?:\\.\\d)?|exit_code=\\d+|exception_type=[A-Za-z0-9_]+|success|event=(?:T0|T1|T2|T3|stdout-eof|stderr-eof); (?:source=[a-z_]+; )?elapsed_seconds=\\d+(?:\\.\\d)?|event=stream-eof-timeout; timeout_seconds=2|event=T2; exit_code=\\d+; elapsed_seconds=\\d+(?:\\.\\d)?|event=initialize; result=(?:matching|mismatch|unresponsive|error); elapsed_seconds=\\d+(?:\\.\\d)?|event=identity; result=(?:matching|mismatch|mutexbusy|timeout|error); exit_code=-?\\d+; elapsed_seconds=\\d+(?:\\.\\d)?)$"))
                 .TakeLast(20)
                 .ToArray();
             return safeLines.Length == 0 ? "利用可能な診断項目はありません。" : string.Join(Environment.NewLine, safeLines);
