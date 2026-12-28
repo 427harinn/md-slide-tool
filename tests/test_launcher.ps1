@@ -54,6 +54,18 @@ foreach ($Required in @('$InitializeResponded = $true', 'Test-ManagedMcpForRepos
 }
 $LauncherUiPath = Join-Path $Root "launcher\MdSlideTool.Launcher\Program.cs"
 $LauncherUiSource = Get-Content -LiteralPath $LauncherUiPath -Raw
+$GetCSharpMethodBody = {
+    param([string]$Name)
+    $Pattern = '(?s)private\s+(?:async\s+)?(?:void|Task(?:<[^>]+>)?)\s+' + [regex]::Escape($Name) + '\s*\([^)]*\)\s*\{(?<body>.*?)\r?\n    \}'
+    $Match = [regex]::Match($LauncherUiSource, $Pattern)
+    if (-not $Match.Success) { throw "Launcher method was not found: $Name" }
+    return $Match.Groups["body"].Value
+}
+$RefreshStateBody = & $GetCSharpMethodBody "RefreshStateAsync"
+$InvalidateObservationBody = & $GetCSharpMethodBody "InvalidateObservation"
+$ObserveStateBody = & $GetCSharpMethodBody "ObserveStateAsync"
+$StopServiceBody = & $GetCSharpMethodBody "StopService"
+$ShowDetailsBody = & $GetCSharpMethodBody "ShowDetailsAsync"
 if (-not [regex]::IsMatch($LauncherUiSource, 'private void ShowSettings\(\)\s*\{\s*if \(busy\)\s*\{\s*ShowBusySettingsMessage\(\);\s*return;')) { throw "Settings can be opened while launcher work is busy." }
 if (-not [regex]::IsMatch($LauncherUiSource, 'save\.Click\s*\+=\s*\(_,\s*_\)\s*=>\s*\{\s*if \(busy\)\s*\{\s*ShowBusySettingsMessage\(form\);\s*return;')) { throw "Settings can be saved while launcher work is busy." }
 if (-not [regex]::IsMatch($LauncherUiSource, 'ShowBusySettingsMessage\(IWin32Window\? owner = null\).*MessageBox\.Show\(owner \?\? this,')) { throw "Busy settings feedback helper is missing." }
@@ -64,6 +76,22 @@ if (-not $LauncherUiSource.Contains('exitCode == 0 ? await ObserveStateAsync')) 
 if (-not $LauncherUiSource.Contains('private Task<LauncherObservation> ObserveStateAsync')) { throw "State recognition does not use the shared asynchronous observation path." }
 if (-not $LauncherUiSource.Contains('event=initialize; result=') -or -not $LauncherUiSource.Contains('event=identity; result=') -or -not $LauncherUiSource.Contains('catch (JsonException) { return InitializeState.Error; }')) { throw "Initialize and identity diagnostics are not separated." }
 if (-not $LauncherUiSource.Contains('event=identity; result=(?:matching|mismatch|mutexbusy|timeout|error)')) { throw "Safe diagnostic tail does not allow the identity result event." }
+if (-not [regex]::IsMatch($LauncherUiSource, 'stopButton\s*=\s*new\(\)\s*\{[^}]*Enabled\s*=\s*false') -or -not [regex]::IsMatch($LauncherUiSource, 'copyButton\s*=\s*new\(\)\s*\{[^}]*Enabled\s*=\s*false')) { throw "Stop and copy must start disabled before the first observation." }
+if (-not [regex]::IsMatch($LauncherUiSource, 'refreshButton\.Click\s*\+=\s*\(_?,\s*_?\)\s*=>\s*\{\s*if \(!busy\)\s*_\s*=\s*RefreshStateAsync\(\);\s*\}')) { throw "The idle refresh action must refresh service state as well as decks." }
+foreach ($Required in @('LauncherObservation.Unknown(', 'stopButton.Enabled = false;', 'copyButton.Enabled = false;')) {
+    if (-not $InvalidateObservationBody.Contains($Required)) { throw "Observation invalidation is missing: $Required" }
+}
+if (-not $RefreshStateBody.Contains('InvalidateObservation();') -or -not $RefreshStateBody.Contains('var state = await ObserveStateAsync(root, generation);')) { throw "Idle state refresh must invalidate the cached match and await one current observation." }
+if (-not $ObserveStateBody.Contains('observationTask is not { IsCompleted: false }') -or -not $ObserveStateBody.Contains('observationGeneration != generation') -or -not $ObserveStateBody.Contains('observationGeneration != operationGeneration')) { throw "Only a running observation from the saved matching generation may be shared." }
+if (-not [regex]::IsMatch($LauncherUiSource, 'observationGeneration\s*=\s*generation;\s*observationCancellation\s*=\s*new CancellationTokenSource\(\);\s*observationTask\s*=\s*ProbeStateAsync')) { throw "A new observation must save its generation when it starts." }
+$SettingsSaveMatch = [regex]::Match($LauncherUiSource, 'save\.Click\s*\+=\s*\(_?,\s*_?\)\s*=>\s*\{(?<body>.*?)\};')
+if (-not $SettingsSaveMatch.Success -or $SettingsSaveMatch.Groups['body'].Value.IndexOf('InvalidateObservation();') -lt 0 -or $SettingsSaveMatch.Groups['body'].Value.IndexOf('InvalidateObservation();') -gt $SettingsSaveMatch.Groups['body'].Value.IndexOf('++operationGeneration;')) { throw "Settings save must invalidate the old match before changing its generation/root." }
+$StopConfirm = $StopServiceBody.IndexOf('if (confirm != DialogResult.Yes) return;')
+$StopInvalidate = $StopServiceBody.IndexOf('InvalidateObservation();')
+if ($StopConfirm -lt 0 -or $StopInvalidate -le $StopConfirm) { throw "Stopping must invalidate the old match immediately after the user confirms." }
+$StopFinally = [regex]::Match($StopServiceBody, 'finally\s*\{(?<body>[^}]*)\}')
+if (-not $StopFinally.Success -or $StopFinally.Groups['body'].Value.IndexOf('InvalidateObservation();') -lt 0 -or $StopFinally.Groups['body'].Value.IndexOf('InvalidateObservation();') -gt $StopFinally.Groups['body'].Value.IndexOf('busy = false;')) { throw "Stopping must invalidate its old match before clearing busy." }
+if ($ShowDetailsBody.Contains('ObserveStateAsync(') -or -not $ShowDetailsBody.Contains('if (!busy) detailState = await RefreshStateAsync();') -or -not $ShowDetailsBody.Contains('else if (observationTask is { IsCompleted: false } inProgress) detailState = await inProgress;')) { throw "Details must reuse one refreshed result while idle and share current work while busy." }
 if (-not $StopSource.Contains('$MutexWaitSeconds = if ($CheckOnly) { 2 } else { 30 }')) { throw "CheckOnly must use a short mutex wait while real stop retains 30 seconds." }
 $PreviousLocalAppData = $env:LOCALAPPDATA
 $TestLocalAppData = Join-Path $Root ".tmp-launcher-stop-test"
@@ -89,4 +117,4 @@ try {
     $env:LOCALAPPDATA = $PreviousLocalAppData
     if (Test-Path $TestLocalAppData) { Remove-Item -LiteralPath $TestLocalAppData -Recurse -Force }
 }
-Write-Output "Launcher parser, two-process MCP identity, parent/listener checks, safe stop ordering, busy settings, and startup root checks: PASS"
+Write-Output "Launcher parser, two-process MCP identity, parent/listener checks, safe stop ordering, state refresh/invalidation, generation sharing, busy settings, and startup root checks: PASS"

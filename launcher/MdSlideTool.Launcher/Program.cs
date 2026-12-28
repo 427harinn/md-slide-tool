@@ -25,8 +25,8 @@ internal sealed class LauncherForm : Form
     private readonly Label explanation = new() { AutoSize = true, MaximumSize = new Size(760, 0) };
     private readonly Label stage = new() { AutoSize = true, MaximumSize = new Size(760, 0) };
     private readonly Button startButton = new() { Text = "利用開始", AutoSize = true };
-    private readonly Button stopButton = new() { Text = "停止", AutoSize = true };
-    private readonly Button copyButton = new() { Text = "接続先をコピー", AutoSize = true };
+    private readonly Button stopButton = new() { Text = "停止", AutoSize = true, Enabled = false };
+    private readonly Button copyButton = new() { Text = "接続先をコピー", AutoSize = true, Enabled = false };
     private readonly Button refreshButton = new() { Text = "再表示", AutoSize = true };
     private readonly Button pptxButton = new() { Text = "PowerPointで開く", AutoSize = true };
     private readonly Button qmdButton = new() { Text = "Markdown（.qmd）を編集", AutoSize = true };
@@ -41,6 +41,7 @@ internal sealed class LauncherForm : Form
     private bool busy;
     private bool formClosing;
     private long operationGeneration;
+    private long observationGeneration;
     private string? observedRoot;
     private Task<LauncherObservation>? observationTask;
     private CancellationTokenSource? observationCancellation;
@@ -104,7 +105,7 @@ internal sealed class LauncherForm : Form
         slideSection.RowStyles.Add(new RowStyle(SizeType.AutoSize)); slideSection.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); slideSection.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var slideHeader = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         slideHeader.Controls.Add(new Label { Text = "作成済みスライド", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Padding = new Padding(0, 6, 8, 0) });
-        refreshButton.Click += (_, _) => { if (!busy) RefreshDecks(); }; slideHeader.Controls.Add(refreshButton);
+        refreshButton.Click += (_, _) => { if (!busy) _ = RefreshStateAsync(); }; slideHeader.Controls.Add(refreshButton);
         slideSection.Controls.Add(slideHeader, 0, 0);
         decks.Columns.Add("名称", 280); decks.Columns.Add("更新日時", 160); decks.Columns.Add("Markdown（.qmd）", 130); decks.Columns.Add("PPTX（ファイル存在のみ）", 170);
         decks.SelectedIndexChanged += (_, _) => UpdateDeckButtons();
@@ -152,15 +153,16 @@ internal sealed class LauncherForm : Form
         return null;
     }
 
-    private async Task RefreshStateAsync()
+    private async Task<LauncherObservation?> RefreshStateAsync()
     {
-        if (IsDisposed || formClosing) return;
+        if (IsDisposed || formClosing) return null;
         RefreshDecks();
         string root = settings.RepositoryPath;
         long generation = operationGeneration;
-        if (busy) { ApplyBusyControls(); return; }
+        if (busy) { ApplyBusyControls(); return cachedObservation; }
+        InvalidateObservation();
         var state = await ObserveStateAsync(root, generation);
-        if (IsDisposed || formClosing || busy || root != settings.RepositoryPath || generation != operationGeneration) return;
+        if (IsDisposed || formClosing || busy || root != settings.RepositoryPath || generation != operationGeneration) return null;
         cachedObservation = state;
         bool ready = state.Initialize == InitializeState.Matching && state.Identity == IdentityState.Matching;
         bool unknownService = state.Initialize == InitializeState.Matching && state.Identity != IdentityState.Matching;
@@ -172,6 +174,14 @@ internal sealed class LauncherForm : Form
         startButton.Enabled = !busy;
         copyButton.Enabled = ready;
         if (!ready && !unknownService) stage.Text = state.Note;
+        return state;
+    }
+
+    private void InvalidateObservation()
+    {
+        cachedObservation = LauncherObservation.Unknown("状態を確認中です。");
+        stopButton.Enabled = false;
+        copyButton.Enabled = false;
     }
 
     private void ApplyBusyControls()
@@ -185,10 +195,11 @@ internal sealed class LauncherForm : Form
 
     private Task<LauncherObservation> ObserveStateAsync(string root, long generation, bool fresh = false)
     {
-        if (fresh || observationTask is null || observedRoot != root || generation != operationGeneration)
+        if (fresh || observationTask is not { IsCompleted: false } || observedRoot != root || observationGeneration != generation || observationGeneration != operationGeneration)
         {
-            observedRoot = root;
             observationCancellation?.Cancel();
+            observedRoot = root;
+            observationGeneration = generation;
             observationCancellation = new CancellationTokenSource();
             observationTask = ProbeStateAsync(root, observationCancellation.Token);
         }
@@ -417,6 +428,7 @@ internal sealed class LauncherForm : Form
         if (confirm != DialogResult.Yes) return;
         string root = settings.RepositoryPath;
         ++operationGeneration;
+        InvalidateObservation();
         busy = true; ApplyBusyControls(); stage.Text = "管理対象のAI接続サービスを確認しています…";
         try
         {
@@ -432,7 +444,7 @@ internal sealed class LauncherForm : Form
             AppendDiagnostic(proc.ExitCode == 0 ? "stop" : "stop-failed", $"error_id={stopCode}; exit_code={proc.ExitCode}");
         }
         catch (Exception ex) { stage.Text = "サービスを停止できませんでした。詳細を確認してください。"; AppendDiagnostic("stop-failed", $"error_id=stop_failed; exception_type={SafeExceptionType(ex)}"); }
-        finally { busy = false; observationTask = null; if (!IsDisposed && !formClosing) { ApplyBusyControls(); await RefreshStateAsync(); } }
+        finally { InvalidateObservation(); busy = false; observationTask = null; if (!IsDisposed && !formClosing) { ApplyBusyControls(); await RefreshStateAsync(); } }
     }
 
     private InitializeState ProbeInitialize()
@@ -527,7 +539,7 @@ internal sealed class LauncherForm : Form
             AppendDiagnostic("template-created", "success");
         }
         catch (Exception ex) { MessageBox.Show("テンプレート作成を実行できませんでした。\n" + ex.Message, "テンプレート"); AppendDiagnostic("template-failed", SafeExceptionType(ex)); }
-        finally { busy = false; observationTask = null; if (!IsDisposed && !formClosing) { ApplyBusyControls(); await RefreshStateAsync(); } }
+        finally { InvalidateObservation(); busy = false; observationTask = null; if (!IsDisposed && !formClosing) { ApplyBusyControls(); await RefreshStateAsync(); } }
     }
 
     private void ShowSettings()
@@ -545,7 +557,7 @@ internal sealed class LauncherForm : Form
         var browseRepo = new Button { Text = "選択…", AutoSize = true }; browseRepo.Click += (_, _) => { using var dlg = new FolderBrowserDialog(); if (Directory.Exists(repo.Text)) dlg.SelectedPath = repo.Text; if (dlg.ShowDialog(form) == DialogResult.OK) repo.Text = dlg.SelectedPath; }; panel.Controls.Add(browseRepo, 2, 0);
         panel.Controls.Add(new Label { Text = "QMDエディタ（実行ファイル）", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1); panel.Controls.Add(editor, 1, 1);
         var browseEditor = new Button { Text = "選択…", AutoSize = true }; browseEditor.Click += (_, _) => { using var dlg = new OpenFileDialog { Filter = "実行ファイル (*.exe)|*.exe|すべてのファイル (*.*)|*.*" }; if (dlg.ShowDialog(form) == DialogResult.OK) editor.Text = dlg.FileName; }; panel.Controls.Add(browseEditor, 2, 1);
-        var save = new Button { Text = "保存", AutoSize = true }; save.Click += (_, _) => { if (busy) { ShowBusySettingsMessage(form); return; } if (!File.Exists(Path.Combine(repo.Text, "launch-md-slide-tool.ps1"))) { MessageBox.Show(form, "起動スクリプトが見つかりません。リポジトリ場所を確認してください。"); return; } settings.RepositoryPath = repo.Text; settings.EditorPath = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text; ++operationGeneration; observationTask = null; SaveSettings(); form.DialogResult = DialogResult.OK; };
+        var save = new Button { Text = "保存", AutoSize = true }; save.Click += (_, _) => { if (busy) { ShowBusySettingsMessage(form); return; } if (!File.Exists(Path.Combine(repo.Text, "launch-md-slide-tool.ps1"))) { MessageBox.Show(form, "起動スクリプトが見つかりません。リポジトリ場所を確認してください。"); return; } InvalidateObservation(); ++operationGeneration; observationCancellation?.Cancel(); observationTask = null; settings.RepositoryPath = repo.Text; settings.EditorPath = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text; SaveSettings(); form.DialogResult = DialogResult.OK; };
         panel.Controls.Add(save, 2, 2); form.Controls.Add(panel); form.ShowDialog(this); _ = RefreshStateAsync();
     }
 
@@ -555,8 +567,11 @@ internal sealed class LauncherForm : Form
     {
         Directory.CreateDirectory(StateDir);
         string root = settings.RepositoryPath; long generation = operationGeneration;
-        var detailState = busy ? cachedObservation : await ObserveStateAsync(root, generation);
+        LauncherObservation? detailState = cachedObservation;
+        if (!busy) detailState = await RefreshStateAsync();
+        else if (observationTask is { IsCompleted: false } inProgress) detailState = await inProgress;
         if (IsDisposed || formClosing || root != settings.RepositoryPath || generation != operationGeneration) return;
+        if (detailState is null) return;
         string serviceState = detailState.Initialize == InitializeState.Matching && detailState.Identity == IdentityState.Matching ? "選択した保存先のMCP initializeと管理identityが一致" : detailState.Note;
         var form = new Form { Text = "接続・エラーの詳細", StartPosition = FormStartPosition.CenterParent, Size = new Size(720, 500), MinimizeBox = false };
         var text = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Text = $"ローカルURL: {Endpoint}\r\n状態: {serviceState}\r\nAIクライアントへの接続: 未確認（クライアント側の初回設定・再接続が必要）\r\n停止対象: {(detailState.Identity == IdentityState.Matching ? "管理PIDと実行ファイルを照合して確認" : "本ツール管理のPIDを確認できません。停止操作は無効です。")}\r\nDocker Desktop: 起動した場合も終了しません\r\n\r\n接続設定の手順:\r\n1. ［接続先をコピー］でURLをコピーします。\r\n2. 利用するAIクライアントのMCP設定にStreamable HTTPのURLとして登録します。\r\n3. AIクライアントのMCPを再接続し、ツール一覧を更新します。\r\n4. 429などの応答はAIクライアント側を含む接続経路の診断が必要です。この画面は原因を特定していません。\r\n\r\n診断ログ: {StateDir}\r\nログには操作名、所要時間、許可リスト済みのエラーコードを保存します。認証情報やデッキ内容は保存しません。" };
