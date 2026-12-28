@@ -191,11 +191,9 @@ SLIDE_ID_GUIDANCE = (
     "slide-idは省略してください（自動付与されます）。書く場合はslide-<UUID>形式にしてください。"
 )
 NO_WORKAROUND_GUIDANCE = (
-    "Never build the PPTX by another route, whether GUI or script: do not use "
-    "PowerPoint GUI, computer-use, python-pptx or any other script/library to "
-    "assemble a substitute PPTX. If generation fails, fix the QMD and retry with "
-    "deck_render/deck_update; if it still cannot be generated, report the deck "
-    "as incomplete (未完了) with the error instead of delivering a substitute file."
+    "Do not hide a failed MCP generation by delivering a substitute PPTX. Human-operated "
+    "GUI/CLI manual edits and imports, plus the renderer's internal python-pptx use, remain supported. "
+    "If the MCP generation still fails after the indicated correction, report the deck as incomplete (未完了)."
 )
 MCP_INSTRUCTIONS = "For slide creation or revision, start with get_creation_guide. Design each page's information relationships before positions and formatting; choose frames or other visual cues according to the design guide so grouping, reading order and hierarchy remain clear. Report needed images as proposals. Follow the returned workflow and design guide through QMD generation and independent review. Review content and presenter-note wording before writing QMD and again during verification. Preserve template colors and material roles by default; consult the guide before introducing or changing a color role. Use template_info facts to select master_index and its layout_index; optional master_name/layout_name verify those indexes, and cover_layout_index can select the first slide layout. Unknown template roles are reported as null with a reason. For freeform decks, locked elements follow the saved manual PowerPoint design and must not be changed or removed; inspect preserved_elements and use the explicit unlock_preserved selectors only when intentional. " + SLIDE_ID_GUIDANCE + " " + NO_WORKAROUND_GUIDANCE
 mcp = FastMCP("md-slide-tool", instructions=MCP_INSTRUCTIONS, host="127.0.0.1", port=8765)
@@ -1180,6 +1178,80 @@ def _locked_text_changes(body: str, entries: list[dict[str, Any]], slide_level: 
     return ignored
 
 
+def _preserved_identity_error(body: str, previous_body: str, entries: list[dict[str, Any]],
+                              slide_level: int, unlocked: set[str]) -> str | None:
+    """Require submitted UUIDs for preserved pages before any title fallback is considered."""
+    scripts_path = str(ROOT / "scripts")
+    if scripts_path not in sys.path:
+        sys.path.insert(0, scripts_path)
+    from m2_identity import heading_slide_id
+    from freeform_pptx import HEADING_RE, NOTES_CLOSE_RE, NOTES_OPEN_RE
+
+    protected = {
+        str(entry.get("slide_id")) for entry in entries
+        if isinstance(entry, dict)
+        and f"{entry.get('slide_id')}:{entry.get('element_id')}" not in unlocked
+        and entry.get("slide_id")
+    }
+    if not protected:
+        return None
+    counts: dict[str, int] = {}
+    in_fence: tuple[str, int] | None = None
+    in_notes = False
+    slide_number = 0
+    for line in body.splitlines():
+        fence = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if in_fence is not None:
+            if fence and fence.group(1)[0] == in_fence[0] and len(fence.group(1)) >= in_fence[1]:
+                in_fence = None
+            continue
+        if fence:
+            in_fence = (fence.group(1)[0], len(fence.group(1)))
+            continue
+        if NOTES_OPEN_RE.match(line):
+            in_notes = True
+        elif in_notes and NOTES_CLOSE_RE.match(line):
+            in_notes = False
+        match = HEADING_RE.match(line)
+        if not in_notes and match and len(match.group(1)) == slide_level:
+            slide_number += 1
+            try:
+                _title, slide_id = heading_slide_id(match.group(2))
+            except ValueError as exc:
+                return f"slide {slide_number}: {exc}"
+            if slide_id:
+                counts[slide_id] = counts.get(slide_id, 0) + 1
+    missing = sorted(slide_id for slide_id in protected if counts.get(slide_id) != 1)
+    if not missing:
+        return None
+    old_titles = {}
+    from freeform_pptx import _split_slides
+    for number, slide in enumerate(_split_slides(previous_body, slide_level), start=1):
+        if slide.get("slide_id") in missing:
+            old_titles[slide["slide_id"]] = f"slide {number} ({slide.get('title', '')})"
+    pages = ", ".join(f"{old_titles.get(slide_id, slide_id)} [{slide_id}]" for slide_id in missing)
+    return ("Preserved slide identity is missing or ambiguous for " + pages + ". Restore each saved UUID "
+            "from deck_get_qmd before updating, or explicitly remove its preservation entry with "
+            "unlock_preserved=[\"<slide_id>:<element_id>\"]. No files were changed.")
+
+
+def _persist_mcp_slide_ids(qmd: Path) -> list[str]:
+    """Apply MCP's forgiving heading-ID policy before invoking the internal generator."""
+    scripts_path = str(ROOT / "scripts")
+    if scripts_path not in sys.path:
+        sys.path.insert(0, scripts_path)
+    from freeform_pptx import _front_matter, _persist_missing_slide_ids
+
+    source = qmd.read_text(encoding="utf-8")
+    metadata, _body = _front_matter(source)
+    fmt = metadata.get("format")
+    pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
+    slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
+    warnings: list[str] = []
+    _persist_missing_slide_ids(qmd, source, slide_level, warnings, replace_noncanonical=True)
+    return warnings
+
+
 def _guard_pptx_before_write(deck_dir: Path, metadata: dict[str, Any], pptx_path: Path) -> list[str]:
     """Reject unimported PPTX edits, or safely back up decks without a recorded hash."""
     if not pptx_path.is_file():
@@ -1870,29 +1942,35 @@ def _mark_render_failed(deck_dir: Path, metadata: dict[str, Any]) -> None:
         pass
 
 
-def _next_action_detail(error_text: str = "") -> str:
-    """Concrete next step for a failed render, beyond the next_action enum."""
-    if re.search(r"(invalid|duplicate) slide-id|slide-id\s*=|slide_id mismatch|needs slide-id",
-                 error_text):
-        return (
-            SLIDE_ID_GUIDANCE
-            + " For separated mode only, the heading slide-id is a matching key and must "
-            "equal the design_yaml slide_id for that page. Fix the QMD and resubmit the "
-            "complete QMD with deck_update for the same deck_id (deck_render for a new deck). "
-            + NO_WORKAROUND_GUIDANCE
-        )
-    return (
-        "Read error/stderr_tail, fix the QMD (or design_yaml/images) accordingly, and "
-        "resubmit the complete QMD with deck_update for the same deck_id "
-        "(deck_render for a new deck). Do not guess repeatedly at the same validation "
-        "error: check get_creation_guide for the required format. "
-        + SLIDE_ID_GUIDANCE + " " + NO_WORKAROUND_GUIDANCE
-    )
+def _next_action_detail(error_text: str = "", generation_mode: str = "unknown") -> str:
+    """Return a cause- and mode-specific retry instruction without changing the enum."""
+    retry = "Fix the reported cause and resubmit with deck_update for the same deck_id; use deck_render only for a new deck. "
+    if re.search(r"slide[-_]id|duplicate slide|preserved slide identity", error_text, re.IGNORECASE):
+        if generation_mode == "separated":
+            detail = ("In separated mode, make each heading slide-id exactly match the corresponding "
+                      "design_yaml slide_id. Keep the pair unchanged and retry with deck_update for the same deck_id.")
+            return detail + " " + retry + NO_WORKAROUND_GUIDANCE
+        else:
+            detail = ("For a new slide, omit slide-id; for an existing slide, restore its saved slide-<UUID> "
+                      "from deck_get_qmd. Duplicate canonical IDs must be made distinct on the two named pages. "
+                      "For a preserved page, restore its saved UUID or explicitly unlock it with unlock_preserved.")
+        return detail + " " + SLIDE_ID_GUIDANCE + " " + retry + NO_WORKAROUND_GUIDANCE
+    if re.search(r"image|png|jpeg|asset", error_text, re.IGNORECASE):
+        return ("Check the image path, upload, and supported image format described by get_creation_guide; "
+                + retry + NO_WORKAROUND_GUIDANCE)
+    if re.search(r"dependenc|quarto|pandoc|python|module|import", error_text, re.IGNORECASE):
+        return ("The render dependency failed. Read error/stderr_tail, restore the required dependency, and retry "
+                "once with the same deck_id; otherwise report the deck as incomplete. " + NO_WORKAROUND_GUIDANCE)
+    if re.search(r"network|connect|http|timeout|timed out|unavailable", error_text, re.IGNORECASE):
+        return ("The render service or connection is unavailable. Check its status and retry once with the same "
+                "deck_id; if it remains unavailable, report the deck as incomplete. " + NO_WORKAROUND_GUIDANCE)
+    return ("The failure cause is not classified. Read error/stderr_tail and report the deck as incomplete; "
+            "do not repeat speculative retries. " + NO_WORKAROUND_GUIDANCE)
 
 
 def _failed_render_response(details: dict[str, Any], generation_mode: str) -> list[TextContent]:
     detail = _next_action_detail(
-        f"{details.get('error', '')}\n{details.get('stderr_tail', '')}")
+        f"{details.get('error', '')}\n{details.get('stderr_tail', '')}", generation_mode)
     details.update({
         "warnings": [],
         "design_warning": "Design check could not be completed.",
@@ -1918,8 +1996,8 @@ def _separation_incomplete_response(deck_id: str, qmd: Path, error: str) -> list
                          "issues": [{"code": "separated_contract_violation", "slide_number": 1,
                                      "slide_id": None, "title": "", "blocking": True, "message": error}],
                          "next_action": "revise_with_deck_update",
-                         "next_action_detail": _next_action_detail(error)},
-        "next_action_detail": _next_action_detail(error),
+                         "next_action_detail": _next_action_detail(error, "separated")},
+        "next_action_detail": _next_action_detail(error, "separated"),
     }
     return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
 
@@ -2071,7 +2149,7 @@ def _store_image_payloads(deck_dir: Path, images: list[tuple[str, bytes]]) -> No
 
 @mcp.tool()
 def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body: str, generation_mode: str = "freeform", images: list[ImagePayload] | None = None, design_yaml: str | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
-    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. template_selection chooses master_index and layout_index, with optional cover_layout_index and validation-only master_name/layout_name, in every generation mode. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete. Omit slide-id in headings (## Title only); the server assigns slide-<UUID> automatically, and human-readable IDs such as cover or slide-01 are replaced with slide-<UUID> and reported in warnings. Never build the PPTX by another route, whether GUI or script (PowerPoint GUI, computer-use, python-pptx or any other script); if generation fails, fix the QMD and retry, or report the deck as incomplete instead of delivering a substitute PPTX."""
+    """Create a deck from complete QMD. Follow get_creation_guide first. Complete the content and wording review in the guide before submitting QMD. Default generation_mode='freeform'; explicit legacy and separated modes are supported. template_selection chooses master_index and layout_index, with optional cover_layout_index and validation-only master_name/layout_name, in every generation mode. Optional images contain {filename, content_base64}. Return deck_id, missing_images, preserved_elements, qmd_path and pptx_path in the first JSON text block and previews. In later freeform revisions, locked preserved_elements follow their saved manual PowerPoint design; do not change or remove them unless explicitly unlocking with deck_update. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete. In freeform and legacy, omit slide-id for new headings or keep saved slide-<UUID> values; separated headings must match design_yaml slide_id. Human-readable IDs on new pages are replaced with slide-<UUID> and reported. Do not hide failed MCP generation by delivering a substitute PPTX; human-operated GUI/CLI edits and imports, plus internal renderer use, remain supported. Report unresolved failures as incomplete."""
     if generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -2099,12 +2177,22 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
     if template_selection is not None:
         metadata["template_selection"] = template_selection
     (deck_dir / "deck.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    id_warnings: list[str] = []
+    if generation_mode == "freeform":
+        try:
+            id_warnings = _persist_mcp_slide_ids(qmd)
+        except ValueError as exc:
+            return _failed_render_response(
+                {"deck_id": deck_id, "status": "failed", "error": str(exc)}, generation_mode)
     result = _run_render(deck_id)
     if result and result[0].type == "text":
         try:
             summary = json.loads(result[0].text)
         except (TypeError, json.JSONDecodeError):
             summary = {}
+        if id_warnings:
+            summary.setdefault("warnings", []).extend(id_warnings)
+            result[0] = TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))
         if "error" not in summary and "deck_id" in summary:
             result.append(TextContent(
                 type="text",
@@ -2119,7 +2207,7 @@ def deck_render(template_id: str, name: str, title: str, subtitle: str, qmd_body
 
 @mcp.tool()
 def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle: str | None = None, generation_mode: str | None = None, images: list[ImagePayload] | None = None, design_yaml: str | None = None, discard_manual_edits: bool = False, unlock_preserved: list[str] | None = None, template_selection: dict[str, Any] | None = None) -> list[TextContent | ImageContent]:
-    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. template_selection omitted reuses the saved selection; an object replaces it; {\"clear\": true} clears it. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete. Omit slide-id in headings (## Title only) or keep the saved slide-<UUID> values; human-readable IDs such as cover or slide-01 are replaced (existing slides keep their saved ID) and reported in warnings. Never build the PPTX by another route, whether GUI or script (PowerPoint GUI, computer-use, python-pptx or any other script); if generation fails, fix the QMD and retry, or report the deck as incomplete instead of delivering a substitute PPTX."""
+    """Replace complete QMD and regenerate the same deck_id. Follow get_creation_guide. Complete the content and wording review in the guide before submitting QMD. Freeform locked elements keep the preserved manual design; inspect preserved_elements and use unlock_preserved=[\"<slide_id>:<element_id>\"] to remove selected preservation entries. If the saved PPTX changed since its last render/import/image fill, call deck_import_freeform_edits first; discard_manual_edits=true explicitly permits overwriting it. Preserve existing generation mode unless explicitly changed. template_selection omitted reuses the saved selection; an object replaces it; {\"clear\": true} clears it. For separated mode, design_yaml replaces the saved deck.design.yaml; omit it to reuse. Optional images contain {filename, content_base64}. Return missing_images, preserved_elements, qmd_path and pptx_path. Read status, design_check, warnings and design_warning separately in the confirmation record. A success means rendering and the design-path check passed, not that the deck is complete. For freeform/legacy, omit slide-id on new headings and restore saved UUIDs for existing pages; separated heading IDs must match design_yaml. A human-readable ID on a new page is replaced and reported. Human-operated GUI/CLI edits and imports, plus internal renderer use, remain supported; do not deliver a substitute PPTX to hide failed MCP generation. Report unresolved failures as incomplete."""
     if generation_mode is not None and generation_mode not in {"freeform", "legacy", "separated"}:
         raise DeckError("generation_mode must be freeform, legacy, or separated")
     if design_yaml is not None and not isinstance(design_yaml, str):
@@ -2157,14 +2245,6 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             )
         update_warnings: list[str] = []
         pptx_path = qmd.with_suffix(".pptx")
-        if pptx_path.is_file():
-            current_hash = _sha256(pptx_path)
-            saved_hash = metadata.get("pptx_sha256")
-            if saved_hash and current_hash != saved_hash and not discard_manual_edits:
-                raise DeckError("Saved PPTX has unimported manual edits. Call deck_import_freeform_edits before deck_update, or set discard_manual_edits=true to overwrite them.")
-            if not saved_hash:
-                backup_warnings = _guard_pptx_before_write(deck_dir, metadata, pptx_path)
-                update_warnings.extend(backup_warnings)
         unlock_warnings: list[str] = []
         unlock_manifest: dict[str, Any] | None = None
         requested_unlocks = set(unlock_preserved or [])
@@ -2188,6 +2268,13 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
         new_mode = generation_mode or current_mode
         new_title = normalized_title if normalized_title is not None else old_title
         new_subtitle = normalized_subtitle if normalized_subtitle is not None else old_subtitle
+        preserved_entries: list[dict[str, Any]] = []
+        manifest_path = deck_dir / "deck.preserved.yaml"
+        if manifest_path.is_file():
+            import yaml
+            manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+            preserved_entries = manifest.get("entries", []) if isinstance(manifest, dict) else []
+            preserved_entries = preserved_entries if isinstance(preserved_entries, list) else []
         if new_mode == "freeform":
             scripts_path = str(ROOT / "scripts")
             if scripts_path not in sys.path:
@@ -2198,28 +2285,30 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             fmt = current_metadata.get("format")
             pptx_format = fmt.get("pptx") if isinstance(fmt, dict) else None
             slide_level = pptx_format.get("slide-level", 2) if isinstance(pptx_format, dict) else 2
-            submitted_ids = re.findall(r'slide-id\s*=\s*["\']([^"\']+)["\']', qmd_body)
-            human_ids = [value for value in submitted_ids
-                         if not re.fullmatch(
-                             r"slide-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}",
-                             value)]
-            if human_ids:
-                update_warnings.append(
-                    "人間可読slide-id (" + ", ".join(human_ids) + ") はslide-<UUID>へ付け替えました"
-                    "（既存スライドは保存済みIDを維持）。" + SLIDE_ID_GUIDANCE)
-            qmd_body = preserve_matching_slide_ids(qmd_body, old_body, slide_level)
+            identity_error = _preserved_identity_error(
+                qmd_body, old_body, preserved_entries, slide_level, requested_unlocks)
+            if identity_error:
+                return _failed_render_response(
+                    {"deck_id": deck_id, "status": "failed", "error": identity_error}, "freeform")
+            try:
+                qmd_body = preserve_matching_slide_ids(
+                    qmd_body, old_body, slide_level, replacement_warnings=update_warnings)
+            except ValueError as exc:
+                return _failed_render_response(
+                    {"deck_id": deck_id, "status": "failed", "error": str(exc)}, "freeform")
             qmd_body = _remove_unlocked_markers(qmd_body, requested_unlocks, slide_level)
-            manifest_path = deck_dir / "deck.preserved.yaml"
-            if manifest_path.is_file():
-                import yaml
-                manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-                entries = manifest.get("entries", []) if isinstance(manifest, dict) else []
-                locked_changes = _locked_text_changes(qmd_body, entries if isinstance(entries, list) else [],
-                                                      slide_level, requested_unlocks)
-            else:
-                locked_changes = []
+            locked_changes = _locked_text_changes(qmd_body, preserved_entries,
+                                                  slide_level, requested_unlocks)
         else:
             locked_changes = []
+        # Identity preflight above is read-only. Check unsaved PPTX edits only after it passes.
+        if pptx_path.is_file():
+            current_hash = _sha256(pptx_path)
+            saved_hash = metadata.get("pptx_sha256")
+            if saved_hash and current_hash != saved_hash and not discard_manual_edits:
+                raise DeckError("Saved PPTX has unimported manual edits. Call deck_import_freeform_edits before deck_update, or set discard_manual_edits=true to overwrite them.")
+            if not saved_hash:
+                update_warnings.extend(_guard_pptx_before_write(deck_dir, metadata, pptx_path))
         design_path = deck_dir / "deck.design.yaml"
         image_dir = deck_dir / "images"
         assets_path = qmd.with_suffix(".assets.json")
@@ -2257,6 +2346,8 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             _store_image_payloads(deck_dir, decoded_images)
             _write_qmd(qmd, new_title, new_subtitle, qmd_body, new_mode,
                        (str(metadata.get("template_id", "")) or None) if new_mode == "separated" else None)
+            if new_mode == "freeform":
+                update_warnings.extend(_persist_mcp_slide_ids(qmd))
             metadata["title"] = new_title
             metadata["subtitle"] = new_subtitle
             metadata["updated_at"] = _now()

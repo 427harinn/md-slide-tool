@@ -135,6 +135,8 @@ See [SLIDE_COMPOSITION_EXAMPLES.md](SLIDE_COMPOSITION_EXAMPLES.md) for optional 
 
 ## QMD headings and slide-id
 
+構文断片です。これ単体は生成用ではありません。freeform では各ページに有効な slide-elements を置いてください。通常本文との併記は品質ゲートで incomplete になります。
+
 In freeform (the default) and legacy decks, do not write a slide-id in headings. Write the title only:
 
 ```markdown
@@ -148,7 +150,7 @@ In freeform (the default) and legacy decks, do not write a slide-id in headings.
 
 The server assigns a `slide-<UUID>` ID automatically and writes it back to the saved QMD; keep that saved value unchanged in later revisions. If you write slide-id yourself it must be `slide-<UUID>` format (for example `## Goals {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}`). Human-readable IDs such as `cover`, `goals` or `slide-01` are automatically replaced with `slide-<UUID>` and reported in `warnings`; do not invent them. The only exception is separated mode, where the heading slide-id is a matching key that must equal the `design_yaml` `slide_id` for that page (for example `## Intro {slide-id="intro"}` with `slide_id: intro`); that key is separated-only and must not be copied into freeform or legacy headings.
 
-Never build the PPTX by another route, whether GUI or script: do not use PowerPoint GUI, computer-use, python-pptx or any other script/library to assemble a substitute PPTX. If generation fails, fix the QMD and retry with deck_render/deck_update; if it still cannot be generated, report the deck as incomplete with the error instead of delivering a substitute file.
+AI authoring must use the MCP API as the production path. Do not hide a failed MCP generation by assembling and delivering a substitute PPTX. Human-operated GUI/CLI manual edits and imports, plus internal python-pptx use, remain supported. If generation fails, fix the QMD and retry with deck_render/deck_update; if it still cannot be generated, report the deck as incomplete with the error.
 
 ## Preserved manual edits (freeform)
 

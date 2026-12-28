@@ -3,7 +3,7 @@
 本書はMCP制作工程・完了条件の正本です。デザイン判断と視覚監査の基準は [SLIDE_DESIGN_GUIDE.md](SLIDE_DESIGN_GUIDE.md) を参照します。
 
 ## 1. 制作開始
-- MCP APIで制作する。GUI・スクリプトを問わず別経路でPPTXを作らない（PowerPoint GUI、computer-use、python-pptx等のスクリプト・ライブラリで代替PPTXを組み立てない）。生成に失敗したらQMDを直して再生成し、直せなければ未完了としてエラーとともに報告する。代替ファイルを作って完了扱いにしない。
+- AIによる制作はMCP APIを正規経路として使う。MCP生成失敗を隠すため、AIが別経路で代替PPTXを組み立てて納品してはならない。人間が操作するGUI/CLIによる手動編集とインポート、本体内部のpython-pptx利用は対象外。生成に失敗したらQMDを直して再生成し、直せなければ未完了としてエラーとともに報告する。
 - QMDを書く前に get_creation_guide → templates_list → template_info の順に取得する。既存デッキでは対象テンプレートと保存QMDも確認する。
 - template_info の facts には実測したスライド寸法、マスター、各マスター内のレイアウト index、placeholder 種別とタイトル位置、テーマ色、フォント、マスター図形要約が含まれる。roles は既知3テンプレートの設計素材を返し、未知テンプレートでは null と理由を返す。未知テンプレートの facts を既知テンプレートの値で補わない。未知テンプレートで generic_style_defaults が使われる場合、その値はテンプレートの測定値や役割ではなく汎用レンダラー既定値として明示される。
 - 特定のマスター／レイアウトを使うときは `deck_render` の `template_selection` に `master_index` と、そのマスター内の `layout_index` を指定する。`cover_layout_index` は最初のスライド専用で省略時は layout_index を全スライドに使う。任意の `master_name` と `layout_name` は index の検証に使われ、不一致や placeholder 不足はエラーになる。
@@ -32,8 +32,10 @@ SLIDE_DESIGN_GUIDE.md の Decision sequence と Template materials に従い、�
 
 ## 目標
 
-- 目標1
-- 目標2
+```slide-elements
+- {id: goal-one, type: text, text: 目標1, x: 3, y: 6, w: 10, h: 2}
+- {id: goal-two, type: text, text: 目標2, x: 3, y: 10, w: 10, h: 2}
+```
 ````
 
 - separated の本文QMDは通常Markdownで記述する。separated に限り、見出しの slide-id は `design_yaml` の `slide_id` と一致させる照合キーとして人間可読な名前を書く（例: 本文 `## 導入 {slide-id="intro"}` に対して design_yaml は `slide_id: intro`）。この照合キーは separated 専用で、freeform / legacy の見出しには書かない。配置ブロックは `::: {#block-id}` から `:::` までで囲み、ブロック内では `### 見出し`、段落、`- 箇条書き`、`**強調**` を使う。ブロックの座標・寸法・図形・色・文字スタイルは `design_yaml` の同じ slide_id / block_id に割り当てる。本文外の可視テキスト、ID不一致、割り当て漏れは incomplete になる。

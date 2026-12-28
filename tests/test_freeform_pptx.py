@@ -149,12 +149,14 @@ class FreeformGenerationTests(unittest.TestCase):
         self.assertIn("element_id: manual-1", manifest.read_text(encoding="utf-8"))
 
     def test_missing_and_corrupt_preserved_snapshot_fail_without_replacing_existing_output(self):
-        self._write('## Slide {slide-id="slide-current"}\n')
+        slide_id = "slide-123e4567-e89b-42d3-a456-426614174000"
+        self._write(f'## Slide {{slide-id="{slide_id}"}}\n')
+        original_qmd = self.qmd.read_text(encoding="utf-8")
         freeform_pptx.generate(self.output, self.qmd)
         old_bytes = self.output.read_bytes()
         manifest = self.root / "deck.preserved.yaml"
         manifest.write_text(
-            "schema_version: 1\nentries:\n  - slide_id: slide-current\n    element_id: item\n"
+            f"schema_version: 1\nentries:\n  - slide_id: {slide_id}\n    element_id: item\n"
             "    kind: element\n    reasons: [effect]\n    z_index: 0\n    shape_name: Missing shape\n"
             "    occurrence: 0\n    snapshot: preserved/missing.pptx\n    text: ''\n    origin_uncertain: false\n",
             encoding="utf-8",
@@ -162,6 +164,7 @@ class FreeformGenerationTests(unittest.TestCase):
         with self.assertRaisesRegex(freeform_pptx.FreeformError, "snapshot is missing"):
             freeform_pptx.generate(self.output, self.qmd)
         self.assertEqual(self.output.read_bytes(), old_bytes)
+        self.assertEqual(self.qmd.read_text(encoding="utf-8"), original_qmd)
 
         snapshot = self.root / "preserved" / "broken.pptx"
         snapshot.parent.mkdir(exist_ok=True)
@@ -308,10 +311,44 @@ class FreeformGenerationTests(unittest.TestCase):
     def test_update_resubmitted_human_readable_id_keeps_saved_canonical_id(self):
         old = '## Cover {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n'
         new = '## Cover {slide-id="cover"}\n\nUpdated\n\n## New {slide-id="goals"}\n'
-        preserved = freeform_pptx.preserve_matching_slide_ids(new, old)
+        warnings = []
+        preserved = freeform_pptx.preserve_matching_slide_ids(new, old, replacement_warnings=warnings)
         self.assertIn('## Cover {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}', preserved)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('slide 1 (\'Cover\') slide-id "cover" -> "slide-123e4567-e89b-42d3-a456-426614174000"', warnings[0])
         # No title match: left for prepare-qmd to replace with a warning.
         self.assertIn('## New {slide-id="goals"}', preserved)
+
+    def test_mcp_replaces_each_human_id_while_internal_generate_keeps_its_contract(self):
+        self._write(
+            '## Cover {slide-id="cover"}\n\n'
+            'Text {slide-id="not-a-heading-attribute"}\n\n'
+            '```markdown\n## Example {slide-id="ignored"}\n```\n'
+        )
+        warnings = freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.qmd.read_text(encoding="utf-8").count('slide-id="cover"'), 1)
+        self._write(
+            '## Cover {slide-id="cover"}\n\n'
+            'Text {slide-id="not-a-heading-attribute"}\n\n'
+            '```markdown\n## Example {slide-id="ignored"}\n```\n\n'
+            '## Goals {slide-id="cover"}\n'
+        )
+        warnings = []
+        freeform_pptx._persist_missing_slide_ids(
+            self.qmd, self.qmd.read_text(encoding="utf-8"), 2, warnings, replace_noncanonical=True)
+        ids = re.findall(r'slide-id="(slide-[0-9a-f-]{36})"', self.qmd.read_text(encoding="utf-8"))
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(len([warning for warning in warnings if "slide-id \"cover\" ->" in warning]), 2)
+        self.assertNotIn("ignored", "\n".join(warnings))
+
+        original = '## A {slide-id="slide-123e4567-e89b-42d3-a456-426614174000" slide-id="cover"}\n'
+        self._write(original)
+        persisted_before = self.qmd.read_text(encoding="utf-8")
+        with self.assertRaisesRegex(freeform_pptx.FreeformError, "duplicate slide-id attributes"):
+            freeform_pptx.generate(self.output, self.qmd)
+        self.assertEqual(self.qmd.read_text(encoding="utf-8"), persisted_before)
 
     def test_m7_dispatches_explicit_freeform_marker_to_direct_generator(self):
         import m7_generate

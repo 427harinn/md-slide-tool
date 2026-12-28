@@ -29,6 +29,67 @@ def validate_id(value: str, kind: str) -> bool:
     return bool(match and match.group(1) == kind)
 
 
+def canonical_slide_id(value: str) -> bool:
+    return validate_id(value, "slide")
+
+
+def heading_slide_id(raw_heading: str) -> tuple[str, str | None]:
+    """Return heading title and its single slide-id, rejecting malformed attributes."""
+    match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
+    if match is None:
+        if "{" in raw_heading or "}" in raw_heading:
+            raise ValueError("malformed slide heading attributes; use one valid {...} attribute block")
+        return raw_heading.strip(), None
+    attrs = match.group(1)
+    title = raw_heading[:match.start()].strip()
+    found: list[str] = []
+    pos = 0
+    while pos < len(attrs):
+        while pos < len(attrs) and attrs[pos].isspace():
+            pos += 1
+        if pos >= len(attrs):
+            break
+        key_match = re.match(r"[^\s=]+", attrs[pos:])
+        if key_match is None:
+            raise ValueError("malformed slide heading attributes")
+        key = key_match.group(0)
+        pos += key_match.end()
+        while pos < len(attrs) and attrs[pos].isspace():
+            pos += 1
+        if pos >= len(attrs) or attrs[pos] != "=":
+            if key == "slide-id":
+                raise ValueError("malformed slide-id attribute; use slide-id=\"slide-<UUID>\"")
+            continue
+        pos += 1
+        while pos < len(attrs) and attrs[pos].isspace():
+            pos += 1
+        if pos < len(attrs) and attrs[pos] in ("'", '"'):
+            quote = attrs[pos]
+            end = attrs.find(quote, pos + 1)
+            if end < 0:
+                raise ValueError("malformed slide heading attributes; close quoted attribute values")
+            value = attrs[pos + 1:end]
+            pos = end + 1
+            if pos < len(attrs) and not attrs[pos].isspace():
+                raise ValueError("malformed slide heading attributes; separate attributes with spaces")
+        else:
+            end = pos
+            while end < len(attrs) and not attrs[end].isspace():
+                end += 1
+            value = attrs[pos:end]
+            pos = end
+        if key == "slide-id":
+            found.append(value)
+    if len(found) > 1:
+        raise ValueError("slide heading has duplicate slide-id attributes")
+    if not found:
+        return title, None
+    value = found[0]
+    if not value:
+        raise ValueError("malformed slide-id attribute; use slide-id=\"slide-<UUID>\"")
+    return title, value
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))

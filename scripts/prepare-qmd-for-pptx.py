@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from m2_identity import SLIDE_ID_GUIDANCE, atomic_write_text, new_id, validate_id
+from m2_identity import SLIDE_ID_GUIDANCE, atomic_write_text, canonical_slide_id, heading_slide_id, new_id
 from m6_style import parse_style, part_is_usable
 
 
@@ -86,11 +86,12 @@ def main() -> int:
     output_lines: List[str] = []
     source_lines: List[str] = []
     in_front_matter = False
-    slide_ids = set()
+    slide_ids = {}
     in_fence = False
     fence_token = ""
 
-    # Validate IDs already present before generating any replacements.
+    # Validate heading identity attributes before generating any replacements.
+    slide_number = 0
     for i, line in enumerate(lines):
         stripped = line.strip()
         if i == 0 and stripped == "---":
@@ -113,16 +114,20 @@ def main() -> int:
 
         heading_match = HEADING_PATTERN.match(line)
         if heading_match:
-            attrs_match = re.search(r"\{([^{}]*)\}\s*$", heading_match.group(1))
-            attrs = parse_attrs(attrs_match.group(1) if attrs_match else None)
-            sid = attrs.get("slide-id")
-            if sid and validate_id(sid, "slide"):
+            slide_number += 1
+            try:
+                heading_title, sid = heading_slide_id(heading_match.group(1).strip())
+            except ValueError as exc:
+                raise ValueError(f"slide {slide_number} ({heading_match.group(1).strip()}): {exc}. {SLIDE_ID_GUIDANCE}") from exc
+            if sid and canonical_slide_id(sid):
                 if sid in slide_ids:
+                    prior_number, prior_title = slide_ids[sid]
                     raise ValueError(
-                        f"duplicate slide-id: {sid}. {SLIDE_ID_GUIDANCE} "
-                        "重複したslide-idは一方を削除（省略）して再生成してください。"
+                        f"duplicate slide-id {sid!r}: slide {prior_number} ({prior_title}) and "
+                        f"slide {slide_number} ({heading_title}). Restore distinct saved UUIDs, "
+                        "or omit the ID only for a new slide. " + SLIDE_ID_GUIDANCE
                     )
-                slide_ids.add(sid)
+                slide_ids[sid] = (slide_number, heading_title)
             # Non-canonical (human-readable) IDs such as "cover" or
             # "slide-01" are replaced with slide-<UUID> in the second pass
             # below, with a warning, instead of failing the render.
@@ -133,6 +138,7 @@ def main() -> int:
     fence_token = ""
     in_pattern_div = False
     render_pattern_div = True
+    slide_number = 0
     for i, line in enumerate(lines):
         stripped = line.strip()
 
@@ -194,17 +200,16 @@ def main() -> int:
 
         heading_match = HEADING_PATTERN.match(line)
         if heading_match:
+            slide_number += 1
             raw_heading = heading_match.group(1).strip()
-            attrs_match = re.search(r"\s+\{([^{}]*)\}\s*$", raw_heading)
-            attrs = parse_attrs(attrs_match.group(1) if attrs_match else None)
-            existing_id = attrs.get("slide-id")
-            if existing_id and validate_id(existing_id, "slide"):
+            heading_title, existing_id = heading_slide_id(raw_heading)
+            if existing_id and canonical_slide_id(existing_id):
                 slide_id = existing_id
             else:
                 slide_id = new_id("slide")
                 while slide_id in slide_ids:
                     slide_id = new_id("slide")
-                slide_ids.add(slide_id)
+                slide_ids[slide_id] = (slide_number, heading_title)
                 line = set_attr(line, "slide-id", slide_id)
                 if existing_id:
                     # M7-WARNING lines are collected by the MCP server into
@@ -212,8 +217,8 @@ def main() -> int:
                     # written back to the source QMD below, so later renders
                     # keep this canonical ID instead of changing it again.
                     print(
-                        f'M7-WARNING: slide-id "{existing_id}" はslide-<UUID>形式ではないため '
-                        f'"{slide_id}" へ付け替えました。{SLIDE_ID_GUIDANCE}'
+                        f'M7-WARNING: slide {slide_number} ({heading_title!r}) slide-id '
+                        f'"{existing_id}" -> "{slide_id}". {SLIDE_ID_GUIDANCE}'
                     )
             output_lines.append(line)
             source_lines.append(line)

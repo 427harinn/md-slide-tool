@@ -56,8 +56,8 @@ class StableIdsAssetsTests(unittest.TestCase):
             qmd.write_text(source, encoding="utf-8")
             first = run_prepare(qmd, work)
             self.assertEqual(first.returncode, 0, first.stderr)
-            self.assertIn('M7-WARNING: slide-id "cover"', first.stdout)
-            self.assertIn('M7-WARNING: slide-id "slide-01"', first.stdout)
+            self.assertIn('slide 1 (\'Cover\') slide-id "cover" -> "slide-', first.stdout)
+            self.assertIn('slide 2 (\'Goals\') slide-id "slide-01" -> "slide-', first.stdout)
             self.assertIn("slide-idは省略してください（自動付与されます）", first.stdout)
             updated = qmd.read_text(encoding="utf-8")
             ids = re.findall(r'slide-id="([^"]+)"', updated)
@@ -75,6 +75,38 @@ class StableIdsAssetsTests(unittest.TestCase):
             self.assertNotIn("M7-WARNING", second.stdout)
             self.assertEqual(qmd.read_text(encoding="utf-8"), updated)
 
+    def test_invalid_heading_attribute_and_duplicate_slide_id_fail_without_rewrite(self):
+        cases = (
+            '## A {slide-id="cover" slide-id="goals"}\n',
+            '## A {slide-id= }\n',
+            '## A {slide-id="cover"\n',
+        )
+        for source in cases:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                qmd = work / "deck.qmd"
+                qmd.write_text(source, encoding="utf-8")
+                result = run_prepare(qmd, work)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("slide-id", result.stderr)
+                self.assertEqual(qmd.read_text(encoding="utf-8"), source)
+
+    def test_warning_ignores_heading_examples_in_code_and_body(self):
+        source = (
+            '## Actual\n\n'
+            'Text {slide-id="cover"}\n\n'
+            '```markdown\n## Example {slide-id="goals"}\n```\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            qmd = work / "deck.qmd"
+            qmd.write_text(source, encoding="utf-8")
+            result = run_prepare(qmd, work)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("cover", result.stdout)
+            self.assertNotIn("goals", result.stdout)
+            self.assertEqual(result.stdout.count("M7-WARNING"), 0)
+
     def test_duplicate_slide_ids_fail_without_repair(self):
         duplicate = (
             '## A {slide-id="slide-123e4567-e89b-42d3-a456-426614174000"}\n'
@@ -87,6 +119,8 @@ class StableIdsAssetsTests(unittest.TestCase):
             result = run_prepare(qmd, work)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("duplicate", result.stderr)
+            self.assertIn("slide 1 (A)", result.stderr)
+            self.assertIn("slide 2 (B)", result.stderr)
             self.assertIn("slide-idは省略してください（自動付与されます）", result.stderr)
             self.assertEqual(qmd.read_text(encoding="utf-8"), duplicate)
 
