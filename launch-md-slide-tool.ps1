@@ -1,3 +1,5 @@
+param([switch]$MachineProgress)
+
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DockerTimeoutSeconds = 300
@@ -6,10 +8,18 @@ $McpPort = 8765
 $McpUrl = "http://127.0.0.1:$McpPort/mcp"
 $StateRoot = Join-Path $env:LOCALAPPDATA "md-slide-tool\launcher"
 $VenvPython = Join-Path $Root ".venv-mcp\Scripts\python.exe"
+. (Join-Path $Root "launcher\managed-mcp-identity.ps1")
+$script:FailureId = "unexpected"
 
 function Write-Status([string]$Message) {
     Write-Host "[$(Get-Date -Format 'HH:mm:ss')] $Message"
 }
+
+function Write-Stage([ValidateSet("dependency-check", "docker-start", "docker-wait", "mcp-dependencies", "mcp-start", "mcp-ready")][string]$Stage) {
+    if ($MachineProgress) { Write-Output "@@MDSTAGE:$Stage" }
+}
+
+function Set-FailureId([string]$Id) { $script:FailureId = $Id }
 
 function Test-TcpPort([int]$Port) {
     $Client = [System.Net.Sockets.TcpClient]::new()
@@ -65,6 +75,7 @@ function Get-DockerCli {
     if ($Command) { return $Command.Source }
     $DefaultPath = Join-Path $env:ProgramFiles "Docker\Docker\resources\bin\docker.exe"
     if (Test-Path -LiteralPath $DefaultPath) { return $DefaultPath }
+    Set-FailureId "dependency_docker_missing"
     throw "Docker CLI was not found. Install Docker Desktop, then click this launcher again."
 }
 
@@ -90,8 +101,10 @@ function Start-DockerDesktop {
     )
     $DesktopPath = $Candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $DesktopPath) {
+        Set-FailureId "dependency_docker_missing"
         throw "Docker Desktop was not found. Install Docker Desktop, then click this launcher again."
     }
+    Write-Stage "docker-start"
     Write-Status "Starting Docker Desktop..."
     Start-Process -FilePath $DesktopPath | Out-Null
 }
@@ -103,6 +116,7 @@ function Ensure-DockerEngine([string]$DockerCli) {
     }
 
     Start-DockerDesktop
+    Write-Stage "docker-wait"
     Write-Status "Waiting for Docker Engine (up to $DockerTimeoutSeconds seconds)..."
     $Deadline = (Get-Date).AddSeconds($DockerTimeoutSeconds)
     while ((Get-Date) -lt $Deadline) {
@@ -112,6 +126,7 @@ function Ensure-DockerEngine([string]$DockerCli) {
         }
         Start-Sleep -Seconds 3
     }
+    Set-FailureId "docker_timeout"
     throw "Docker Engine did not become ready within $DockerTimeoutSeconds seconds. Open Docker Desktop and check its status, then click this launcher again."
 }
 
@@ -120,15 +135,17 @@ function Get-PythonCommand {
     if ($Py) { return @{ File = $Py.Source; Args = @("-3") } }
     $Python = Get-Command python.exe -ErrorAction SilentlyContinue
     if ($Python) { return @{ File = $Python.Source; Args = @() } }
+    Set-FailureId "dependency_python_missing"
     throw "Python 3 was not found. Install Python 3, enable its command-line launcher, then click again."
 }
 
 function Ensure-McpDependencies {
+    Write-Stage "mcp-dependencies"
     if (-not (Test-Path -LiteralPath $VenvPython)) {
         Write-Status "Creating a local Python environment for the MCP server..."
         $Python = Get-PythonCommand
         & $Python.File @($Python.Args) -m venv (Join-Path $Root ".venv-mcp")
-        if ($LASTEXITCODE -ne 0) { throw "Could not create .venv-mcp. Check that Python 3 is installed correctly." }
+        if ($LASTEXITCODE -ne 0) { Set-FailureId "dependency_python_setup_failed"; throw "Could not create .venv-mcp. Check that Python 3 is installed correctly." }
     }
 
     & $VenvPython -c "import mcp.server.fastmcp, pptx, PIL"
@@ -137,16 +154,33 @@ function Ensure-McpDependencies {
     Write-Status "Installing the MCP server's Python dependencies (first run only)..."
     & $VenvPython -m pip install -r (Join-Path $Root "mcp\requirements.txt")
     if ($LASTEXITCODE -ne 0) {
+        Set-FailureId "mcp_dependencies_failed"
         throw "Could not install MCP dependencies. Check your network connection and retry. Details: $StateRoot\mcp-stderr.log"
     }
 }
 
+function Test-ManagedMcpForRepository {
+    $PidFile = Join-Path $StateRoot "mcp-server.pid"
+    $IdentityFile = Join-Path $StateRoot "mcp-server.identity.json"
+    if (-not (Test-Path -LiteralPath $PidFile -PathType Leaf) -or -not (Test-Path -LiteralPath $IdentityFile -PathType Leaf)) { return $false }
+    try {
+        $ManagedPid = [int](Get-Content -LiteralPath $PidFile -Raw).Trim()
+        $Identity = Get-Content -LiteralPath $IdentityFile -Raw | ConvertFrom-Json
+        return ($null -ne (Test-ManagedMcpIdentity $Root $McpPort $Identity $ManagedPid))
+    } catch { return $false }
+}
+
 function Start-McpServer {
     if (Test-McpEndpoint) {
-        Write-Status "MCP server is already listening at $McpUrl. Reusing it."
-        return
+        if (-not $MachineProgress -or (Test-ManagedMcpForRepository)) {
+            Write-Status "MCP server is already listening at $McpUrl. Reusing it."
+            return
+        }
+        Set-FailureId "mcp_root_unverified"
+        throw "A service is responding at $McpUrl, but its launcher metadata and process identity do not match this repository. Nothing was stopped. Select the service's repository or stop it from its original launcher, then retry."
     }
     if (Test-TcpPort $McpPort) {
+        Set-FailureId "port_in_use_unresponsive"
         throw "Port $McpPort is occupied by a service that did not answer the MCP health check. Stop that service and retry."
     }
 
@@ -154,6 +188,7 @@ function Start-McpServer {
     New-Item -ItemType Directory -Force -Path $StateRoot | Out-Null
     $StdoutLog = Join-Path $StateRoot "mcp-stdout.log"
     $StderrLog = Join-Path $StateRoot "mcp-stderr.log"
+    Write-Stage "mcp-start"
     Write-Status "Starting the MCP server on loopback..."
     $ServerScript = '"{0}"' -f (Join-Path $Root "mcp\server.py")
     $PreviousDecksRoot = $env:MD_SLIDE_TOOL_DECKS
@@ -165,25 +200,55 @@ function Start-McpServer {
     } finally {
         $env:MD_SLIDE_TOOL_DECKS = $PreviousDecksRoot
     }
-    Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.pid") -Value $Server.Id -Encoding ascii
-
+    $LauncherProcess = Get-ManagedMcpProcess $Server.Id
+    if (-not $LauncherProcess) { Set-FailureId "mcp_start_failed"; throw "Could not confirm the launched Python process identity." }
     $Deadline = (Get-Date).AddSeconds($McpTimeoutSeconds)
+    $InitializeResponded = $false
+    $IdentityWritten = $false
     while ((Get-Date) -lt $Deadline) {
+        if (-not $IdentityWritten) {
+            $ManagedProcesses = Find-ManagedMcpListenerProcess $Server.Id $Root $McpPort
+            if ($ManagedProcesses) {
+                $Identity = @{
+                    launcher_pid = $ManagedProcesses.Launcher.Pid
+                    launcher_start_time_utc = $ManagedProcesses.Launcher.StartTime.ToString("O")
+                    launcher_executable = $ManagedProcesses.Launcher.Executable
+                    server_pid = $ManagedProcesses.Server.Pid
+                    server_start_time_utc = $ManagedProcesses.Server.StartTime.ToString("O")
+                    server_executable = $ManagedProcesses.Server.Executable
+                    server_script = $ManagedProcesses.ServerScript
+                    repository_root = [IO.Path]::GetFullPath($Root)
+                }
+                Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.pid") -Value $ManagedProcesses.Launcher.Pid -Encoding ascii
+                $Identity | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $StateRoot "mcp-server.identity.json") -Encoding utf8
+                $IdentityWritten = $true
+            }
+        }
         if (Test-McpEndpoint) {
-            Write-Status "MCP server is ready at $McpUrl."
-            return
+            $InitializeResponded = $true
+            if ($IdentityWritten -and (Test-ManagedMcpForRepository)) {
+                Write-Status "MCP server is ready at $McpUrl and matches this repository."
+                return
+            }
         }
         $Server.Refresh()
         if ($Server.HasExited) {
             $Tail = if (Test-Path -LiteralPath $StderrLog) { (Get-Content -LiteralPath $StderrLog -Tail 20) -join "`n" } else { "No server log is available." }
+            Set-FailureId "mcp_start_failed"
             throw "MCP server exited during startup. See $StderrLog`n$Tail"
         }
         Start-Sleep -Milliseconds 500
     }
+    if ($InitializeResponded) {
+        Set-FailureId "mcp_root_unverified"
+        throw "The MCP service responded, but its process identity, listener, or repository root could not be confirmed. Nothing was stopped. Check the selected repository and retry."
+    }
+    Set-FailureId "mcp_timeout"
     throw "MCP server did not listen on port $McpPort within $McpTimeoutSeconds seconds. See $StderrLog."
 }
 
 try {
+    Write-Stage "dependency-check"
     Write-Status "md-slide-tool launcher started."
     $DockerCli = Get-DockerCli
     Ensure-DockerEngine $DockerCli
@@ -201,9 +266,11 @@ try {
         if ($MutexAcquired) { $McpMutex.ReleaseMutex() }
         $McpMutex.Dispose()
     }
+    Write-Stage "mcp-ready"
     Write-Status "All local services are ready. MCP endpoint: $McpUrl"
     Write-Host "This window can stay open. Close it to dismiss the status; the MCP server continues until stopped."
 } catch {
+    if ($MachineProgress) { Write-Output "@@MDERROR:$script:FailureId" }
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "Check this message and the MCP logs under: $StateRoot" -ForegroundColor Yellow
     exit 1
