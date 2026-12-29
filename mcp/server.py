@@ -28,6 +28,7 @@ from pptx import Presentation
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_ROOT = Path(__file__).resolve().parents[1] / "scripts"
 
 
 class ImagePayload(TypedDict):
@@ -241,7 +242,7 @@ def _validate_template_selection(
         if key not in selection:
             raise DeckError(f"template_selection.{key} is required")
     try:
-        scripts_path = str(ROOT / "scripts")
+        scripts_path = str(SCRIPTS_ROOT)
         if scripts_path not in sys.path:
             sys.path.insert(0, scripts_path)
         from freeform_pptx import _selected_layouts
@@ -589,7 +590,7 @@ def _template_info(template_id: str) -> dict[str, Any]:
     ]
     master_facts = []
     from xml.etree import ElementTree
-    scripts_path = str(ROOT / "scripts")
+    scripts_path = str(SCRIPTS_ROOT)
     if scripts_path not in sys.path:
         sys.path.insert(0, scripts_path)
     from freeform_pptx import _font_scheme, _master_body_text_style, _master_theme_root, _theme_palette
@@ -1144,7 +1145,7 @@ def _safe_deck_write_path(deck_dir: Path, relative_path: str | Path) -> Path:
 
 def _locked_text_changes(body: str, entries: list[dict[str, Any]], slide_level: int,
                          unlocked: set[str]) -> list[dict[str, str]]:
-    scripts_path = str(ROOT / "scripts")
+    scripts_path = str(SCRIPTS_ROOT)
     if scripts_path not in sys.path:
         sys.path.insert(0, scripts_path)
     from freeform_pptx import _extract_elements, _split_slides
@@ -1181,7 +1182,7 @@ def _locked_text_changes(body: str, entries: list[dict[str, Any]], slide_level: 
 def _preserved_identity_error(body: str, previous_body: str, entries: list[dict[str, Any]],
                               slide_level: int, unlocked: set[str]) -> str | None:
     """Require submitted UUIDs for preserved pages before any title fallback is considered."""
-    scripts_path = str(ROOT / "scripts")
+    scripts_path = str(SCRIPTS_ROOT)
     if scripts_path not in sys.path:
         sys.path.insert(0, scripts_path)
     from m2_identity import heading_slide_id
@@ -1241,7 +1242,7 @@ def _preserved_identity_error(body: str, previous_body: str, entries: list[dict[
 
 def _persist_mcp_slide_ids(qmd: Path) -> list[str]:
     """Apply MCP's forgiving heading-ID policy before invoking the internal generator."""
-    scripts_path = str(ROOT / "scripts")
+    scripts_path = str(SCRIPTS_ROOT)
     if scripts_path not in sys.path:
         sys.path.insert(0, scripts_path)
     from freeform_pptx import _front_matter, _persist_missing_slide_ids
@@ -1315,7 +1316,7 @@ def _rollback_unlock_update(snapshot: dict[Path, bytes | None], image_dir: Path,
         try:
             assets = json.loads(assets_path.read_text(encoding="utf-8"))
             document_id = assets.get("documentId") if isinstance(assets, dict) else None
-            scripts_path = str(ROOT / "scripts")
+            scripts_path = str(SCRIPTS_ROOT)
             if scripts_path not in sys.path:
                 sys.path.insert(0, scripts_path)
             from m3_core import valid_document_id
@@ -1366,7 +1367,7 @@ def _preserved_elements(deck_dir: Path) -> list[dict[str, Any]]:
 def _remove_unlocked_markers(body: str, selectors: set[str], slide_level: int = 2) -> str:
     if not selectors:
         return body
-    scripts_path = str(ROOT / "scripts")
+    scripts_path = str(SCRIPTS_ROOT)
     if scripts_path not in sys.path:
         sys.path.insert(0, scripts_path)
     from freeform_import import _records, _slide_elements_ranges
@@ -1391,7 +1392,7 @@ def _design_check(qmd: Path, mode: str, rendered_count: int) -> dict[str, Any]:
     if mode == "legacy":
         return {"state": "accepted_simple", "generation_mode": "legacy", "issues": [], "next_action": "review"}
     try:
-        scripts_path = str(ROOT / "scripts")
+        scripts_path = str(SCRIPTS_ROOT)
         if scripts_path not in sys.path:
             sys.path.insert(0, scripts_path)
         from freeform_pptx import _extract_elements, _extract_notes, _front_matter, _split_slides
@@ -1492,7 +1493,7 @@ def _missing_images(qmd: Path, separated_design: Path | None = None) -> list[dic
     if separated_design is not None:
         # Use the same slide parser and ID contract as separated generation.
         # Design order is intentionally irrelevant; QMD order determines page numbers.
-        scripts_path = str(ROOT / "scripts")
+        scripts_path = str(SCRIPTS_ROOT)
         if scripts_path not in sys.path:
             sys.path.insert(0, scripts_path)
         from freeform_pptx import _front_matter, _split_slides
@@ -2280,7 +2281,7 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             preserved_entries = manifest.get("entries", []) if isinstance(manifest, dict) else []
             preserved_entries = preserved_entries if isinstance(preserved_entries, list) else []
         if new_mode == "freeform":
-            scripts_path = str(ROOT / "scripts")
+            scripts_path = str(SCRIPTS_ROOT)
             if scripts_path not in sys.path:
                 sys.path.insert(0, scripts_path)
             from freeform_pptx import _front_matter, preserve_matching_slide_ids
@@ -2307,7 +2308,7 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
             locked_changes = []
         if new_mode in {"freeform", "legacy"}:
             # Run the same canonical-ID validator used by generation before any deck files change.
-            scripts_path = str(ROOT / "scripts")
+            scripts_path = str(SCRIPTS_ROOT)
             if scripts_path not in sys.path:
                 sys.path.insert(0, scripts_path)
             from freeform_pptx import FreeformError, _front_matter, _persist_missing_slide_ids
@@ -2342,7 +2343,7 @@ def deck_update(deck_id: str, qmd_body: str, title: str | None = None, subtitle:
                 try:
                     assets = json.loads(assets_path.read_text(encoding="utf-8"))
                     document_id = assets.get("documentId") if isinstance(assets, dict) else None
-                    scripts_path = str(ROOT / "scripts")
+                    scripts_path = str(SCRIPTS_ROOT)
                     if scripts_path not in sys.path:
                         sys.path.insert(0, scripts_path)
                     from m3_core import valid_document_id
@@ -2454,7 +2455,7 @@ def deck_import_freeform_edits(deck_id: str) -> dict[str, Any]:
         pptx = qmd.with_suffix(".pptx")
         if not pptx.is_file():
             raise DeckError(f"Saved PowerPoint is missing: {pptx.name}")
-        scripts_path = str(ROOT / "scripts")
+        scripts_path = str(SCRIPTS_ROOT)
         if scripts_path not in sys.path:
             sys.path.insert(0, scripts_path)
         from freeform_import import import_edits
