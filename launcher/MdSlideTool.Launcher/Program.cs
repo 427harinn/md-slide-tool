@@ -169,7 +169,7 @@ internal sealed class LauncherForm : Form
         status.Text = ready ? "● 選択した保存先で利用可能です" : unknownService ? "● MCP応答あり（管理対象の一致は未確認）" : state.Initialize == InitializeState.Unresponsive ? "● MCP応答を確認できません" : "● 状態を確認中／未確認";
         status.ForeColor = ready ? Color.DarkGreen : unknownService ? Color.DarkGoldenrod : Color.DimGray;
         var missing = MissingLaunchDependencies();
-        explanation.Text = ready ? "選択した保存先のサービスが利用可能です。外部AIへの接続は未確認です。" : unknownService ? "MCP応答はありますが、選択した保存先の管理対象とは確認できていません。停止操作は無効です。" : state.Initialize == InitializeState.Unresponsive ? "MCP initialize応答を確認できません。プロセス停止とは限りません。" : missing.Count > 0 ? $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}。入手してから［利用開始］を押してください。" : "サービス状態を確認できません。しばらくしてから再表示してください。";
+        explanation.Text = ready ? "選択した保存先のサービスが利用可能です。外部AIへの接続は未確認です。" : unknownService ? "MCP応答はありますが、選択した保存先の管理対象とは確認できていません。停止操作は無効です。\n次にすること：設定で起動元の保存先を選ぶか、起動元の管理元でサービスを停止してから［再表示］してください。" : state.Initialize == InitializeState.Unresponsive ? "MCP initialize応答を確認できません。プロセス停止とは限りません。\n次にすること：しばらく待って［再表示］し、続く場合は［接続・エラーの詳細］を確認してください。" : missing.Count > 0 ? $"スライド作成に必要なソフトがありません：{string.Join("、", missing)}。入手してから［利用開始］を押してください。" : "サービス状態を確認できません。しばらくしてから再表示してください。";
         stopButton.Enabled = !busy && ready;
         startButton.Enabled = !busy;
         copyButton.Enabled = !busy && ready;
