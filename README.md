@@ -3,7 +3,7 @@
 ## 初回利用（一般利用者向け）
 
 1. md-slide-tool の同じ版の Release ZIP を展開します。EXE、`stop-managed-mcp.ps1`、`managed-mcp-identity.ps1` の3ファイルを同じ版の組として保持して使用してください。別の版の隣接スクリプトに差し替えたり、3ファイルの一部だけを取り出したりしないでください。
-2. 必要な依存ソフトを用意します。Docker Desktop、Python 3、AI クライアントが必要です。テンプレート作成には Node.js 20 も必要です。
+2. Docker Desktop、Python 3、Microsoft PowerPoint、利用する AI クライアントを用意します。テンプレートを作成する場合は Node.js 20 も必要です。
 3. 展開先の `MdSlideTool.Launcher.exe` を起動し、［利用開始］を押します。初回は MCP 用 Python 環境と依存パッケージを準備するため数分かかることがあります。
 4. 「選択した保存先で利用可能です」と表示されたら利用できます。［接続先をコピー］の URL を AI クライアントの MCP 設定へ登録し、接続を再読み込みしてください。外部 AI クライアントへの接続設定は別途必要です。
 
@@ -12,6 +12,8 @@
 ## 開発者向け（ソースから起動）
 
 Release ZIP を使わず、ソースを取得して開発する場合の手順です。
+
+この入口では Git、Node.js 20、Python 3、Docker Desktop、VS Code、利用する AI クライアントが必要です。生成した PPTX を手直しする場合は Microsoft PowerPoint も用意してください。リポジトリの CLI とレンダリング開発向けの詳細は以下を参照してください。
 
 ## First run on Windows with a local AI
 
@@ -280,6 +282,8 @@ bash scripts/render-current.sh projects/selfintroduction/selfintroduction_pptx.q
 7. 成功後に一時ファイルを削除する
 
 `slidegen render` の低レベル経路を直接実行する場合は Bash、Quarto、Node.js、Python 3、`python-pptx`、Pillow などが必要です。Windows の通常利用では、以下の VS Code タスクを使って依存ツールを Docker 内で実行してください。
+
+テンプレートの保存先は用途ごとに分かれています。MCP の AI 制作で使うテンプレートは `mcp/templates/<id>/`、`slidegen` CLI で使う形式別テンプレートは `templates/pptx/<id>/`（ほかに `templates/docx/` と `templates/html/`）です。片方へ追加したテンプレートはもう片方には自動登録されません。
 
 ## Windows のローカル VS Code 手順
 
