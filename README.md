@@ -2,8 +2,10 @@
 
 ## 初回利用（一般利用者向け）
 
+通常利用は Release ZIP の `MdSlideTool.Launcher.exe` から始めます。最初の準備と日常の操作は[利用者ガイド](docs/USER_GUIDE.md)を参照してください。`cmd`、VS Code、`slidegen` CLI からの起動は開発者向けです。
+
 1. md-slide-tool の同じ版の Release ZIP を展開します。EXE、`stop-managed-mcp.ps1`、`managed-mcp-identity.ps1` の3ファイルを同じ版の組として保持して使用してください。別の版の隣接スクリプトに差し替えたり、3ファイルの一部だけを取り出したりしないでください。
-2. 必要な依存ソフトを用意します。Docker Desktop、Python 3、AI クライアントが必要です。テンプレート作成には Node.js 20 も必要です。
+2. Docker Desktop、Python 3、Microsoft PowerPoint、利用する AI クライアントを用意します。テンプレートを作成する場合は Node.js 20 も必要です。
 3. 展開先の `MdSlideTool.Launcher.exe` を起動し、［利用開始］を押します。初回は MCP 用 Python 環境と依存パッケージを準備するため数分かかることがあります。
 4. 「選択した保存先で利用可能です」と表示されたら利用できます。［接続先をコピー］の URL を AI クライアントの MCP 設定へ登録し、接続を再読み込みしてください。外部 AI クライアントへの接続設定は別途必要です。
 
@@ -12,6 +14,8 @@
 ## 開発者向け（ソースから起動）
 
 Release ZIP を使わず、ソースを取得して開発する場合の手順です。
+
+この入口では Git、Node.js 20、Python 3、Docker Desktop、VS Code、利用する AI クライアントが必要です。生成した PPTX を手直しする場合は Microsoft PowerPoint も用意してください。リポジトリの CLI とレンダリング開発向けの詳細は以下を参照してください。
 
 ## First run on Windows with a local AI
 
@@ -92,7 +96,7 @@ Quarto ベースの Markdown / スライド / ドキュメントプロジェク�
 - テンプレート内の `{{TITLE}}` をプロジェクト名で置き換える
 - `.qmd` 以外のテンプレート補助ファイルを生成先へコピーする
 - PPTX 向け QMD を `slidegen render` でレンダリングする
-- PPTX 向け QMDに不足する `slide-id` / `element-id` を付与し、画像配置を `<stem>.assets.json` に保存・再利用する
+- PPTX 向け QMD の `##` 見出しに不足する `slide-id` を付与し、`schemaVersion: 2` と空の `elements` を持つ `<stem>.assets.json` を保存する
 - Docker 環境で Quarto、Pandoc、Chrome Headless Shell、Python ベースの PPTX 後処理を使う
 
 現在できないこと:
@@ -257,15 +261,9 @@ slidegen render projects/selfintroduction/selfintroduction_pptx.qmd
 
 現時点で `slidegen render` の正式対象は PPTX 向け QMD です。`docx` / `html` / `pdf` の CLI レンダリングは未対応です。
 
-#### PPTX 画像自動配置
+#### PPTX 画像
 
-PPTX レンダリングでは、各 `##` 見出しに `slide-id`、単独行 Markdown 画像に `element-id` が必要です。不足分はUUID形式でQMDへ追加され、既存IDは維持されます。重複IDはrenderを失敗させます。
-
-画像は直前の `##` 見出しのスライドに紐づき、alt テキストは画像下のキャプションとして使われます。画像layoutは `<qmd-stem>.assets.json` にEMU整数で保存し、同じstable IDがある次回renderで再利用します。layoutがまだなければ `{place=...}` と従来の自動配置が使われます。assetsにはtitle/body/captionを保存しません。
-
-対象は単独行の `![caption](path)` 形式です。
-
-`{place=...}` 属性は、PPTX 後処理で配置候補の優先指定として使えます。対応値は `right` / `bottom` / `bottom_right` です。強制配置ではないため、指定候補に置けない場合は従来の自動選択に fallback します。詳細な仕様、制限、トラブルシュートは [PPTX image placement](docs/image-placement.md) を参照してください。
+MCP の AI 制作用 QMD では画像位置を slot として記述します。単独行の Markdown 画像 `![caption](path)` は現在の PPTX render では配置されず、警告が出ます。元の QMD からその行は削除されないため、slot を使う形に直して再生成してください。slot の書き方と assets の形式は [PPTX image placement](docs/image-placement.md) を参照してください。
 
 `slidegen render` は CLI の低レベル入口で、内部では `scripts/render-current.sh` を呼び出します。Windows での通常利用手順は「Windows のローカル VS Code 手順」を参照してください。
 
@@ -278,14 +276,16 @@ bash scripts/render-current.sh projects/selfintroduction/selfintroduction_pptx.q
 内部では主に次の処理を行います。
 
 1. 入力 `.qmd` をレンダリング用の一時 `.render.qmd` に変換する
-2. 不足IDをQMDへatomicに追加し、単独行のMarkdown画像とIDを一時 `.images.json` に抽出する
+2. 不足IDをQMDへatomicに追加し、単独行のMarkdown画像について警告する
 3. PPTX テンプレートがあれば `scripts/normalize-pptx-template.js` でレイアウト名を正規化する
 4. `quarto render` を実行する
-5. QuartoのスライドをQMDの各スライドに対応付けてstable IDを設定し、保存layoutまたは従来の自動配置で画像を追加する
-6. slide/pictureのstable IDとEMU画像layoutをPPTX / `.assets.json` に保存する
+5. QuartoのスライドをQMDの各スライドに対応付けてstable IDを設定する
+6. slide/pictureのstable IDをPPTXに設定し、`schemaVersion: 2`、空の `elements` を持つ `.assets.json` を保存する
 7. 成功後に一時ファイルを削除する
 
 `slidegen render` の低レベル経路を直接実行する場合は Bash、Quarto、Node.js、Python 3、`python-pptx`、Pillow などが必要です。Windows の通常利用では、以下の VS Code タスクを使って依存ツールを Docker 内で実行してください。
+
+テンプレートの保存先は用途ごとに分かれています。MCP の AI 制作で使うテンプレートは `mcp/templates/<id>/`、`slidegen` CLI で使う形式別テンプレートは `templates/pptx/<id>/`（ほかに `templates/docx/` と `templates/html/`）です。片方へ追加したテンプレートはもう片方には自動登録されません。
 
 ## Windows のローカル VS Code 手順
 
@@ -423,7 +423,7 @@ Company Blue の [見本デッキ](mcp/templates/company_blue/sample_template.pp
 
 - `html/template/template.qmd` は `style.css` を参照していますが、現時点でテンプレート内に `style.css` は含まれていません。
 - Dockerfile 内の Quarto インストールは 1.9.36 に固定されています。
-- PPTX 画像処理では `place` 属性を配置候補の優先指定として扱いますが、強制配置ではなく、置けない場合は自動選択に fallback します。
+- 単独行の Markdown 画像は PPTX render で未対応です。警告が出て元 QMD の行は残るため、画像は [slot 記法](docs/image-placement.md)で指定してください。
 
 ## Build and Open in Microsoft PowerPoint
 

@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $LauncherPath = Join-Path $Root "launch-md-slide-tool.ps1"
 $Source = Get-Content -LiteralPath $LauncherPath -Raw
@@ -53,7 +53,7 @@ foreach ($Required in @('$InitializeResponded = $true', 'Test-ManagedMcpForRepos
     if (-not $StartSource.Contains($Required)) { throw "New MCP readiness does not require repository identity verification: $Required" }
 }
 $LauncherUiPath = Join-Path $Root "launcher\MdSlideTool.Launcher\Program.cs"
-$LauncherUiSource = Get-Content -LiteralPath $LauncherUiPath -Raw
+$LauncherUiSource = [System.IO.File]::ReadAllText($LauncherUiPath, [System.Text.Encoding]::UTF8)
 $GetCSharpMethodBody = {
     param([string]$Name)
     $Pattern = '(?s)private\s+(?:async\s+)?(?:void|Task(?:<[^>]+>)?)\s+' + [regex]::Escape($Name) + '\s*\([^)]*\)\s*\{(?<body>.*?)\r?\n    \}'
@@ -84,6 +84,9 @@ if (-not [regex]::IsMatch($LauncherUiSource, 'stopButton\s*=\s*new\(\)\s*\{[^}]*
 if (-not [regex]::IsMatch($LauncherUiSource, 'refreshButton\.Click\s*\+=\s*\(_?,\s*_?\)\s*=>\s*\{\s*if \(!busy\)\s*_\s*=\s*RefreshStateAsync\(\);\s*\}')) { throw "The idle refresh action must refresh service state as well as decks." }
 foreach ($Required in @('LauncherObservation.Unknown(', 'status.Text = "● 状態を確認中／未確認";', 'status.ForeColor = Color.DimGray;', 'explanation.Text = "サービス状態を確認しています。照合が完了するまで操作できません。";', 'stopButton.Enabled = false;', 'copyButton.Enabled = false;')) {
     if (-not $InvalidateObservationBody.Contains($Required)) { throw "Observation invalidation is missing: $Required" }
+}
+foreach ($Required in @('MCP応答はありますが、選択した保存先の管理対象とは確認できていません。停止操作は無効です。\n次にすること：設定で起動元の保存先を選ぶか、起動元の管理元でサービスを停止してから［再表示］してください。', 'MCP initialize応答を確認できません。プロセス停止とは限りません。\n次にすること：しばらく待って［再表示］し、続く場合は［接続・エラーの詳細］を確認してください。')) {
+    if (-not $LauncherUiSource.Contains($Required)) { throw "Launcher state guidance is missing: $Required" }
 }
 if (-not $RefreshStateBody.Contains('InvalidateObservation();') -or -not $RefreshStateBody.Contains('var state = await ObserveStateAsync(root, generation);')) { throw "Idle state refresh must invalidate the cached match and await one current observation." }
 if (-not $ObserveStateBody.Contains('observationTask is not { IsCompleted: false }') -or -not $ObserveStateBody.Contains('observationGeneration != generation') -or -not $ObserveStateBody.Contains('observationGeneration != operationGeneration')) { throw "Only a running observation from the saved matching generation may be shared." }
