@@ -2,6 +2,8 @@
 
 ## 初回利用（一般利用者向け）
 
+通常利用は Release ZIP の `MdSlideTool.Launcher.exe` から始めます。最初の準備と日常の操作は[利用者ガイド](docs/USER_GUIDE.md)を参照してください。`cmd`、VS Code、`slidegen` CLI からの起動は開発者向けです。
+
 1. md-slide-tool の同じ版の Release ZIP を展開します。EXE、`stop-managed-mcp.ps1`、`managed-mcp-identity.ps1` の3ファイルを同じ版の組として保持して使用してください。別の版の隣接スクリプトに差し替えたり、3ファイルの一部だけを取り出したりしないでください。
 2. Docker Desktop、Python 3、Microsoft PowerPoint、利用する AI クライアントを用意します。テンプレートを作成する場合は Node.js 20 も必要です。
 3. 展開先の `MdSlideTool.Launcher.exe` を起動し、［利用開始］を押します。初回は MCP 用 Python 環境と依存パッケージを準備するため数分かかることがあります。
