@@ -32,6 +32,48 @@ SPEC.loader.exec_module(server)
 
 
 class McpServerUnitTests(unittest.TestCase):
+    def test_persist_mcp_slide_ids_uses_worktree_scripts_when_root_is_patched(self):
+        script = r"""
+import importlib.util
+import re
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+server_path = Path(sys.argv[1]).resolve()
+scripts_path = server_path.parents[1] / "scripts"
+spec = importlib.util.spec_from_file_location("fresh_slide_mcp_server", server_path)
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+assert str(scripts_path) not in sys.path
+assert "freeform_pptx" not in sys.modules
+
+with tempfile.TemporaryDirectory() as temporary:
+    qmd = Path(temporary) / "deck.qmd"
+    qmd.write_text("---\ntitle: Cold import\n---\n\n## Stable slide\n", encoding="utf-8")
+    with patch.object(server, "ROOT", Path(temporary) / "empty-root"):
+        warnings = server._persist_mcp_slide_ids(qmd)
+    assert not warnings, warnings
+    source = qmd.read_text(encoding="utf-8")
+    match = re.search(
+        r'^## Stable slide \{slide-id="(slide-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\}$',
+        source,
+        re.MULTILINE,
+    )
+    assert match, source
+    assert Path(sys.modules["freeform_pptx"].__file__).resolve().parent == scripts_path
+    print(match.group(1))
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(SERVER_PATH)],
+            cwd=SERVER_PATH.parents[1],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertRegex(result.stdout.strip(), r"^slide-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
     def test_template_info_imports_freeform_helpers_without_scripts_on_path(self):
         script = r"""
 import importlib.util
