@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not warnings, warnings
     source = qmd.read_text(encoding="utf-8")
     match = re.search(
-        r'^## Stable slide \{slide-id="(slide-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\}$',
+        r'^## Stable slide \{slide-id="(slide-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})"\}$',
         source,
         re.MULTILINE,
     )
@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory() as temporary:
             capture_output=True,
             check=True,
         )
-        self.assertRegex(result.stdout.strip(), r"^slide-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        self.assertRegex(result.stdout.strip(), r"^slide-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
     def test_template_info_imports_freeform_helpers_without_scripts_on_path(self):
         script = r"""
